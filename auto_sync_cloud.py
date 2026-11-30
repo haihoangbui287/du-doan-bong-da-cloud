@@ -1,3 +1,4 @@
+import io
 import os
 import time
 from datetime import datetime, timedelta
@@ -8,108 +9,115 @@ import requests
 import penaltyblog as pb
 
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
-API_FOOTBALL_KEY = os.environ.get("API_FOOTBALL_KEY", "").strip()
-API_BASE = "https://v3.football.api-sports.io"
 DB_PATH = "quant_sports.duckdb"
 SO_NGAY_QUET = 3
 
-# Map API-Football v3 League ID -> (Tên Giải Chuẩn, Nhóm League-DNA)
-LEAGUE_ID_MAP = {
-    # Nhóm 1: Sở trường Cửa Dưới & Xỉu -> Zero-Inflated Poisson
-    98:  ("JPN-J1 League", "1. Cửa Dưới & Xỉu"),
-    292: ("KOR-K League 1", "1. Cửa Dưới & Xỉu"),
-    141: ("ESP-La Liga 2", "1. Cửa Dưới & Xỉu"),
-    62:  ("FRA-Ligue 2", "1. Cửa Dưới & Xỉu"),
-    128: ("ARG-Primera Division", "1. Cửa Dưới & Xỉu"),
-    42:  ("ENG-League 2", "1. Cửa Dưới & Xỉu"),
-
-    # Nhóm 2: Sở trường Chủ Nhà & Cửa Trên Uy Tín -> Dixon-Coles Time-Decay
-    39:  ("ENG-Premier League", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    40:  ("ENG-Championship", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    41:  ("ENG-League 1", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    135: ("ITA-Serie A", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    140: ("ESP-La Liga", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    61:  ("FRA-Ligue 1", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    88:  ("NED-Eredivisie", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    94:  ("POR-Primeira Liga", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    203: ("TUR-Super Lig", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    144: ("BEL-Pro League", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    179: ("SCO-Premiership", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    71:  ("BRA-Serie A", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-    262: ("MEX-Liga MX", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)"),
-
-    # Nhóm 3: Sở trường Chủ -0.5 & Xỉu 2.25 -> Zero-Inflated Poisson
-    136: ("ITA-Serie B", "3. Chủ -0.5 & Xỉu 2.25"),
-    72:  ("BRA-Serie B", "3. Chủ -0.5 & Xỉu 2.25"),
-    197: ("GRE-Super League", "3. Chủ -0.5 & Xỉu 2.25"),
-    283: ("ROU-Liga I", "3. Chủ -0.5 & Xỉu 2.25"),
-    106: ("POL-Ekstraklasa", "3. Chủ -0.5 & Xỉu 2.25"),
-
-    # Nhóm 4: Sở trường Tài Bàn Thắng & Tài Live -> Negative Binomial
-    78:  ("GER-Bundesliga", "4. Tài Bàn Thắng & Tài Live"),
-    79:  ("GER-2. Bundesliga", "4. Tài Bàn Thắng & Tài Live"),
-    89:  ("NED-Eerste Divisie", "4. Tài Bàn Thắng & Tài Live"),
-    188: ("AUS-A-League", "4. Tài Bàn Thắng & Tài Live"),
-    253: ("USA-MLS", "4. Tài Bàn Thắng & Tài Live"),
-    207: ("SUI-Super League", "4. Tài Bàn Thắng & Tài Live"),
-    218: ("AUT-Bundesliga", "4. Tài Bàn Thắng & Tài Live"),
-    119: ("DEN-Superliga", "4. Tài Bàn Thắng & Tài Live"),
-    103: ("NOR-Eliteserien", "4. Tài Bàn Thắng & Tài Live"),
-    113: ("SWE-Allsvenskan", "4. Tài Bàn Thắng & Tài Live"),
-    169: ("CHN-Super League", "4. Tài Bàn Thắng & Tài Live"),
-    43:  ("ENG-National League", "4. Tài Bàn Thắng & Tài Live"),
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.espn.com/",
 }
 
-api_quota_remaining = None
-api_last_error = ""
+# (espn_slug, ten_giai_chuan, nhom_dna, football_data_csv_path_optional)
+DANH_SACH_GIAI = [
+    # Nhóm 1: Sở trường Cửa Dưới & Xỉu -> Zero-Inflated Poisson
+    ("jpn.1", "JPN-J1 League", "1. Cửa Dưới & Xỉu", "new/JPN.csv"),
+    ("kor.1", "KOR-K League 1", "1. Cửa Dưới & Xỉu", ""),
+    ("esp.2", "ESP-La Liga 2", "1. Cửa Dưới & Xỉu", "mmz4281/2627/SP2.csv"),
+    ("fra.2", "FRA-Ligue 2", "1. Cửa Dưới & Xỉu", "mmz4281/2627/F2.csv"),
+    ("arg.1", "ARG-Primera Division", "1. Cửa Dưới & Xỉu", "new/ARG.csv"),
+    ("eng.4", "ENG-League 2", "1. Cửa Dưới & Xỉu", "mmz4281/2627/E3.csv"),
+
+    # Nhóm 2: Sở trường Chủ Nhà & Cửa Trên Uy Tín -> Dixon-Coles Time-Decay
+    ("eng.1", "ENG-Premier League", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/E0.csv"),
+    ("eng.2", "ENG-Championship", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/E1.csv"),
+    ("eng.3", "ENG-League 1", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/E2.csv"),
+    ("ita.1", "ITA-Serie A", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/I1.csv"),
+    ("esp.1", "ESP-La Liga", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/SP1.csv"),
+    ("fra.1", "FRA-Ligue 1", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/F1.csv"),
+    ("ned.1", "NED-Eredivisie", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/N1.csv"),
+    ("por.1", "POR-Primeira Liga", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/P1.csv"),
+    ("tur.1", "TUR-Super Lig", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/T1.csv"),
+    ("bel.1", "BEL-Pro League", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/B1.csv"),
+    ("sco.1", "SCO-Premiership", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "mmz4281/2627/SC0.csv"),
+    ("bra.1", "BRA-Serie A", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "new/BRA.csv"),
+    ("mex.1", "MEX-Liga MX", "2. Chủ Nhà & Cửa Trên (-0.5/-0.75)", "new/MEX.csv"),
+
+    # Nhóm 3: Sở trường Chủ -0.5 & Xỉu 2.25 -> Zero-Inflated Poisson
+    ("ita.2", "ITA-Serie B", "3. Chủ -0.5 & Xỉu 2.25", "mmz4281/2627/I2.csv"),
+    ("bra.2", "BRA-Serie B", "3. Chủ -0.5 & Xỉu 2.25", ""),
+    ("gre.1", "GRE-Super League", "3. Chủ -0.5 & Xỉu 2.25", "mmz4281/2627/G1.csv"),
+    ("rou.1", "ROU-Liga I", "3. Chủ -0.5 & Xỉu 2.25", "new/ROU.csv"),
+    ("pol.1", "POL-Ekstraklasa", "3. Chủ -0.5 & Xỉu 2.25", "new/POL.csv"),
+
+    # Nhóm 4: Sở trường Tài Bàn Thắng & Tài Live -> Negative Binomial
+    ("ger.1", "GER-Bundesliga", "4. Tài Bàn Thắng & Tài Live", "mmz4281/2627/D1.csv"),
+    ("ger.2", "GER-2. Bundesliga", "4. Tài Bàn Thắng & Tài Live", "mmz4281/2627/D2.csv"),
+    ("ned.2", "NED-Eerste Divisie", "4. Tài Bàn Thắng & Tài Live", ""),
+    ("aus.1", "AUS-A-League", "4. Tài Bàn Thắng & Tài Live", ""),
+    ("usa.1", "USA-MLS", "4. Tài Bàn Thắng & Tài Live", "new/USA.csv"),
+    ("sui.1", "SUI-Super League", "4. Tài Bàn Thắng & Tài Live", "new/SWZ.csv"),
+    ("aut.1", "AUT-Bundesliga", "4. Tài Bàn Thắng & Tài Live", "new/AUT.csv"),
+    ("den.1", "DEN-Superliga", "4. Tài Bàn Thắng & Tài Live", "new/DNK.csv"),
+    ("nor.1", "NOR-Eliteserien", "4. Tài Bàn Thắng & Tài Live", "new/NOR.csv"),
+    ("swe.1", "SWE-Allsvenskan", "4. Tài Bàn Thắng & Tài Live", "new/SWE.csv"),
+    ("chn.1", "CHN-Super League", "4. Tài Bàn Thắng & Tài Live", "new/CHN.csv"),
+    ("eng.5", "ENG-National League", "4. Tài Bàn Thắng & Tài Live", "mmz4281/2627/EC.csv"),
+]
 
 
-def goi_api_football(endpoint, params=None):
-    global api_quota_remaining, api_last_error
-    if not API_FOOTBALL_KEY:
-        api_last_error = "Thiếu biến môi trường API_FOOTBALL_KEY"
+def tai_espn_don_le(slug, date_token):
+    """Gọi ESPN theo ngày đơn lẻ (YYYYMMDD) hoặc tháng (YYYYMM) — tránh dùng range YYYYMMDD-YYYYMMDD đã bị ESPN chặn."""
+    for host in ("site.web.api.espn.com", "site.api.espn.com"):
+        url = f"https://{host}/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={date_token}&limit=300"
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=15)
+            if r.status_code == 200:
+                return r.json().get("events", [])
+        except Exception:
+            continue
+    return []
+
+
+def tai_lich_su_football_data(csv_path, ten_giai):
+    """Nguồn dự phòng miễn phí từ football-data.co.uk cho mùa 2026/2026-27."""
+    if not csv_path:
         return []
-
-    headers = {"x-apisports-key": API_FOOTBALL_KEY}
-    url = f"{API_BASE}/{endpoint.lstrip('/')}"
+    url = f"https://www.football-data.co.uk/{csv_path}"
+    rows = []
     try:
-        time.sleep(0.6)
-        r = requests.get(url, headers=headers, params=params, timeout=20)
-        rem = r.headers.get("x-ratelimit-requests-remaining")
-        if rem is not None and rem.isdigit():
-            api_quota_remaining = int(rem)
-
-        if r.status_code == 429:
-            print("[API-Football] Chạm rate limit phút, chờ 62s...")
-            time.sleep(62)
-            r = requests.get(url, headers=headers, params=params, timeout=20)
-
-        if r.status_code != 200:
-            api_last_error = f"HTTP {r.status_code}: {r.text[:150]}"
-            print(f"[Lỗi API {endpoint}] {api_last_error}")
+        r = requests.get(url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=20)
+        if r.status_code != 200 or not r.text.strip():
             return []
-
-        payload = r.json()
-        errors = payload.get("errors")
-        if errors:
-            api_last_error = str(errors)
-            print(f"[API-Football Errors {endpoint}] {api_last_error}")
+        df = pd.read_csv(io.StringIO(r.text), on_bad_lines="skip")
+        h_col = "HomeTeam" if "HomeTeam" in df.columns else ("Home" if "Home" in df.columns else None)
+        a_col = "AwayTeam" if "AwayTeam" in df.columns else ("Away" if "Away" in df.columns else None)
+        hg_col = "FTHG" if "FTHG" in df.columns else ("HG" if "HG" in df.columns else None)
+        ag_col = "FTAG" if "FTAG" in df.columns else ("AG" if "AG" in df.columns else None)
+        if not all([h_col, a_col, hg_col, ag_col, "Date" in df.columns]):
             return []
-
-        return payload.get("response", [])
+        df = df.dropna(subset=[h_col, a_col, hg_col, ag_col, "Date"])
+        for _, row in df.iterrows():
+            dt = pd.to_datetime(str(row["Date"]), dayfirst=True, errors="coerce")
+            if pd.isna(dt) or dt.year < 2025:
+                continue
+            mid = f"fd_{ten_giai}_{dt.strftime('%Y%m%d')}_{row[h_col]}_{row[a_col]}"
+            rows.append((
+                mid, ten_giai, dt.strftime("%Y-%m-%dT12:00:00Z"),
+                str(row[h_col]).strip(), str(row[a_col]).strip(),
+                int(float(row[hg_col])), int(float(row[ag_col]))
+            ))
     except Exception as ex:
-        api_last_error = str(ex)
-        print(f"[Lỗi kết nối {endpoint}] {ex}")
-        return []
+        print(f"[Fallback CSV {csv_path}] {ex}")
+    return rows
 
 
 def khoi_tao_duckdb(con):
     con.execute("""
-        CREATE TABLE IF NOT EXISTS historical_matches (
+        CREATE TABLE IF NOT EXISTS espn_history_cache (
             match_id VARCHAR PRIMARY KEY,
-            league_id INTEGER,
             league VARCHAR,
-            season INTEGER,
             match_date VARCHAR,
             home_team VARCHAR,
             away_team VARCHAR,
@@ -119,8 +127,7 @@ def khoi_tao_duckdb(con):
     """)
     con.execute("""
         CREATE TABLE IF NOT EXISTS league_sync_meta (
-            league_id INTEGER PRIMARY KEY,
-            season INTEGER,
+            league VARCHAR PRIMARY KEY,
             last_synced_date VARCHAR
         )
     """)
@@ -189,91 +196,67 @@ def khoi_tao_duckdb(con):
     """)
 
 
-def dong_bo_lich_su_giai(con, league_id, ten_giai, season, today_str):
-    row_meta = con.execute(
-        "SELECT season, last_synced_date FROM league_sync_meta WHERE league_id = ?",
-        [league_id],
-    ).fetchone()
-
-    count_existing = con.execute(
-        "SELECT COUNT(*) FROM historical_matches WHERE league_id = ?",
-        [league_id],
-    ).fetchone()[0]
-
-    # Chỉ gọi API lấy toàn bộ mùa nếu hôm nay chưa đồng bộ hoặc dữ liệu quá ít
-    if row_meta and row_meta[1] == today_str and row_meta[0] == season and count_existing >= 20:
-        return
-
-    seasons_to_fetch = [season]
-    if count_existing < 20:
-        seasons_to_fetch.append(season - 1)
-
-    for ss in seasons_to_fetch:
-        if api_quota_remaining is not None and api_quota_remaining <= 5:
-            break
-        fixtures = goi_api_football("fixtures", {"league": league_id, "season": ss, "status": "FT"})
-        for fx in fixtures:
-            fid = str(fx.get("fixture", {}).get("id", ""))
-            dt_str = fx.get("fixture", {}).get("date", "")
-            home = fx.get("teams", {}).get("home", {}).get("name", "")
-            away = fx.get("teams", {}).get("away", {}).get("name", "")
-            hg = fx.get("score", {}).get("fulltime", {}).get("home")
-            ag = fx.get("score", {}).get("fulltime", {}).get("away")
-            if hg is None or ag is None:
-                hg = fx.get("goals", {}).get("home")
-                ag = fx.get("goals", {}).get("away")
-            if not fid or hg is None or ag is None or not home or not away:
-                continue
+def luu_lich_su_espn_vao_cache(con, ten_giai, events):
+    for ev in events:
+        if ev.get("status", {}).get("type", {}).get("state") != "post":
+            continue
+        comps = ev.get("competitions", [{}])[0].get("competitors", [])
+        if len(comps) < 2:
+            continue
+        h_obj = next((c for c in comps if c.get("homeAway") == "home"), None)
+        a_obj = next((c for c in comps if c.get("homeAway") == "away"), None)
+        if not h_obj or not a_obj:
+            continue
+        try:
+            hg = int(float(h_obj.get("score", "")))
+            ag = int(float(a_obj.get("score", "")))
+            dt_str = ev.get("date", "")
+            h_name = h_obj["team"]["displayName"]
+            a_name = a_obj["team"]["displayName"]
+            mid = f"espn_{ev.get('id')}"
             con.execute("""
-                INSERT INTO historical_matches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO espn_history_cache VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(match_id) DO UPDATE SET
-                    hg = excluded.hg,
-                    ag = excluded.ag,
-                    match_date = excluded.match_date
-            """, [fid, league_id, ten_giai, ss, dt_str, home, away, int(hg), int(ag)])
+                    hg = excluded.hg, ag = excluded.ag, match_date = excluded.match_date
+            """, [mid, ten_giai, dt_str, h_name, a_name, hg, ag])
+        except (ValueError, TypeError):
+            continue
+
+
+def dong_bo_lich_su_giai(con, slug, ten_giai, csv_path, hom_nay_utc):
+    today_str = hom_nay_utc.strftime("%Y-%m-%d")
+    meta = con.execute("SELECT last_synced_date FROM league_sync_meta WHERE league = ?", [ten_giai]).fetchone()
+    count_cached = con.execute("SELECT COUNT(*) FROM espn_history_cache WHERE league = ?", [ten_giai]).fetchone()[0]
+
+    if count_cached < 25:
+        # Lần đầu chạy: quét 4 tháng gần nhất theo YYYYMM trên ESPN
+        thang_da_quet = set()
+        for d_off in (0, 31, 62, 93, 124):
+            ym = (hom_nay_utc - timedelta(days=d_off)).strftime("%Y%m")
+            if ym not in thang_da_quet:
+                thang_da_quet.add(ym)
+                luu_lich_su_espn_vao_cache(con, ten_giai, tai_espn_don_le(slug, ym))
+                time.sleep(0.15)
+    elif not meta or meta[0] != today_str:
+        # Các ngày sau: chỉ quét 3 ngày gần nhất để cập nhật trận mới đá xong
+        for d_off in range(1, 4):
+            ymd = (hom_nay_utc - timedelta(days=d_off)).strftime("%Y%m%d")
+            luu_lich_su_espn_vao_cache(con, ten_giai, tai_espn_don_le(slug, ymd))
+            time.sleep(0.1)
+
+    # Nếu vẫn ít dữ liệu thì nạp thêm từ football-data.co.uk CSV
+    count_after = con.execute("SELECT COUNT(*) FROM espn_history_cache WHERE league = ?", [ten_giai]).fetchone()[0]
+    if count_after < 20 and csv_path:
+        for row in tai_lich_su_football_data(csv_path, ten_giai):
+            con.execute("""
+                INSERT INTO espn_history_cache VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(match_id) DO NOTHING
+            """, list(row))
 
     con.execute("""
-        INSERT INTO league_sync_meta VALUES (?, ?, ?)
-        ON CONFLICT(league_id) DO UPDATE SET
-            season = excluded.season,
-            last_synced_date = excluded.last_synced_date
-    """, [league_id, season, today_str])
-
-
-def lay_keo_nha_cai(fixture_id):
-    if api_quota_remaining is not None and api_quota_remaining <= 10:
-        return "", 1.92
-    resp = goi_api_football("odds", {"fixture": fixture_id})
-    if not resp:
-        return "", 1.92
-
-    bookmakers = resp[0].get("bookmakers", [])
-    if not bookmakers:
-        return "", 1.92
-
-    # Ưu tiên Pinnacle (id=4) hoặc Bet365 (id=8)
-    bm = next((b for b in bookmakers if b.get("id") == 4), None)
-    if not bm:
-        bm = next((b for b in bookmakers if b.get("id") == 8), bookmakers[0])
-
-    parts = []
-    best_odd = 1.92
-    for bet in bm.get("bets", []):
-        bname = bet.get("name", "")
-        vals = bet.get("values", [])
-        if bname == "Match Winner":
-            odd_map = {v.get("value"): v.get("odd") for v in vals}
-            parts.append(f"1X2({bm.get('name')}): {odd_map.get('Home','-')}/{odd_map.get('Draw','-')}/{odd_map.get('Away','-')}")
-        elif bname == "Goals Over/Under":
-            o25 = next((v.get("odd") for v in vals if v.get("value") == "Over 2.5"), None)
-            u25 = next((v.get("odd") for v in vals if v.get("value") == "Under 2.5"), None)
-            if o25 and u25:
-                parts.append(f"O/U 2.5: {o25}/{u25}")
-                try:
-                    best_odd = float(o25)
-                except ValueError:
-                    pass
-    return " | ".join(parts), best_odd
+        INSERT INTO league_sync_meta VALUES (?, ?)
+        ON CONFLICT(league) DO UPDATE SET last_synced_date = excluded.last_synced_date
+    """, [ten_giai, today_str])
 
 
 def kiem_tra_drawdown_14_ngay(con):
@@ -318,44 +301,42 @@ he_so_kelly_hien_tai = kiem_tra_drawdown_14_ngay(con)
 nguong_giai = dict(con.execute("SELECT league, min_prob_threshold FROM league_thresholds").fetchall())
 
 hom_nay_utc = datetime.utcnow().date()
-today_str = hom_nay_utc.strftime("%Y-%m-%d")
 gio_vn_hien_tai = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M")
-
-# Quét lịch sắp đá theo từng ngày (chỉ tốn 1 API call / ngày cho tất cả 36 giải)
-lich_theo_giai = {}
-for offset in range(SO_NGAY_QUET):
-    ngay_str = (hom_nay_utc + timedelta(days=offset)).strftime("%Y-%m-%d")
-    fixtures_day = goi_api_football("fixtures", {"date": ngay_str})
-    for fx in fixtures_day:
-        lid = fx.get("league", {}).get("id")
-        st_short = fx.get("fixture", {}).get("status", {}).get("short", "")
-        if lid in LEAGUE_ID_MAP and st_short in ("NS", "TBD"):
-            lich_theo_giai.setdefault(lid, []).append(fx)
-
-ket_qua_tong = []
-tong_giai_co_lich = len(lich_theo_giai)
 cutoff_180d = (datetime.utcnow() - timedelta(days=180)).isoformat()
 
-for lid, tran_chua_da in lich_theo_giai.items():
-    ten_giai, nhom_dna = LEAGUE_ID_MAP[lid]
-    season = tran_chua_da[0].get("league", {}).get("season", hom_nay_utc.year)
+ket_qua_tong = []
+tong_giai_co_lich = 0
 
-    dong_bo_lich_su_giai(con, lid, ten_giai, season, today_str)
+for slug, ten_giai, nhom_dna, csv_path in DANH_SACH_GIAI:
+    tran_chua_da_dict = {}
+    for offset in range(SO_NGAY_QUET):
+        ymd = (hom_nay_utc + timedelta(days=offset)).strftime("%Y%m%d")
+        for ev in tai_espn_don_le(slug, ymd):
+            if ev.get("status", {}).get("type", {}).get("state") == "pre":
+                tran_chua_da_dict[str(ev.get("id"))] = ev
+        time.sleep(0.1)
+
+    tran_chua_da = list(tran_chua_da_dict.values())
+    if not tran_chua_da:
+        continue
+
+    tong_giai_co_lich += 1
+    dong_bo_lich_su_giai(con, slug, ten_giai, csv_path, hom_nay_utc)
 
     df_hist = con.execute("""
         SELECT match_date, home_team, away_team, hg, ag
-        FROM historical_matches
-        WHERE league_id = ? AND match_date >= ?
+        FROM espn_history_cache
+        WHERE league = ? AND match_date >= ?
         ORDER BY match_date ASC
-    """, [lid, cutoff_180d]).fetchdf()
+    """, [ten_giai, cutoff_180d]).fetchdf()
 
     if len(df_hist) < 20:
         df_hist = con.execute("""
             SELECT match_date, home_team, away_team, hg, ag
-            FROM historical_matches
-            WHERE league_id = ?
+            FROM espn_history_cache
+            WHERE league = ?
             ORDER BY match_date DESC LIMIT 120
-        """, [lid]).fetchdf()
+        """, [ten_giai]).fetchdf()
 
     print(f"[{ten_giai}] Lịch sắp đá: {len(tran_chua_da)} trận | Dữ liệu mẫu: {len(df_hist)} trận")
     if len(df_hist) < 20:
@@ -378,14 +359,23 @@ for lid, tran_chua_da in lich_theo_giai.items():
     ds_doi_hop_le = set(df_train["home"].unique()) | set(df_train["away"].unique())
     min_thresh = nguong_giai.get(ten_giai, 56.0)
 
-    for fx in tran_chua_da:
-        match_id = str(fx.get("fixture", {}).get("id"))
-        h = fx.get("teams", {}).get("home", {}).get("name", "")
-        a = fx.get("teams", {}).get("away", {}).get("name", "")
+    for ev in tran_chua_da:
+        match_id = str(ev.get("id"))
+        comp = ev.get("competitions", [{}])[0]
+        comps = comp.get("competitors", [])
+        if len(comps) < 2:
+            continue
+        h_obj = next((c for c in comps if c.get("homeAway") == "home"), None)
+        a_obj = next((c for c in comps if c.get("homeAway") == "away"), None)
+        if not h_obj or not a_obj:
+            continue
+
+        h = h_obj["team"]["displayName"]
+        a = a_obj["team"]["displayName"]
         if h not in ds_doi_hop_le or a not in ds_doi_hop_le:
             continue
 
-        dt_utc = pd.to_datetime(fx.get("fixture", {}).get("date", ""), utc=True, errors="coerce")
+        dt_utc = pd.to_datetime(ev.get("date", ""), utc=True, errors="coerce")
         if pd.isna(dt_utc):
             continue
 
@@ -408,6 +398,16 @@ for lid, tran_chua_da in lich_theo_giai.items():
         p_tai_25 = round(float(probs.totals(2.5)[0] * 100 * ((he_so_met_moi_h + he_so_met_moi_a) / 2.0)), 1)
         p_xiu_25 = round(float(min(92.0, probs.totals(2.5)[2] * 100 / ((he_so_met_moi_h + he_so_met_moi_a) / 2.0))), 1)
 
+        odds_list = comp.get("odds", [])
+        keo_thi_truong = str(odds_list[0].get("details", "")) if odds_list else ""
+
+        con.execute("""
+            INSERT INTO odds_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, [
+            match_id, gio_vn_hien_tai, ten_giai, h, a, dt_utc.isoformat(),
+            keo_thi_truong, p_home, p_draw, p_away, p_chap_05, p_duoi_05, p_tai_25, p_xiu_25
+        ])
+
         goi_y = "Theo dõi biến động kèo"
         xac_suat_chon = 0.0
         if nhom_dna.startswith("1."):
@@ -429,18 +429,6 @@ for lid, tran_chua_da in lich_theo_giai.items():
             if p_tai_25 >= min_thresh:
                 goi_y, xac_suat_chon = "ƯU TIÊN CAO: Tài 2.5 / Nhồi Tài Live", p_tai_25
 
-        keo_thi_truong = ""
-        entry_odd = 1.92
-        if "ƯU TIÊN CAO" in goi_y or "Lọc Đạt" in goi_y:
-            keo_thi_truong, entry_odd = lay_keo_nha_cai(match_id)
-
-        con.execute("""
-            INSERT INTO odds_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, [
-            match_id, gio_vn_hien_tai, ten_giai, h, a, dt_utc.isoformat(),
-            keo_thi_truong, p_home, p_draw, p_away, p_chap_05, p_duoi_05, p_tai_25, p_xiu_25
-        ])
-
         dt_vn = dt_utc + timedelta(hours=7)
         ngay_da = dt_vn.strftime("%Y-%m-%d")
         gio_da_vn = dt_vn.strftime("%H:%M")
@@ -449,7 +437,7 @@ for lid, tran_chua_da in lich_theo_giai.items():
         kelly_raw = 0.0
         if xac_suat_chon > 53.0:
             p_dec = xac_suat_chon / 100.0
-            b = max(0.5, entry_odd - 1.0)
+            b = 0.92
             f_star = max(0.0, (b * p_dec - (1.0 - p_dec)) / b)
             kelly_raw = round(float(f_star * he_so_kelly_hien_tai * 100), 2)
 
@@ -467,7 +455,6 @@ for lid, tran_chua_da in lich_theo_giai.items():
             "Kickoff_UTC": dt_utc.isoformat(),
             "Canh_Bao_Mat_Do": ", ".join(co_mat_do) if co_mat_do else "Ổn định",
             "Keo_Tham_Chieu": keo_thi_truong,
-            "Entry_Odd": entry_odd,
             "Fair_Home_%": p_home,
             "Fair_Draw_%": p_draw,
             "Fair_Away_%": p_away,
@@ -502,7 +489,7 @@ if not df_res.empty:
         """, [
             r["Match_ID"], gio_vn_hien_tai, r["Kickoff_UTC"], f"{r['Ngay_Da_VN']} {r['Gio_Da_VN']}",
             r["Giai_Dau"], r["Nhom_League_DNA"], r["Home_Team"], r["Away_Team"],
-            r["Goi_Y_Loc_So_Bo"], r["Xac_Suat_Chon_%"], r["Entry_Odd"], r["Entry_Odd"], 0.0,
+            r["Goi_Y_Loc_So_Bo"], r["Xac_Suat_Chon_%"], 1.92, 1.92, 0.0,
             r["Kelly_Raw_%"], r["Canh_Bao_Mat_Do"]
         ])
 
@@ -518,15 +505,14 @@ if not df_res.empty:
     ]
     rows_export = df_res[cot_xuat].fillna("").to_dict(orient="records")
 else:
-    thong_bao = api_last_error if api_last_error else f"Tìm thấy {tong_giai_co_lich} giải có lịch - Đang chờ đủ mẫu dữ liệu"
     rows_export = [{
         "Thoi_Gian_Quet_VN": gio_vn_hien_tai,
         "Ngay_Da_VN": "",
         "Gio_Da_VN": "",
         "Nhom_League_DNA": "",
-        "Giai_Dau": "TRẠNG THÁI API-FOOTBALL",
-        "Tran_Dau": thong_bao,
-        "Canh_Bao_Mat_Do": f"Quota còn: {api_quota_remaining}" if api_quota_remaining is not None else "",
+        "Giai_Dau": "TRẠNG THÁI QUÉT MIỄN PHÍ",
+        "Tran_Dau": f"Tìm thấy {tong_giai_co_lich} giải có lịch trong {SO_NGAY_QUET} ngày tới - Chờ đủ mẫu 20 trận/giải",
+        "Canh_Bao_Mat_Do": "",
         "Keo_Tham_Chieu": "",
         "Fair_Home_%": 0,
         "Fair_Draw_%": 0,
@@ -536,11 +522,11 @@ else:
         "Fair_Tai_2.5_%": 0,
         "Fair_Xiu_2.5_%": 0,
         "Kelly_Raw_%": 0,
-        "Goi_Y_Loc_So_Bo": "Kiểm tra Secret API_FOOTBALL_KEY nếu báo lỗi token/quota",
+        "Goi_Y_Loc_So_Bo": "Nguồn miễn phí: ESPN (ngày đơn) + Football-Data.co.uk",
     }]
 
 con.close()
-print(f">>> Hoàn tất quét {len(rows_export)} dòng | Giải có lịch: {tong_giai_co_lich} | Quota API còn: {api_quota_remaining} | Kelly: {he_so_kelly_hien_tai}x")
+print(f">>> Hoàn tất quét {len(rows_export)} dòng | Giải có lịch: {tong_giai_co_lich} | Kelly: {he_so_kelly_hien_tai}x")
 
 if WEBAPP_URL:
     res = requests.post(
