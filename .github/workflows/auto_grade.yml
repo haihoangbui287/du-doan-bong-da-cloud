@@ -2,7 +2,7 @@ name: Tu Dong Doi Soat Ket Qua & Optuna Drift
 
 on:
   schedule:
-    - cron: '30 23 * * *'   # 06:30 sang gio VN moi ngay
+    - cron: '30 23 * * *'
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,7 @@ jobs:
       - name: Doi soat ket qua, tinh RPS & chay Optuna
         env:
           WEBAPP_URL: ${{ secrets.WEBAPP_URL }}
-          API_FOOTBALL_KEY: ${{ eea1346dfdc9488e7025c61d6ca614dc }}  # <--- THÊM DÒNG NÀY
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
         run: python auto_grade_and_tune.py
 
       - name: Luu ket qua doi soat vao DuckDB
