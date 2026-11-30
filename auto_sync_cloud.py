@@ -8,7 +8,7 @@ import requests
 import penaltyblog as pb
 
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
-API_FOOTBALL_KEY = os.environ.get("eea1346dfdc9488e7025c61d6ca614dc", "").strip()
+API_FOOTBALL_KEY = os.environ.get("API_FOOTBALL_KEY", "").strip()
 API_BASE = "https://v3.football.api-sports.io"
 DB_PATH = "quant_sports.duckdb"
 SO_NGAY_QUET = 3
