@@ -8,7 +8,7 @@ import penaltyblog as pb
 
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
 TEN_TAB_SHEET = "Fair_Odds_Python"
-SO_NGAY_QUET = 5  # Tự động lấy toàn bộ trận sắp đá trong 5 ngày tới
+SO_NGAY_QUET = 7  # Tự động lấy toàn bộ trận sắp đá trong 7 ngày tới
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
