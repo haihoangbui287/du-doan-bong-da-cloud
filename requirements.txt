@@ -1,3 +1,7 @@
-penaltyblog
 pandas
+numpy
+scipy
 requests
+penaltyblog
+duckdb
+optuna
