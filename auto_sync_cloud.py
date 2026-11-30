@@ -126,7 +126,7 @@ def khoi_tao_duckdb(con):
         )
     """)
     con.execute("""
-        CREATE TABLE IF NOT EXISTS league_sync_meta (
+        CREATE TABLE IF NOT EXISTS espn_sync_meta (
             league VARCHAR PRIMARY KEY,
             last_synced_date VARCHAR
         )
@@ -225,7 +225,7 @@ def luu_lich_su_espn_vao_cache(con, ten_giai, events):
 
 def dong_bo_lich_su_giai(con, slug, ten_giai, csv_path, hom_nay_utc):
     today_str = hom_nay_utc.strftime("%Y-%m-%d")
-    meta = con.execute("SELECT last_synced_date FROM league_sync_meta WHERE league = ?", [ten_giai]).fetchone()
+    meta = con.execute("SELECT last_synced_date FROM espn_sync_meta WHERE league = ?", [ten_giai]).fetchone()
     count_cached = con.execute("SELECT COUNT(*) FROM espn_history_cache WHERE league = ?", [ten_giai]).fetchone()[0]
 
     if count_cached < 25:
@@ -254,7 +254,7 @@ def dong_bo_lich_su_giai(con, slug, ten_giai, csv_path, hom_nay_utc):
             """, list(row))
 
     con.execute("""
-        INSERT INTO league_sync_meta VALUES (?, ?)
+        INSERT INTO espn_sync_meta VALUES (?, ?)
         ON CONFLICT(league) DO UPDATE SET last_synced_date = excluded.last_synced_date
     """, [ten_giai, today_str])
 
