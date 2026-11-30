@@ -2,9 +2,9 @@ name: Tu Dong Dong Bo Keo Fair Odds
 
 on:
   schedule:
-    - cron: '0 1 * * *'     # 08:00 sang VN (Chup Opening Odds)
-    - cron: '0 10 * * *'    # 17:00 chieu VN (Cap nhat bien dong)
-    - cron: '30 13 * * *'   # 20:30 toi VN (Chup sat gio bong lan tinh CLV)
+    - cron: '0 1 * * *'
+    - cron: '0 10 * * *'
+    - cron: '30 13 * * *'
   workflow_dispatch:
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
       - name: Chay tinh toan va day len Google Sheet
         env:
           WEBAPP_URL: ${{ secrets.WEBAPP_URL }}
-          API_FOOTBALL_KEY: ${{ eea1346dfdc9488e7025c61d6ca614dc }}  # <--- THÊM DÒNG NÀY
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
         run: python auto_sync_cloud.py
 
       - name: Luu kho du lieu DuckDB vao GitHub
