@@ -30,6 +30,7 @@ jobs:
       - name: Chay tinh toan va day len Google Sheet
         env:
           WEBAPP_URL: ${{ secrets.WEBAPP_URL }}
+          API_FOOTBALL_KEY: ${{ eea1346dfdc9488e7025c61d6ca614dc }}  # <--- THÊM DÒNG NÀY
         run: python auto_sync_cloud.py
 
       - name: Luu kho du lieu DuckDB vao GitHub
