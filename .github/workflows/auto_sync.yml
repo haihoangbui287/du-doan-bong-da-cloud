@@ -2,9 +2,13 @@ name: Tu Dong Dong Bo Keo Fair Odds
 
 on:
   schedule:
-    - cron: '0 1 * * *'
-    - cron: '0 10 * * *'
+    - cron: '0 1 * * *'     # 08:00 sang VN (Chup Opening Odds)
+    - cron: '0 10 * * *'    # 17:00 chieu VN (Cap nhat bien dong)
+    - cron: '30 13 * * *'   # 20:30 toi VN (Chup sat gio bong lan tinh CLV)
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   sync-odds:
@@ -27,3 +31,10 @@ jobs:
         env:
           WEBAPP_URL: ${{ secrets.WEBAPP_URL }}
         run: python auto_sync_cloud.py
+
+      - name: Luu kho du lieu DuckDB vao GitHub
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add quant_sports.duckdb || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update DuckDB snapshots" && git push)
