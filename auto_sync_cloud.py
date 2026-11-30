@@ -399,7 +399,8 @@ for slug, ten_giai, nhom_dna, csv_path in DANH_SACH_GIAI:
         p_xiu_25 = round(float(min(92.0, probs.totals(2.5)[2] * 100 / ((he_so_met_moi_h + he_so_met_moi_a) / 2.0))), 1)
 
         odds_list = comp.get("odds", [])
-        keo_thi_truong = str(odds_list[0].get("details", "")) if odds_list else ""
+        first_odds = odds_list[0] if isinstance(odds_list, list) and odds_list and isinstance(odds_list[0], dict) else {}
+keo_thi_truong = str(first_odds.get("details", "") or "")
 
         con.execute("""
             INSERT INTO odds_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
