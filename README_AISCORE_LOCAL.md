@@ -15,33 +15,24 @@
 
 ---
 
-## 2. Bổ sung dữ liệu từ AiScore bản điện thoại (`local_aiscore_sync.py`)
-Chạy trực tiếp trên máy Windows cá nhân (không bị chặn IP datacenter như GitHub Actions) và đẩy vào tab **`AiScore_Mobile_Sync`** trên cùng Google Sheet qua `WEBAPP_URL`.
+## 2. Bổ sung dữ liệu từ AiScore bản điện thoại (`Dong_Bo_AiScore.bat`)
 
-### Bước 1: Lưu `WEBAPP_URL` 1 lần trên máy cá nhân
-Lấy đúng đường dẫn Google Apps Script `WEBAPP_URL` bạn đã cấu hình trong GitHub Secrets và lưu lại:
-```powershell
-python local_aiscore_sync.py --webapp-url "https://script.google.com/macros/s/YOUR_ID/exec" --save-url
-```
-*(File `webapp_url.txt` chỉ lưu cục bộ trên máy bạn, không nên commit lên GitHub.)*
+### Cách dùng nhanh nhất (không cần gõ lệnh)
+1. Nhấp đúp file **`Dong_Bo_AiScore.bat`** trong thư mục dự án. Trình duyệt sẽ tự mở giao diện công cụ tại `http://127.0.0.1:8765`.
+2. **Bước 1 (làm 1 lần):** Dán link Google Apps Script `WEBAPP_URL` (giống với Secret `WEBAPP_URL` trên GitHub) vào ô cấu hình rồi bấm **Lưu WEBAPP_URL**.
+3. **Bước 2:** Kéo nút **Lấy AiScore** lên thanh Dấu trang (Bookmark Bar) của trình duyệt.
+4. Mở `https://m.aiscore.com/`, bấm nút Bookmark vừa kéo (hoặc `Ctrl+A` -> `Ctrl+C` danh sách trận), rồi quay lại giao diện công cụ bấm **1. Đọc từ Clipboard & Phân tích** -> **2. Đẩy lên Google Sheet**.
 
-### Bước 2: Lấy dữ liệu từ `m.aiscore.com`
-Mở `https://m.aiscore.com/` trên trình duyệt Chrome/Edge của bạn (có thể bấm `F12` -> bật chế độ điện thoại để hiện đầy đủ cột).
-
-- **Cách nhanh nhất (Console Snippet)**:
-  1. Chạy `python local_aiscore_sync.py --print-snippet` để xem đoạn JS.
-  2. Dán đoạn JS đó vào tab **Console** (`F12`) trên trang `m.aiscore.com` và nhấn `Enter` (trình duyệt tự copy toàn bộ trận đang hiển thị vào Clipboard).
-  3. Chạy lệnh đẩy sang Google Sheet:
-     ```powershell
-     python local_aiscore_sync.py --from-clipboard
-     ```
-
-- **Cách không cần F12**: Bôi đen/Ctrl+A rồi Ctrl+C trực tiếp danh sách trận trên trang `m.aiscore.com`, sau đó chạy:
+### Các chế độ dòng lệnh (tùy chọn)
+- Theo dõi Clipboard tự động (copy ở `m.aiscore.com` là tự đẩy):
+  ```powershell
+  python local_aiscore_sync.py --watch
+  ```
+- Đẩy nhanh 1 lần từ Clipboard:
   ```powershell
   python local_aiscore_sync.py --from-clipboard
   ```
-
-### Tùy chọn thêm
-- Xem trước dữ liệu trước khi gửi: `python local_aiscore_sync.py --from-clipboard --dry-run`
-- Đọc từ file `.txt` hoặc `.json`: `python local_aiscore_sync.py --from-file aiscore.json`
-- Ghi nối tiếp thay vì ghi đè: `python local_aiscore_sync.py --from-clipboard --mode append`
+- Xem trước không gửi lên Sheet:
+  ```powershell
+  python local_aiscore_sync.py --from-clipboard --dry-run
+  ```

@@ -1,0 +1,4 @@
+webapp_url.txt
+.env
+__pycache__/
+*.pyc
