@@ -27,22 +27,50 @@ WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 
 # Đoạn JS chạy trong DevTools Console hoặc Bookmarklet khi đang mở https://m.aiscore.com/
 AISCORE_CONSOLE_SNIPPET = r"""(() => {
+  const cleanLine = s => (s || '').replace(/[ \t]+/g, ' ').trim();
+  const normalizeMulti = s => (s || '').split(/\r?\n/).map(cleanLine).filter(Boolean).join('\n');
+  const findLeague = (el) => {
+    let cur = el;
+    for (let i = 0; i < 4 && cur; i++) {
+      cur = cur.parentElement;
+      if (!cur) break;
+      const prev = cur.previousElementSibling;
+      if (prev) {
+        const ptxt = cleanLine(prev.innerText).replace(/\b\d+\b$/, '').trim();
+        if (ptxt && ptxt.length >= 3 && ptxt.length <= 80 && !/\b\d{1,2}:\d{2}\b/.test(ptxt)) {
+          return ptxt;
+        }
+      }
+      const hdr = cur.querySelector('[class*="title"], [class*="name"], [class*="league"], [class*="comp"], h2, h3, h4');
+      if (hdr && !hdr.closest('a[href*="/match-"]')) {
+        const htxt = cleanLine(hdr.innerText).replace(/\b\d+\b$/, '').trim();
+        if (htxt && htxt.length >= 3 && htxt.length <= 80 && !/\b\d{1,2}:\d{2}\b/.test(htxt)) {
+          return htxt;
+        }
+      }
+    }
+    return '';
+  };
+
+  let nodes = Array.from(document.querySelectorAll('a[href*="/match-"]'));
+  if (!nodes.length) {
+    nodes = Array.from(document.querySelectorAll('[class*="match"], [class*="item"], tr, li'));
+  }
+
   const rows = [];
-  const candidates = document.querySelectorAll('[class*="match"], [class*="item"], tr, li');
   const seen = new Set();
-  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
-  for (const el of candidates) {
-    const txt = clean(el.innerText);
-    if (!txt || txt.length < 12 || txt.length > 350) continue;
+  for (const el of nodes) {
+    const txt = normalizeMulti(el.innerText);
+    if (!txt || txt.length < 8 || txt.length > 500) continue;
     if (!/\b\d{1,2}:\d{2}\b/.test(txt)) continue;
     if (seen.has(txt)) continue;
     seen.add(txt);
-    rows.push({ raw_text: txt });
+    rows.push({ league: findLeague(el), raw_text: txt });
   }
   const payload = JSON.stringify({ source: location.href, captured_at: new Date().toISOString(), items: rows }, null, 2);
   if (typeof copy === 'function') {
     copy(payload);
-    console.log('Da copy ' + rows.length + ' dong tu ' + location.href + ' vao Clipboard!');
+    console.log('Da copy ' + rows.length + ' tran tu ' + location.href + ' vao Clipboard!');
   } else if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(payload).then(() => {
       alert('Đã copy ' + rows.length + ' trận từ AiScore vào Clipboard!');
@@ -55,10 +83,19 @@ AISCORE_CONSOLE_SNIPPET = r"""(() => {
 })();"""
 
 BOOKMARKLET_JS = "javascript:" + quote(
-    "(() => { const rows=[]; const seen=new Set(); const clean=s=>(s||'').replace(/\\s+/g,' ').trim();"
-    "for(const el of document.querySelectorAll('[class*=\"match\"],[class*=\"item\"],tr,li')){"
-    "const txt=clean(el.innerText);if(!txt||txt.length<12||txt.length>350)continue;"
-    "if(!/\\b\\d{1,2}:\\d{2}\\b/.test(txt)||seen.has(txt))continue;seen.add(txt);rows.push({raw_text:txt});}"
+    "(() => { const cl=s=>(s||'').replace(/[ \\t]+/g,' ').trim();"
+    "const nm=s=>(s||'').split(/\\r?\\n/).map(cl).filter(Boolean).join('\\n');"
+    "const fl=el=>{let c=el;for(let i=0;i<4&&c;i++){c=c.parentElement;if(!c)break;"
+    "const p=c.previousElementSibling;if(p){const t=cl(p.innerText).replace(/\\b\\d+\\b$/,'').trim();"
+    "if(t&&t.length>=3&&t.length<=80&&!/\\b\\d{1,2}:\\d{2}\\b/.test(t))return t;}"
+    "const h=c.querySelector('[class*=\"title\"],[class*=\"name\"],[class*=\"league\"],[class*=\"comp\"],h2,h3,h4');"
+    "if(h&&!h.closest('a[href*=\"/match-\"]')){const t=cl(h.innerText).replace(/\\b\\d+\\b$/,'').trim();"
+    "if(t&&t.length>=3&&t.length<=80&&!/\\b\\d{1,2}:\\d{2}\\b/.test(t))return t;}}return '';};"
+    "let nodes=Array.from(document.querySelectorAll('a[href*=\"/match-\"]'));"
+    "if(!nodes.length)nodes=Array.from(document.querySelectorAll('[class*=\"match\"],[class*=\"item\"],tr,li'));"
+    "const rows=[],seen=new Set();for(const el of nodes){const txt=nm(el.innerText);"
+    "if(!txt||txt.length<8||txt.length>500||!/\\b\\d{1,2}:\\d{2}\\b/.test(txt)||seen.has(txt))continue;"
+    "seen.add(txt);rows.push({league:fl(el),raw_text:txt});}"
     "const p=JSON.stringify({source:location.href,captured_at:new Date().toISOString(),items:rows});"
     "navigator.clipboard.writeText(p).then(()=>alert('Đã copy '+rows.length+' trận AiScore vào Clipboard!'))"
     ".catch(()=>prompt('Copy dữ liệu (Ctrl+C):',p));})();"
@@ -120,35 +157,112 @@ def _extract_odds_tokens(text):
     return re.findall(r"(?<![:\d])([+-]?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)(?![:\d])", text)
 
 
+def _is_num_or_odds_token(s):
+    return bool(re.match(r"^[+-]?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?$", s))
+
+
 def parse_raw_line_to_row(raw_text, current_league="", scan_time=""):
-    """Phân tích 1 dòng văn bản thô copy từ giao diện m.aiscore.com thành bản ghi chuẩn."""
-    line = re.sub(r"\s+", " ", str(raw_text or "")).strip()
-    if not line:
+    """Phân tích 1 khối/dòng văn bản thô từ m.aiscore.com thành bản ghi chuẩn."""
+    raw_str = str(raw_text or "").replace("\r\n", "\n").strip()
+    if not raw_str:
         return None
 
-    time_match = re.search(r"\b(\d{1,2}:\d{2})\b", line)
+    sub_lines = [re.sub(r"[ \t]+", " ", x).strip() for x in raw_str.split("\n") if x.strip()]
+    flat_line = " ".join(sub_lines)
+
+    time_match = re.search(r"\b(\d{1,2}:\d{2}(?:\s*[AP]M)?)\b", flat_line, re.I)
     if not time_match:
         return None
 
-    gio_da = time_match.group(1)
-    after_time = line[time_match.end():].strip()
+    gio_da = re.sub(r"\s+", " ", time_match.group(1)).upper()
 
+    # Nhánh 1: Dữ liệu nhiều dòng từ a[href*="/match-"] hoặc Ctrl+A trên m.aiscore.com
+    if len(sub_lines) >= 3:
+        status = "Chưa đá"
+        team_lines = []
+        trailing_nums = []
+        idx = 0
+        while idx < len(sub_lines):
+            cur = sub_lines[idx]
+            if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", cur, re.I):
+                idx += 1
+                continue
+            if re.fullmatch(r"(FT|Finished|Kết thúc)", cur, re.I):
+                status = "FT"
+                idx += 1
+                continue
+            if re.fullmatch(r"(HT|Half)", cur, re.I):
+                status = "HT"
+                idx += 1
+                continue
+            if re.fullmatch(r"\d{1,3}(?:\+\d+)?'", cur):
+                status = f"Live {cur}"
+                idx += 1
+                continue
+            if (
+                re.fullmatch(r"\d{1,3}(?:\+\d+)?", cur)
+                and idx + 1 < len(sub_lines)
+                and sub_lines[idx + 1] == "'"
+            ):
+                status = f"Live {cur}'"
+                idx += 2
+                continue
+            if cur in ("'", "-", "|"):
+                idx += 1
+                continue
+            if _is_num_or_odds_token(cur):
+                trailing_nums.append(cur)
+                idx += 1
+                continue
+            # Dòng có chữ -> tên đội (hoặc cụm "12:30 PM HT" dính cùng 1 dòng)
+            cleaned_team = re.sub(r"\b\d{1,2}:\d{2}(?:\s*[AP]M)?\b", "", cur, flags=re.I)
+            cleaned_team = re.sub(r"\b(FT|HT|Live)\b", "", cleaned_team, flags=re.I).strip(" -|")
+            if cleaned_team and not _is_num_or_odds_token(cleaned_team):
+                team_lines.append(cleaned_team)
+            idx += 1
+
+        doi_nha = team_lines[0] if len(team_lines) >= 1 else ""
+        doi_khach = team_lines[1] if len(team_lines) >= 2 else ""
+        ty_so = ""
+        odds_vals = trailing_nums
+        if status != "Chưa đá" and len(trailing_nums) >= 2 and all(re.fullmatch(r"\d{1,2}", x) for x in trailing_nums[:2]):
+            ty_so = f"{trailing_nums[0]}-{trailing_nums[1]}"
+            odds_vals = trailing_nums[2:]
+        keo_tham_chieu = " | ".join(odds_vals[-6:]) if odds_vals else ""
+        tran_dau = f"{doi_nha} vs {doi_khach}".strip() if (doi_nha and doi_khach) else " ".join(team_lines)[:120]
+
+        return {
+            "Thoi_Gian_Quet_VN": scan_time,
+            "Nguon": "AiScore Mobile (Local)",
+            "Giai_Dau": current_league,
+            "Gio_Da": gio_da,
+            "Trang_Thai": status,
+            "Tran_Dau": tran_dau,
+            "Doi_Nha": doi_nha,
+            "Doi_Khach": doi_khach,
+            "Ty_So": ty_so,
+            "Keo_Trich_Xuat": keo_tham_chieu,
+            "Noi_Dung_Goc": flat_line[:250],
+        }
+
+    # Nhánh 2: Dữ liệu gom 1 dòng
+    after_time = flat_line[time_match.end():].strip()
     score_match = re.search(r"\b(\d{1,2}\s*[-:]\s*\d{1,2})\b", after_time)
     ty_so = score_match.group(1).replace(" ", "") if score_match else ""
 
     status = "Chưa đá"
-    if re.search(r"\b(FT|Finished|Kết thúc)\b", line, re.I):
+    if re.search(r"\b(FT|Finished|Kết thúc)\b", flat_line, re.I):
         status = "FT"
-    elif re.search(r"\b(HT|Half)\b", line, re.I):
+    elif re.search(r"\b(HT|Half)\b", flat_line, re.I):
         status = "HT"
-    elif re.search(r"\b\d{1,3}'\b", line):
-        m_min = re.search(r"\b(\d{1,3}')\b", line)
-        status = f"Live {m_min.group(1)}"
+    elif re.search(r"\b\d{1,3}(?:\+\d+)?\s*'", flat_line):
+        m_min = re.search(r"\b(\d{1,3}(?:\+\d+)?)\s*'", flat_line)
+        status = f"Live {m_min.group(1)}'"
 
     text_clean = after_time
     if score_match:
         text_clean = after_time[:score_match.start()] + " " + after_time[score_match.end():]
-    for pat in (r"\b(FT|HT|Live)\b", r"\b\d{1,3}'\b"):
+    for pat in (r"\b(FT|HT|Live)\b", r"\b\d{1,3}(?:\+\d+)?\s*'"):
         text_clean = re.sub(pat, " ", text_clean, flags=re.I)
 
     odds_tokens = _extract_odds_tokens(text_clean)
@@ -179,7 +293,7 @@ def parse_raw_line_to_row(raw_text, current_league="", scan_time=""):
         "Doi_Khach": doi_khach,
         "Ty_So": ty_so,
         "Keo_Trich_Xuat": keo_tham_chieu,
-        "Noi_Dung_Goc": line[:250],
+        "Noi_Dung_Goc": flat_line[:250],
     }
 
 
@@ -228,15 +342,56 @@ def normalize_aiscore_payload(raw_content):
     except json.JSONDecodeError:
         pass
 
+    # Văn bản thô copy trực tiếp từ m.aiscore.com (hỗ trợ cả dạng nhiều dòng và dạng 1 dòng/trận)
+    lines = [re.sub(r"[ \t]+", " ", x).strip() for x in content.splitlines() if x.strip()]
     rows = []
     seen = set()
     current_league = ""
-    for raw_line in content.splitlines():
-        clean_line = re.sub(r"\s+", " ", raw_line).strip()
-        if not clean_line:
-            continue
+    nav_skip = re.compile(r"^(Live|All|Favorites|Football|Odds|Menu|Upcoming matches|Finished|Results|More|Login)$", re.I)
+
+    # Kiểm tra xem có phải dạng nhiều dòng từ m.aiscore.com (dòng chỉ chứa HH:MM [AM/PM])
+    has_standalone_time = any(re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", ln, re.I) for ln in lines)
+    if has_standalone_time:
+        i = 0
+        country_prefix = ""
+        while i < len(lines):
+            ln = lines[i]
+            if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", ln, re.I):
+                block = [ln]
+                j = i + 1
+                while j < len(lines):
+                    nxt = lines[j]
+                    if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", nxt, re.I) or nav_skip.match(nxt):
+                        break
+                    # Nếu gặp dòng tên nước kết thúc bằng ":" (vd "Algeria :") -> hết trận này
+                    if nxt.endswith(":"):
+                        break
+                    # Nếu sau 2 đội bóng + số mà gặp dòng chữ dài mới (tên giải kế tiếp) -> hết trận này
+                    text_in_block = sum(1 for b in block[1:] if not _is_num_or_odds_token(b) and not re.fullmatch(r"(FT|HT|'|[-|]|\d{1,3}(?:\+\d+)?'?)", b, re.I))
+                    if text_in_block >= 2 and not _is_num_or_odds_token(nxt) and nxt not in ("-", "'", "|"):
+                        break
+                    block.append(nxt)
+                    j += 1
+                parsed = parse_raw_line_to_row("\n".join(block), current_league=current_league, scan_time=scan_time)
+                if parsed and parsed["Noi_Dung_Goc"] not in seen:
+                    seen.add(parsed["Noi_Dung_Goc"])
+                    rows.append(parsed)
+                i = j
+                continue
+            if nav_skip.match(ln) or _is_num_or_odds_token(ln):
+                i += 1
+                continue
+            if ln.endswith(":"):
+                country_prefix = ln.rstrip(":").strip()
+            elif 3 <= len(ln) <= 80:
+                current_league = f"{country_prefix} - {ln}" if country_prefix else ln
+                country_prefix = ""
+            i += 1
+        return rows
+
+    for clean_line in lines:
         if not re.search(r"\b\d{1,2}:\d{2}\b", clean_line):
-            if 4 <= len(clean_line) <= 70 and not re.match(r"^(Live|All|Favorites|Football|Odds|Menu)\b", clean_line, re.I):
+            if 4 <= len(clean_line) <= 70 and not nav_skip.match(clean_line):
                 current_league = clean_line
             continue
         parsed = parse_raw_line_to_row(clean_line, current_league=current_league, scan_time=scan_time)
