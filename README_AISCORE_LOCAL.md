@@ -9,16 +9,15 @@
 
 ---
 
-## 2. Lấy dữ liệu trực tiếp từ `https://www.aiscore.com/` (`Dong_Bo_AiScore.bat`)
+## 2. Đồng bộ 1-Click từ `https://www.aiscore.com/` (`Dong_Bo_AiScore.bat`)
 
-### Cách dùng nhanh nhất
-1. Nhấp đúp file **`Dong_Bo_AiScore.bat`** trong thư mục dự án. Trình duyệt sẽ tự mở giao diện công cụ tại `http://127.0.0.1:8765`.
-2. **Bước 1 (chỉ làm 1 lần):** Nếu chưa có `WEBAPP_URL`, dán link Google Apps Script rồi bấm **Lưu WEBAPP_URL**.
-3. **Bước 2:** Kéo nút **📌 Kéo lên Bookmark: Lấy AiScore** lên thanh Dấu trang (Bookmark Bar).
-4. Mở **`https://www.aiscore.com/`** (chọn tab **All** hoặc cuộn xuống các trận cần lấy) → bấm nút Bookmark vừa kéo.
-5. Quay lại giao diện công cụ bấm **1. Đọc từ Clipboard (Bảng mới)** → kiểm tra bảng đầy đủ cột (`Giải đấu`, `Giờ`, `Trạng thái`, `Trận đấu`, `FT`, `HT`, `Góc`, `1X2`, `Châu Á`, `Tài/Xỉu`, `Kèo Góc`) → bấm **2. Đẩy lên Google Sheet**.
+### Cài đặt 1 lần duy nhất
+1. Nhấp đúp file **`Dong_Bo_AiScore.bat`** trong thư mục dự án để mở giao diện `http://127.0.0.1:8765`.
+2. Dán `WEBAPP_URL` ở Bước 1 rồi bấm **Lưu WEBAPP_URL** (nếu đã báo xanh sẵn thì bỏ qua).
+3. Kéo nút **`📌 Kéo lên Bookmark: Lấy AiScore 1-Click`** lên thanh Dấu trang của trình duyệt.
 
-### Mẹo gộp nhiều loại kèo cho cùng trận đấu
-1. Trên `https://www.aiscore.com/`, để **Odds markets = `1 X 2`** → bấm Bookmark → ở công cụ bấm **1. Đọc từ Clipboard (Bảng mới)**.
-2. Đổi **Odds markets** trên `aiscore.com` sang **`Asian Handicap`** (hoặc **`Total Goals`**, **`Total Corners`**) → bấm Bookmark lại → ở công cụ bấm nút vàng **`+ Gộp thêm kèo từ Clipboard`**.
-3. Cuối cùng bấm **2. Đẩy lên Google Sheet** để đẩy bảng tổng hợp đầy đủ các loại kèo sang tab `AiScore_Mobile_Sync`.
+### Sử dụng hằng ngày (chỉ 1 lần bấm)
+1. Đảm bảo **`Dong_Bo_AiScore.bat`** đang mở.
+2. Mở **`https://www.aiscore.com/`** (có thể bấm tab **All** nếu muốn lấy cả ngày, hoặc để mặc định).
+3. Bấm **1 cái** vào nút Bookmark **`📌 Kéo lên Bookmark: Lấy AiScore 1-Click`** trên thanh Dấu trang.
+4. Chờ ~6–10 giây: nút Bookmark sẽ **tự cuộn từ đầu đến cuối trang**, **tự chuyển qua cả 4 mục (`1 X 2`, `Asian Handicap`, `Total Goals`, `Total Corners`)** rồi **tự động đẩy toàn bộ lên tab `AiScore_Mobile_Sync`** trên Google Sheet!
