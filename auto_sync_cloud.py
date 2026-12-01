@@ -400,7 +400,7 @@ for slug, ten_giai, nhom_dna, csv_path in DANH_SACH_GIAI:
 
         odds_list = comp.get("odds", [])
         first_odds = odds_list[0] if isinstance(odds_list, list) and odds_list and isinstance(odds_list[0], dict) else {}
-keo_thi_truong = str(first_odds.get("details", "") or "")
+        keo_thi_truong = str(first_odds.get("details", "") or "")
 
         con.execute("""
             INSERT INTO odds_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
