@@ -2,6 +2,7 @@ import io
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import duckdb
 import numpy as np
@@ -67,6 +68,17 @@ DANH_SACH_GIAI = [
     ("eng.5", "ENG-National League", "4. Tài Bàn Thắng & Tài Live", "mmz4281/2627/EC.csv"),
 ]
 
+# Các giải Cúp Quốc Gia trên ESPN (quét đầy đủ BXH/H2H/Đội hình/Biến động kèo sang tab riêng)
+DANH_SACH_CUP = [
+    ("ger.dfb_pokal", "GER-DFB Pokal", "Cúp Quốc Gia"),
+    ("ita.coppa_italia", "ITA-Coppa Italia", "Cúp Quốc Gia"),
+    ("esp.copa_del_rey", "ESP-Copa del Rey", "Cúp Quốc Gia"),
+    ("eng.fa", "ENG-FA Cup", "Cúp Quốc Gia"),
+    ("eng.league_cup", "ENG-EFL Cup", "Cúp Quốc Gia"),
+]
+
+_SUMMARY_CACHE = {}
+
 
 def tai_espn_don_le(slug, date_token):
     """Gọi ESPN theo ngày đơn lẻ (YYYYMMDD) hoặc tháng (YYYYMM) — tránh dùng range YYYYMMDD-YYYYMMDD đã bị ESPN chặn."""
@@ -82,15 +94,21 @@ def tai_espn_don_le(slug, date_token):
 
 
 def tai_espn_summary(slug, match_id):
-    """Fallback nhẹ sang ESPN Summary API nếu scoreboard thiếu odds."""
+    """Lấy ESPN Summary API (kèm cache theo trận để tránh gọi trùng lặp)."""
+    key = (slug, str(match_id))
+    if key in _SUMMARY_CACHE:
+        return _SUMMARY_CACHE[key]
     for host in ("site.web.api.espn.com", "site.api.espn.com"):
         url = f"https://{host}/apis/site/v2/sports/soccer/{slug}/summary?event={match_id}"
         try:
             r = requests.get(url, headers=HEADERS, timeout=12)
             if r.status_code == 200:
-                return r.json()
+                data = r.json()
+                _SUMMARY_CACHE[key] = data
+                return data
         except Exception:
             continue
+    _SUMMARY_CACHE[key] = {}
     return {}
 
 
@@ -427,7 +445,9 @@ def phan_tich_keo_espn(comp, slug, match_id):
         ((ml.get("draw") or {}).get("close") or {}).get("odds")
         or (first_odds.get("drawOdds") or {}).get("moneyLine")
     )
+    ml_draw_open = american_to_decimal(((ml.get("draw") or {}).get("open") or {}).get("odds"))
     ml_away_close = american_to_decimal(((ml.get("away") or {}).get("close") or {}).get("odds"))
+    ml_away_open = american_to_decimal(((ml.get("away") or {}).get("open") or {}).get("odds"))
 
     if ml_home_close is None:
         ml_home_close = american_to_decimal((first_odds.get("homeTeamOdds") or {}).get("moneyLine"))
@@ -442,12 +462,15 @@ def phan_tich_keo_espn(comp, slug, match_id):
 
     ps = first_odds.get("pointSpread") or {}
     sp_home_close = (ps.get("home") or {}).get("close") or {}
+    sp_home_open = (ps.get("home") or {}).get("open") or {}
     sp_away_close = (ps.get("away") or {}).get("close") or {}
     sp_line_raw = sp_home_close.get("line")
+    sp_line_open = sp_home_open.get("line")
     if sp_line_raw is None and first_odds.get("spread") is not None:
         sp_line_raw = str(first_odds.get("spread"))
     sp_line_num = _chuan_hoa_line(sp_line_raw)
     sp_home_dec = american_to_decimal(sp_home_close.get("odds"))
+    sp_home_open_dec = american_to_decimal(sp_home_open.get("odds"))
     sp_away_dec = american_to_decimal(sp_away_close.get("odds"))
 
     mkt_keo_chap = ""
@@ -458,6 +481,7 @@ def phan_tich_keo_espn(comp, slug, match_id):
 
     tot = first_odds.get("total") or {}
     ov_close = (tot.get("over") or {}).get("close") or {}
+    ov_open = (tot.get("over") or {}).get("open") or {}
     un_close = (tot.get("under") or {}).get("close") or {}
     ou_line_num = first_odds.get("overUnder")
     if ou_line_num is None:
@@ -468,6 +492,7 @@ def phan_tich_keo_espn(comp, slug, match_id):
         except (ValueError, TypeError):
             ou_line_num = None
     ov_dec = american_to_decimal(ov_close.get("odds"))
+    ov_open_dec = american_to_decimal(ov_open.get("odds"))
     un_dec = american_to_decimal(un_close.get("odds"))
 
     mkt_tai_xiu = ""
@@ -475,6 +500,20 @@ def phan_tich_keo_espn(comp, slug, match_id):
         o_str = f"{ov_dec:.2f}" if ov_dec else "-"
         u_str = f"{un_dec:.2f}" if un_dec else "-"
         mkt_tai_xiu = f"{ou_line_num:g} (O:{o_str} / U:{u_str})"
+
+    moves = []
+    if ml_home_open and ml_home_close and abs(ml_home_open - ml_home_close) >= 0.03:
+        moves.append(f"1X2 H:{ml_home_open:.2f}->{ml_home_close:.2f}")
+    if ml_away_open and ml_away_close and abs(ml_away_open - ml_away_close) >= 0.03:
+        moves.append(f"1X2 A:{ml_away_open:.2f}->{ml_away_close:.2f}")
+    if sp_line_open and sp_line_raw and str(sp_line_open).strip() != str(sp_line_raw).strip():
+        moves.append(f"Line:{sp_line_open}->{sp_line_raw}")
+    elif sp_home_open_dec and sp_home_dec and abs(sp_home_open_dec - sp_home_dec) >= 0.03:
+        moves.append(f"Chap H:{sp_home_open_dec:.2f}->{sp_home_dec:.2f}")
+    if ov_open_dec and ov_dec and abs(ov_open_dec - ov_dec) >= 0.03:
+        moves.append(f"Tai:{ov_open_dec:.2f}->{ov_dec:.2f}")
+    has_any_odds = any([mkt_1x2, mkt_keo_chap, mkt_tai_xiu])
+    bien_dong_keo = " | ".join(moves) if moves else ("Ổn định" if has_any_odds else "")
 
     return {
         "provider": provider,
@@ -491,6 +530,7 @@ def phan_tich_keo_espn(comp, slug, match_id):
         "ou_line": ou_line_num,
         "ov_dec": ov_dec,
         "un_dec": un_dec,
+        "bien_dong_keo": bien_dong_keo,
     }
 
 
@@ -561,6 +601,107 @@ def tinh_phong_do_va_stats_doi(df_hist, df_stats, team_h, team_a, limit_n=5):
     return form_str, goc_str, sot_str
 
 
+def tinh_phong_do_san_nha_khach(df_hist, team_h, team_a, summary=None, limit_n=5):
+    """Tính phong độ sân nhà riêng của đội nhà và phong độ sân khách riêng của đội khách."""
+    def _from_hist(team, col_name):
+        if df_hist is None or df_hist.empty:
+            return ""
+        sub = df_hist[df_hist[col_name] == team].sort_values("dt_utc").tail(limit_n)
+        if sub.empty:
+            return ""
+        kq = []
+        for _, r in sub.iterrows():
+            gf, ga = (r["hg"], r["ag"]) if col_name == "home_team" else (r["ag"], r["hg"])
+            kq.append("W" if gf > ga else ("D" if gf == ga else "L"))
+        return "".join(kq)
+
+    h_home = _from_hist(team_h, "home_team")
+    a_away = _from_hist(team_a, "away_team")
+
+    if (not h_home or not a_away) and isinstance(summary, dict):
+        for g in summary.get("lastFiveGames", []) or []:
+            t_name = str((g.get("team") or {}).get("displayName") or "").strip().lower()
+            evs = g.get("events", []) or []
+            if not h_home and t_name == team_h.lower():
+                h_home = "".join(str(x.get("gameResult") or "") for x in evs if str(x.get("atVs") or "").strip() == "vs")
+            if not a_away and t_name == team_a.lower():
+                a_away = "".join(str(x.get("gameResult") or "") for x in evs if str(x.get("atVs") or "").strip() == "@")
+
+    if not h_home and not a_away:
+        return ""
+    return f"H(Nhà):{h_home or '-'} | A(Khách):{a_away or '-'}"
+
+
+def trich_chi_tiet_espn_summary(summary, h_name, a_name, h_id="", a_id=""):
+    """Trích xuất BXH, H2H, Phong độ 5T (khi thiếu df_hist), và Đội hình ra sân từ ESPN Summary API."""
+    if not isinstance(summary, dict) or not summary:
+        return {"bxh": "", "h2h": "", "form_l5g": "", "lineup": "Chưa công bố"}
+
+    # 1. BXH (standings)
+    bxh_map = {}
+    for grp in (summary.get("standings") or {}).get("groups", []) or []:
+        for ent in ((grp.get("standings") or {}).get("entries") or []):
+            t_name = str(ent.get("team") or "").strip().lower()
+            t_id = str(ent.get("id") or "").strip()
+            stats = {s.get("name"): s.get("displayValue") for s in (ent.get("stats") or []) if s.get("name")}
+            rank = stats.get("rank", "")
+            pts = stats.get("points", "")
+            overall = stats.get("overall", "")
+            gd = stats.get("pointDifferential", "")
+            txt = f"#{rank} ({pts}đ, {overall}, HS:{gd})" if rank else ""
+            if txt:
+                if t_id:
+                    bxh_map[f"id:{t_id}"] = txt
+                if t_name:
+                    bxh_map[f"name:{t_name}"] = txt
+
+    bxh_h = bxh_map.get(f"id:{h_id}") or bxh_map.get(f"name:{h_name.lower()}") or ""
+    bxh_a = bxh_map.get(f"id:{a_id}") or bxh_map.get(f"name:{a_name.lower()}") or ""
+    bxh_str = f"H:{bxh_h or '-'} | A:{bxh_a or '-'}" if (bxh_h or bxh_a) else ""
+
+    # 2. H2H (seasonseries)
+    h2h_parts = []
+    for ss in summary.get("seasonseries", []) or []:
+        summ = str(ss.get("summary") or "").strip()
+        if summ:
+            h2h_parts.append(summ)
+        break
+    h2h_str = " | ".join(h2h_parts)
+
+    # 3. Last 5 Games (dùng cho giải Cúp hoặc bổ sung)
+    l5_h, l5_a = "", ""
+    for g in summary.get("lastFiveGames", []) or []:
+        t_obj = g.get("team") or {}
+        t_id = str(t_obj.get("id") or "").strip()
+        t_nm = str(t_obj.get("displayName") or "").strip().lower()
+        res_str = "".join(str(x.get("gameResult") or "") for x in (g.get("events") or []))
+        if (h_id and t_id == str(h_id)) or t_nm == h_name.lower():
+            l5_h = res_str
+        elif (a_id and t_id == str(a_id)) or t_nm == a_name.lower():
+            l5_a = res_str
+    form_l5g = f"H:{l5_h or '-'} | A:{l5_a or '-'}" if (l5_h or l5_a) else ""
+
+    # 4. Đội hình ra sân (rosters - xuất hiện ~45-60 phút trước giờ bóng lăn)
+    lineup_parts = []
+    for ros in summary.get("rosters", []) or []:
+        side = "H" if ros.get("homeAway") == "home" else "A"
+        formation = str(ros.get("formation") or "").strip()
+        starters = [p for p in (ros.get("roster") or []) if p.get("starter")]
+        if starters:
+            names = [str((p.get("athlete") or {}).get("shortName") or (p.get("athlete") or {}).get("displayName") or "") for p in starters]
+            names = [n for n in names if n]
+            tag = f"{side}({formation})" if formation else side
+            lineup_parts.append(f"{tag}: {', '.join(names[:11])}")
+    lineup_str = " | ".join(lineup_parts) if lineup_parts else "Chưa công bố"
+
+    return {
+        "bxh": bxh_str,
+        "h2h": h2h_str,
+        "form_l5g": form_l5g,
+        "lineup": lineup_str,
+    }
+
+
 def kiem_tra_drawdown_14_ngay(con):
     df_pnl = con.execute("""
         SELECT pnl_units FROM predictions_log
@@ -615,10 +756,12 @@ def main():
     nguong_giai = dict(con.execute("SELECT league, min_prob_threshold FROM league_thresholds").fetchall())
 
     hom_nay_utc = datetime.utcnow().date()
+    now_utc = pd.Timestamp.utcnow()
     gio_vn_hien_tai = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M")
     cutoff_180d = (datetime.utcnow() - timedelta(days=180)).isoformat()
 
     ket_qua_tong = []
+    chi_tiet_sat_gio = []
     tong_giai_co_lich = 0
 
     for slug, ten_giai, nhom_dna, csv_path in DANH_SACH_GIAI:
@@ -655,6 +798,11 @@ def main():
         print(f"[{ten_giai}] Lịch sắp đá: {len(tran_chua_da)} trận | Dữ liệu mẫu: {len(df_hist)} trận")
         if len(df_hist) < 20:
             continue
+
+        # Prefetch song song ESPN Summary cho các trận sắp đá trong giải
+        match_ids = [str(ev.get("id")) for ev in tran_chua_da if ev.get("id")]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda mid: tai_espn_summary(slug, mid), match_ids))
 
         df_stats = con.execute("""
             SELECT match_date, home_team, away_team, home_corners, away_corners, home_sot, away_sot
@@ -693,6 +841,8 @@ def main():
 
             h = h_obj["team"]["displayName"]
             a = a_obj["team"]["displayName"]
+            h_id = str(h_obj["team"].get("id") or "")
+            a_id = str(a_obj["team"].get("id") or "")
             if h not in ds_doi_hop_le or a not in ds_doi_hop_le:
                 continue
 
@@ -721,6 +871,8 @@ def main():
 
             mkt = phan_tich_keo_espn(comp, slug, match_id)
             keo_thi_truong = mkt["details"]
+            summary = tai_espn_summary(slug, match_id)
+            sum_info = trich_chi_tiet_espn_summary(summary, h, a, h_id=h_id, a_id=a_id)
 
             con.execute("""
                 INSERT INTO odds_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -769,8 +921,9 @@ def main():
                 kelly_raw = round(float(f_star * he_so_kelly_hien_tai * 100), 2)
 
             form_str, goc_str, sot_str = tinh_phong_do_va_stats_doi(df_hist, df_stats, h, a)
+            form_ha_str = tinh_phong_do_san_nha_khach(df_hist, h, a, summary=summary)
 
-            ket_qua_tong.append({
+            row_dict = {
                 "Match_ID": match_id,
                 "Thoi_Gian_Quet_VN": gio_vn_hien_tai,
                 "Ngay_Da_VN": ngay_da,
@@ -788,6 +941,7 @@ def main():
                 "Mkt_1X2_Odds": mkt["mkt_1x2"],
                 "Mkt_Keo_Chap": mkt["mkt_keo_chap"],
                 "Mkt_Tai_Xiu": mkt["mkt_tai_xiu"],
+                "Bien_Dong_Keo": mkt["bien_dong_keo"],
                 "Fair_Home_%": p_home,
                 "Fair_Draw_%": p_draw,
                 "Fair_Away_%": p_away,
@@ -797,12 +951,101 @@ def main():
                 "Fair_Xiu_2.5_%": p_xiu_25,
                 "Edge_Value_%": edge_pct,
                 "Entry_Odds_Thuc_Te": entry_odds_mkt if entry_odds_mkt else 1.92,
+                "BXH_Nha_Khach": sum_info["bxh"],
                 "Phong_Do_5T": form_str,
+                "Phong_Do_San_Nha_Khach": form_ha_str,
+                "H2H_Doi_Dau": sum_info["h2h"],
                 "TB_Goc_5T": goc_str,
                 "TB_SOT_5T": sot_str,
+                "Doi_Hinh_Ra_San": sum_info["lineup"],
                 "Xac_Suat_Chon_%": xac_suat_chon,
                 "Kelly_Raw_%": kelly_raw,
                 "Goi_Y_Loc_So_Bo": goi_y,
+            }
+            ket_qua_tong.append(row_dict)
+
+            hours_to_ko = (dt_utc - now_utc).total_seconds() / 3600.0
+            if hours_to_ko <= 24.0 or "ƯU TIÊN CAO" in goi_y or "Lọc Đạt" in goi_y:
+                chi_tiet_sat_gio.append({
+                    "Thoi_Gian_Quet_VN": gio_vn_hien_tai,
+                    "Ngay_Da_VN": ngay_da,
+                    "Gio_Da_VN": gio_da_vn,
+                    "Giai_Dau": ten_giai,
+                    "Tran_Dau": f"{h} vs {a}",
+                    "Trang_Thai_Goi_Y": goi_y,
+                    "BXH_Nha_Khach": sum_info["bxh"],
+                    "Phong_Do_5T": form_str,
+                    "Phong_Do_San_Nha_Khach": form_ha_str,
+                    "H2H_Doi_Dau": sum_info["h2h"],
+                    "Mkt_1X2_Odds": mkt["mkt_1x2"],
+                    "Mkt_Keo_Chap": mkt["mkt_keo_chap"],
+                    "Mkt_Tai_Xiu": mkt["mkt_tai_xiu"],
+                    "Bien_Dong_Keo": mkt["bien_dong_keo"],
+                    "Doi_Hinh_Ra_San": sum_info["lineup"],
+                    "Link_ESPN": f"https://www.espn.com/soccer/match/_/gameId/{match_id}",
+                })
+
+    # Quét thêm các giải Cúp Quốc Gia trên ESPN (sử dụng Summary API: BXH, H2H, 5 trận gần nhất, Đội hình, Biến động kèo)
+    for c_slug, c_name, c_group in DANH_SACH_CUP:
+        cup_dict = {}
+        for offset in range(SO_NGAY_QUET):
+            ymd = (hom_nay_utc + timedelta(days=offset)).strftime("%Y%m%d")
+            for ev in tai_espn_don_le(c_slug, ymd):
+                if ev.get("status", {}).get("type", {}).get("state") == "pre":
+                    cup_dict[str(ev.get("id"))] = ev
+            time.sleep(0.1)
+        cup_evs = list(cup_dict.values())
+        if not cup_evs:
+            continue
+        print(f"[{c_name}] Lịch Cúp sắp đá: {len(cup_evs)} trận")
+        cup_ids = [str(ev.get("id")) for ev in cup_evs if ev.get("id")]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda mid: tai_espn_summary(c_slug, mid), cup_ids))
+
+        for ev in cup_evs:
+            match_id = str(ev.get("id"))
+            comp = ev.get("competitions", [{}])[0]
+            comps = comp.get("competitors", [])
+            if len(comps) < 2:
+                continue
+            h_obj = next((c for c in comps if c.get("homeAway") == "home"), None)
+            a_obj = next((c for c in comps if c.get("homeAway") == "away"), None)
+            if not h_obj or not a_obj:
+                continue
+            h = h_obj["team"]["displayName"]
+            a = a_obj["team"]["displayName"]
+            h_id = str(h_obj["team"].get("id") or "")
+            a_id = str(a_obj["team"].get("id") or "")
+            dt_utc = pd.to_datetime(ev.get("date", ""), utc=True, errors="coerce")
+            if pd.isna(dt_utc):
+                continue
+
+            dt_vn = dt_utc + timedelta(hours=7)
+            ngay_da = dt_vn.strftime("%Y-%m-%d")
+            gio_da_vn = dt_vn.strftime("%H:%M")
+
+            mkt = phan_tich_keo_espn(comp, c_slug, match_id)
+            summary = tai_espn_summary(c_slug, match_id)
+            sum_info = trich_chi_tiet_espn_summary(summary, h, a, h_id=h_id, a_id=a_id)
+            form_ha_str = tinh_phong_do_san_nha_khach(None, h, a, summary=summary)
+
+            chi_tiet_sat_gio.append({
+                "Thoi_Gian_Quet_VN": gio_vn_hien_tai,
+                "Ngay_Da_VN": ngay_da,
+                "Gio_Da_VN": gio_da_vn,
+                "Giai_Dau": c_name,
+                "Tran_Dau": f"{h} vs {a}",
+                "Trang_Thai_Goi_Y": c_group,
+                "BXH_Nha_Khach": sum_info["bxh"],
+                "Phong_Do_5T": sum_info["form_l5g"],
+                "Phong_Do_San_Nha_Khach": form_ha_str,
+                "H2H_Doi_Dau": sum_info["h2h"],
+                "Mkt_1X2_Odds": mkt["mkt_1x2"],
+                "Mkt_Keo_Chap": mkt["mkt_keo_chap"],
+                "Mkt_Tai_Xiu": mkt["mkt_tai_xiu"],
+                "Bien_Dong_Keo": mkt["bien_dong_keo"],
+                "Doi_Hinh_Ra_San": sum_info["lineup"],
+                "Link_ESPN": f"https://www.espn.com/soccer/match/_/gameId/{match_id}",
             })
 
     df_res = pd.DataFrame(ket_qua_tong)
@@ -839,10 +1082,11 @@ def main():
         cot_xuat = [
             "Thoi_Gian_Quet_VN", "Ngay_Da_VN", "Gio_Da_VN", "Nhom_League_DNA", "Giai_Dau",
             "Tran_Dau", "Canh_Bao_Mat_Do", "Keo_Tham_Chieu",
-            "Nha_Cai_Tham_Chieu", "Mkt_1X2_Odds", "Mkt_Keo_Chap", "Mkt_Tai_Xiu",
+            "Nha_Cai_Tham_Chieu", "Mkt_1X2_Odds", "Mkt_Keo_Chap", "Mkt_Tai_Xiu", "Bien_Dong_Keo",
             "Fair_Home_%", "Fair_Draw_%", "Fair_Away_%", "Fair_Chap_-0.5_%",
             "Fair_Duoi_+0.5_%", "Fair_Tai_2.5_%", "Fair_Xiu_2.5_%",
-            "Edge_Value_%", "Phong_Do_5T", "TB_Goc_5T", "TB_SOT_5T",
+            "Edge_Value_%", "BXH_Nha_Khach", "Phong_Do_5T", "Phong_Do_San_Nha_Khach",
+            "H2H_Doi_Dau", "TB_Goc_5T", "TB_SOT_5T", "Doi_Hinh_Ra_San",
             "Kelly_Raw_%", "Goi_Y_Loc_So_Bo"
         ]
         rows_export = df_res[cot_xuat].fillna("").to_dict(orient="records")
@@ -860,6 +1104,7 @@ def main():
             "Mkt_1X2_Odds": "",
             "Mkt_Keo_Chap": "",
             "Mkt_Tai_Xiu": "",
+            "Bien_Dong_Keo": "",
             "Fair_Home_%": 0,
             "Fair_Draw_%": 0,
             "Fair_Away_%": 0,
@@ -868,18 +1113,45 @@ def main():
             "Fair_Tai_2.5_%": 0,
             "Fair_Xiu_2.5_%": 0,
             "Edge_Value_%": "",
+            "BXH_Nha_Khach": "",
             "Phong_Do_5T": "",
+            "Phong_Do_San_Nha_Khach": "",
+            "H2H_Doi_Dau": "",
             "TB_Goc_5T": "",
             "TB_SOT_5T": "",
+            "Doi_Hinh_Ra_San": "",
             "Kelly_Raw_%": 0,
             "Goi_Y_Loc_So_Bo": "Nguồn miễn phí: ESPN (Scoreboard + Summary + Stats) + Football-Data.co.uk",
         }]
 
+    if chi_tiet_sat_gio:
+        chi_tiet_sat_gio.sort(key=lambda r: (r["Ngay_Da_VN"], r["Gio_Da_VN"], r["Giai_Dau"]))
+    else:
+        chi_tiet_sat_gio = [{
+            "Thoi_Gian_Quet_VN": gio_vn_hien_tai,
+            "Ngay_Da_VN": "",
+            "Gio_Da_VN": "",
+            "Giai_Dau": "TRẠNG THÁI QUÉT CÚP & SÁT GIỜ",
+            "Tran_Dau": "Hiện chưa có trận Cúp hoặc trận trong 24h tới",
+            "Trang_Thai_Goi_Y": "",
+            "BXH_Nha_Khach": "",
+            "Phong_Do_5T": "",
+            "Phong_Do_San_Nha_Khach": "",
+            "H2H_Doi_Dau": "",
+            "Mkt_1X2_Odds": "",
+            "Mkt_Keo_Chap": "",
+            "Mkt_Tai_Xiu": "",
+            "Bien_Dong_Keo": "",
+            "Doi_Hinh_Ra_San": "",
+            "Link_ESPN": "",
+        }]
+
     con.close()
-    print(f">>> Hoàn tất quét {len(rows_export)} dòng | Giải có lịch: {tong_giai_co_lich} | Kelly: {he_so_kelly_hien_tai}x")
+    print(f">>> Hoàn tất quét {len(rows_export)} dòng | Giải có lịch: {tong_giai_co_lich} | Chi tiết Cúp/24h: {len(chi_tiet_sat_gio)} | Kelly: {he_so_kelly_hien_tai}x")
 
     if WEBAPP_URL:
         gui_du_lieu_google_sheet(WEBAPP_URL, "Fair_Odds_Python", "replace", rows_export)
+        gui_du_lieu_google_sheet(WEBAPP_URL, "ESPN_Giai_Cup_Va_Chi_Tiet", "replace", chi_tiet_sat_gio)
 
 
 if __name__ == "__main__":
