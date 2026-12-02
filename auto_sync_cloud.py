@@ -738,6 +738,26 @@ def huan_luyen_mo_hinh_theo_dna(df_train, nhom_dna, xi=0.0025):
         return model
 
 
+def du_doan_tran_an_toan(model, df_train, h, a, fallback_holder):
+    """Dự đoán an toàn: fallback sang PoissonGoalsModel nếu Dixon-Coles gặp xác suất âm."""
+    try:
+        return model.predict(h, a)
+    except Exception as ex:
+        print(f"[Fallback Poisson {h} vs {a}] {ex}")
+        if fallback_holder[0] is None:
+            weights = pb.models.dixon_coles_weights(df_train["date"], xi=0.0025)
+            fb = pb.models.PoissonGoalsModel(
+                df_train["hg"], df_train["ag"], df_train["home"], df_train["away"], weights=weights
+            )
+            fb.fit()
+            fallback_holder[0] = fb
+        try:
+            return fallback_holder[0].predict(h, a)
+        except Exception as ex2:
+            print(f"[Bỏ qua {h} vs {a}] {ex2}")
+            return None
+
+
 def gui_du_lieu_google_sheet(webapp_url, sheet_name, mode, rows):
     res = requests.post(
         webapp_url,
@@ -756,7 +776,7 @@ def main():
     nguong_giai = dict(con.execute("SELECT league, min_prob_threshold FROM league_thresholds").fetchall())
 
     hom_nay_utc = datetime.utcnow().date()
-    now_utc = pd.Timestamp.utcnow()
+    now_utc = pd.Timestamp.now("UTC")
     gio_vn_hien_tai = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M")
     cutoff_180d = (datetime.utcnow() - timedelta(days=180)).isoformat()
 
@@ -825,6 +845,7 @@ def main():
             columns={"home_team": "home", "away_team": "away"}
         )
         model = huan_luyen_mo_hinh_theo_dna(df_train, nhom_dna)
+        fallback_holder = [None]
         ds_doi_hop_le = set(df_train["home"].unique()) | set(df_train["away"].unique())
         min_thresh = nguong_giai.get(ten_giai, 56.0)
 
@@ -860,7 +881,9 @@ def main():
                 co_mat_do.append(f"{a} (<72h)")
                 he_so_met_moi_a = 0.90
 
-            probs = model.predict(h, a)
+            probs = du_doan_tran_an_toan(model, df_train, h, a, fallback_holder)
+            if probs is None:
+                continue
             p_home = round(float(probs.home_win * 100 * he_so_met_moi_h), 1)
             p_draw = round(float(probs.draw * 100), 1)
             p_away = round(float(probs.away_win * 100 * he_so_met_moi_a), 1)
