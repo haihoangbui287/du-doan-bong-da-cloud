@@ -1,9 +1,8 @@
 """Công cụ thu thập CHỈ CÁC TRẬN ĐANG DIỄN RA (Live) & diễn biến chi tiết soi Tài/Xỉu Góc từ aiscore.com.
 
 Bỏ qua toàn bộ trận chuẩn bị diễn ra (Scheduled) và trận đã kết thúc (FT).
-Gộp chung danh sách trận Live + diễn biến chi tiết trong trận (Góc H1/H2, Attacks,
-Dangerous Attacks, Sút trúng/trượt/bị chặn, Kiểm soát bóng, Thẻ phạt, Kèo Mở/Live,
-Sự kiện chính, Dự phóng & Gợi ý Tài/Xỉu Góc) vào 1 tab duy nhất: AiScore_Live_Goc.
+Đồng bộ chung vào 1 sheet duy nhất: Fair_Odds_Python (mục AISCORE_LIVE ở bên dưới),
+không tạo thêm sheet mới.
 """
 
 import argparse
@@ -19,7 +18,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
 import requests
 
-DEFAULT_LIVE_SHEET = "AiScore_Live_Goc"
+DEFAULT_LIVE_SHEET = "Fair_Odds_Python"
+AISCORE_SECTION_ID = "AISCORE_LIVE"
+AISCORE_SECTION_TITLE = "TRẬN ĐANG DIỄN RA & DIỄN BIẾN GÓC (AISCORE LIVE)"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 LIVE_CACHE_FILE = os.path.join(BASE_DIR, "live_cache.json")
@@ -524,6 +525,8 @@ def _load_live_cache():
             with open(LIVE_CACHE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, dict) and isinstance(data.get("rows"), list):
+                    if data.get("sheet_name") in ("", "AiScore_Live_Goc", None):
+                        data["sheet_name"] = DEFAULT_LIVE_SHEET
                     return data
         except Exception:
             pass
@@ -993,12 +996,19 @@ def format_live_summary_text(rows):
     return "\n".join(lines)
 
 
-def push_to_google_sheet(webapp_url, sheet_name, mode, rows):
-    res = requests.post(
-        webapp_url,
-        json={"sheet_name": sheet_name, "mode": mode, "rows": rows},
-        timeout=60,
-    )
+def push_to_google_sheet(
+    webapp_url,
+    sheet_name,
+    mode,
+    rows,
+    section=AISCORE_SECTION_ID,
+    section_title=AISCORE_SECTION_TITLE,
+):
+    payload = {"sheet_name": sheet_name, "mode": mode, "rows": rows}
+    if mode == "replace_section" and section:
+        payload["section"] = section
+        payload["section_title"] = section_title
+    res = requests.post(webapp_url, json=payload, timeout=60)
     res.raise_for_status()
     return res.text
 
@@ -1352,7 +1362,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
         pushed = False
         url = resolve_webapp_url()
         if auto_push and url and merged:
-            resp_text = push_to_google_sheet(url, sheet_name, "replace", merged)
+            resp_text = push_to_google_sheet(url, sheet_name, "replace_section", merged)
             pushed = True
         LATEST_STATE["rows"] = merged
         LATEST_STATE["sheet_name"] = sheet_name
@@ -1427,7 +1437,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     return
                 rows = data.get("rows") or LATEST_STATE.get("rows") or []
                 sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
-                resp_text = push_to_google_sheet(url, sheet_name, "replace", rows)
+                resp_text = push_to_google_sheet(url, sheet_name, "replace_section", rows)
                 LATEST_STATE["rows"] = rows
                 LATEST_STATE["sheet_name"] = sheet_name
                 LATEST_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1524,7 +1534,7 @@ def main():
         print("Chưa có WEBAPP_URL.")
         sys.exit(1)
 
-    resp_text = push_to_google_sheet(webapp_url, args.sheet, "replace", merged)
+    resp_text = push_to_google_sheet(webapp_url, args.sheet, "replace_section", merged)
     LATEST_STATE["rows"] = merged
     LATEST_STATE["sheet_name"] = args.sheet
     LATEST_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

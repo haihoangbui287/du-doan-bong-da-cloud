@@ -758,10 +758,15 @@ def du_doan_tran_an_toan(model, df_train, h, a, fallback_holder):
             return None
 
 
-def gui_du_lieu_google_sheet(webapp_url, sheet_name, mode, rows):
+def gui_du_lieu_google_sheet(webapp_url, sheet_name, mode, rows, section="", section_title=""):
+    payload = {"sheet_name": sheet_name, "mode": mode, "rows": rows}
+    if section:
+        payload["section"] = section
+    if section_title:
+        payload["section_title"] = section_title
     res = requests.post(
         webapp_url,
-        json={"sheet_name": sheet_name, "mode": mode, "rows": rows},
+        json=payload,
         timeout=60,
     )
     res.raise_for_status()
@@ -1173,8 +1178,22 @@ def main():
     print(f">>> Hoàn tất quét {len(rows_export)} dòng | Giải có lịch: {tong_giai_co_lich} | Chi tiết Cúp/24h: {len(chi_tiet_sat_gio)} | Kelly: {he_so_kelly_hien_tai}x")
 
     if WEBAPP_URL:
-        gui_du_lieu_google_sheet(WEBAPP_URL, "Fair_Odds_Python", "replace", rows_export)
-        gui_du_lieu_google_sheet(WEBAPP_URL, "ESPN_Giai_Cup_Va_Chi_Tiet", "replace", chi_tiet_sat_gio)
+        gui_du_lieu_google_sheet(
+            WEBAPP_URL,
+            "Fair_Odds_Python",
+            "replace_section",
+            rows_export,
+            section="FAIR_ODDS",
+            section_title="FAIR ODDS & EDGE TRƯỚC TRẬN (ESPN + FOOTBALL-DATA)",
+        )
+        gui_du_lieu_google_sheet(
+            WEBAPP_URL,
+            "Fair_Odds_Python",
+            "replace_section",
+            chi_tiet_sat_gio,
+            section="ESPN_CUP",
+            section_title="CÚP & TRẬN SÁT GIỜ 24H (ESPN)",
+        )
 
 
 if __name__ == "__main__":
