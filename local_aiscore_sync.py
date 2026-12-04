@@ -7,6 +7,7 @@ không tạo thêm sheet mới.
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -487,9 +488,17 @@ UNIFIED_LIVE_COLUMNS = [
     "The_Do_H_A",
     "Viet_Vi_H_A",
     "Du_Phong_Goc_90",
+    "Cua_So_Goc_V2",
+    "Khoang_Cach_Dline",
+    "Du_Phong_Goc_Them",
+    "Xac_Suat_Poisson_%",
+    "Diem_Tin_Cay_V2",
+    "Khuyen_Nghi_Goc_V2",
+    "Trang_Thai_Bo_Loc",
     "Keo_Goc_Mo",
     "Keo_Goc_Truoc_Tran",
     "Keo_Goc_Live",
+    "Keo_Chau_A_Truoc_Tran",
     "Keo_Chau_A_Live",
     "Keo_Tai_Xiu_Live",
     "Keo_1X2_Live",
@@ -515,6 +524,7 @@ DETAIL_ONLY_COLS = [
     "Viet_Vi_H_A",
     "Keo_Goc_Mo",
     "Keo_Goc_Truoc_Tran",
+    "Keo_Chau_A_Truoc_Tran",
     "Su_Kien_Chinh",
 ]
 
@@ -527,6 +537,14 @@ def _load_live_cache():
                 if isinstance(data, dict) and isinstance(data.get("rows"), list):
                     if data.get("sheet_name") in ("", "AiScore_Live_Goc", None):
                         data["sheet_name"] = DEFAULT_LIVE_SHEET
+                    enriched = []
+                    for r in data["rows"]:
+                        if isinstance(r, dict):
+                            try:
+                                enriched.append(analyze_row_with_v2(r))
+                            except Exception:
+                                enriched.append(r)
+                    data["rows"] = enriched
                     return data
         except Exception:
             pass
@@ -536,9 +554,6 @@ def _load_live_cache():
 def _save_live_cache(state):
     with open(LIVE_CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
-
-
-LATEST_STATE = _load_live_cache()
 
 
 def read_clipboard_text():
@@ -679,45 +694,768 @@ def _format_ou_cells(cells):
     return " | ".join(clean)
 
 
+def _to_decimal_odds(val):
+    try:
+        v = float(str(val or "").strip())
+    except ValueError:
+        return None
+    if v <= 0:
+        return None
+    return round(v + 1.0, 3) if v < 1.35 else round(v, 3)
+
+
 def _extract_corner_line_from_text(corner_str):
+    line, _, _ = _parse_corner_market_values(corner_str)
+    return line
+
+
+def _parse_corner_market_values(corner_str):
+    """Trả về (line_float, odds_over_decimal, odds_under_decimal) từ chuỗi kèo góc AiScore."""
     s = str(corner_str or "").strip()
-    m = re.match(r"(\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?", s)
+    if not s:
+        return None, None, None
+
+    m_ou = re.match(
+        r"(\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)\s*\(O:\s*([\d.]+)\s*/\s*U:\s*([\d.]+)\)",
+        s,
+        re.I,
+    )
+    if m_ou:
+        return (
+            _parse_line_token(m_ou.group(1)),
+            _to_decimal_odds(m_ou.group(2)),
+            _to_decimal_odds(m_ou.group(3)),
+        )
+
+    parts = [p.strip() for p in s.split("|") if p.strip() and p.strip() != "-"]
+    if len(parts) >= 3:
+        # AiScore bảng chi tiết thường theo thứ tự Over | Line | Under hoặc Line | Over | Under
+        p0, p1, p2 = parts[0], parts[1], parts[2]
+        if "/" in p1 or (_is_likely_corner_line(p1) and not _is_likely_corner_line(p0)):
+            return _parse_line_token(p1), _to_decimal_odds(p0), _to_decimal_odds(p2)
+        if "/" in p0 or _is_likely_corner_line(p0):
+            return _parse_line_token(p0), _to_decimal_odds(p1), _to_decimal_odds(p2)
+        return _parse_line_token(p1), _to_decimal_odds(p0), _to_decimal_odds(p2)
+
+    if len(parts) == 1:
+        return _parse_line_token(parts[0]), None, None
+
+    m = re.match(r"(\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)", s)
+    if m:
+        return _parse_line_token(m.group(1)), None, None
+    return None, None, None
+
+
+def _parse_line_token(tok):
+    m = re.match(r"(\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?", str(tok or "").strip())
     if not m:
         return None
     v1 = float(m.group(1))
     return (v1 + float(m.group(2))) / 2.0 if m.group(2) else v1
 
 
+def _is_likely_corner_line(tok):
+    if "/" in str(tok or ""):
+        return True
+    try:
+        v = float(str(tok or "").strip())
+        # Odds HK thường < 1.35; Odds Dec thường < 2.4 và không kết thúc .5 nếu là kèo góc phổ biến >= 2.5
+        return v >= 2.5 or (v >= 2.0 and round(v * 2) == v * 2)
+    except ValueError:
+        return False
+
+
+def _infer_favorite_from_odds(keo_ca_pre="", keo_ca_live="", keo_1x2_live=""):
+    """Suy ra đội cửa trên ('home'/'away'/'even') và cờ chấp sâu (>= 0.75)."""
+    for txt in (keo_ca_pre, keo_ca_live):
+        s = str(txt or "").strip()
+        if not s:
+            continue
+        # Bắt mốc handicap đầu tiên (đại diện cho Home trên bảng AiScore)
+        m = re.search(r"([+-]?\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?", s)
+        if m:
+            v1 = float(m.group(1))
+            if m.group(2):
+                v2 = float(m.group(2))
+                sign = -1.0 if v1 < 0 else 1.0
+                hcap = sign * (abs(v1) + abs(v2)) / 2.0
+            else:
+                hcap = v1
+            if abs(hcap) >= 0.25:
+                fav = "home" if hcap < 0 else "away"
+                return fav, abs(hcap) >= 0.75
+            return "even", False
+
+    m1x2 = re.findall(r"\d+(?:\.\d+)?", str(keo_1x2_live or ""))
+    if len(m1x2) >= 3:
+        try:
+            oh, oa = float(m1x2[0]), float(m1x2[2])
+            if oh <= 1.85 and oa >= oh + 0.8:
+                return "home", oh <= 1.55
+            if oa <= 1.85 and oh >= oa + 0.8:
+                return "away", oa <= 1.55
+        except ValueError:
+            pass
+    return "even", False
+
+
+def _poisson_pmf_list(lam, max_k=50):
+    if lam <= 0:
+        return [1.0] + [0.0] * max_k
+    probs = []
+    p = math.exp(-lam)
+    probs.append(p)
+    for k in range(1, max_k + 1):
+        p = p * lam / k
+        probs.append(p)
+    return probs
+
+
+def _poisson_side_probs(probs, d_single):
+    """Tính (p_over, p_under, p_push) cho 1 mốc d_single = Line - C_current."""
+    if d_single < 0:
+        return 1.0, 0.0, 0.0
+    is_int = abs(d_single - round(d_single)) < 1e-6
+    p_over = 0.0
+    p_under = 0.0
+    p_push = 0.0
+    for k, pk in enumerate(probs):
+        if is_int and k == int(round(d_single)):
+            p_push += pk
+        elif k > d_single:
+            p_over += pk
+        else:
+            p_under += pk
+    return p_over, p_under, p_push
+
+
+def _poisson_probabilities(lam, d_line):
+    """Tính P(Over), P(Under), P(Push) và WinRate ex-Push (%) theo phân phối Poisson."""
+    if d_line is None:
+        return None, None, None, None, None
+    probs = _poisson_pmf_list(max(0.01, float(lam)))
+    frac = round((d_line * 4) % 4)
+    if frac in (1, 3):
+        # Kèo 1/4 hoặc 3/4: chia đều 2 nửa kèo kề cạnh
+        o1, u1, push1 = _poisson_side_probs(probs, d_line - 0.25)
+        o2, u2, push2 = _poisson_side_probs(probs, d_line + 0.25)
+        p_over = 0.5 * (o1 + o2)
+        p_under = 0.5 * (u1 + u2)
+        p_push = 0.5 * (push1 + push2)
+    else:
+        p_over, p_under, p_push = _poisson_side_probs(probs, d_line)
+
+    denom = p_over + p_under
+    wr_over = round((p_over / denom) * 100.0, 1) if denom > 1e-9 else 50.0
+    wr_under = round((p_under / denom) * 100.0, 1) if denom > 1e-9 else 50.0
+    return (
+        round(p_over * 100.0, 1),
+        round(p_under * 100.0, 1),
+        round(p_push * 100.0, 1),
+        wr_over,
+        wr_under,
+    )
+
+
+def _clamp(val, lo, hi):
+    return max(lo, min(hi, val))
+
+
+def _safe_float(val, default=None):
+    if val is None or str(val).strip() == "":
+        return default
+    try:
+        return float(str(val).strip())
+    except ValueError:
+        return default
+
+
+def _safe_int(val, default=None):
+    f = _safe_float(val, None)
+    return int(round(f)) if f is not None else default
+
+
+def phan_tich_goc_v2(params):
+    """Động cơ định lượng Tài/Xỉu Góc In-play v2.0 (H1 25'-30' & H2 75'-80' + Poisson)."""
+    match_name = str(params.get("tran_dau") or "Trận đấu Live").strip()
+    status_text = str(params.get("status_text") or "").strip()
+    minute = _safe_int(params.get("minute"))
+    if minute is None and status_text:
+        minute = _parse_minute_num(status_text)
+
+    c_curr = _safe_int(params.get("total_corners"))
+    c_h1 = _safe_int(params.get("goc_h1"))
+    h_sc = _safe_int(params.get("home_score"), 0)
+    a_sc = _safe_int(params.get("away_score"), 0)
+    score_str = f"{h_sc}-{a_sc}"
+
+    tot_shots = _safe_int(params.get("total_shots"))
+    sot = _safe_int(params.get("shots_on_target"))
+    blocked = _safe_int(params.get("blocked_shots"))
+    da_sum = _safe_int(params.get("da_sum"))
+    da_per_min = _safe_float(params.get("da_per_min"))
+    if da_per_min is None and da_sum is not None and minute and minute > 0:
+        da_per_min = round(da_sum / minute, 2)
+    shots_per_min = _safe_float(params.get("shots_per_min"))
+    if shots_per_min is None and tot_shots is not None and minute and minute > 0:
+        shots_per_min = round(tot_shots / minute, 2)
+
+    red_h = _safe_int(params.get("red_home"), 0)
+    red_a = _safe_int(params.get("red_away"), 0)
+    line_live = _safe_float(params.get("line_live"))
+    line_open = _safe_float(params.get("line_open"))
+    odds_over = _to_decimal_odds(params.get("odds_over")) if params.get("odds_over") not in (None, "") else None
+    odds_under = _to_decimal_odds(params.get("odds_under")) if params.get("odds_under") not in (None, "") else None
+    favorite = str(params.get("favorite") or "even").lower()
+    if favorite not in ("home", "away", "even"):
+        favorite = "even"
+    deep_hcap = bool(params.get("deep_handicap", False))
+    k_moti = _safe_float(params.get("k_moti"), 1.00) or 1.00
+    extra_stoppage = bool(params.get("extra_stoppage", (h_sc + a_sc) >= 4))
+    h2_manual_inte = str(params.get("h2_manual_inte") or "auto").strip()
+    b2_override = str(params.get("b2_state_override") or "auto").strip()
+
+    is_ht = bool(re.search(r"^(HT|Half\s*Time)$", status_text, re.I))
+    if minute is None or c_curr is None:
+        return {
+            "ok": False,
+            "window_label": "Thiếu phút hoặc số góc",
+            "is_golden_window": False,
+            "half_mode": "UNKNOWN",
+            "recommendation": "NO-BET (Thiếu dữ kiện)",
+            "confidence_score": "",
+            "win_rate_pct": "",
+            "d_line": "",
+            "lambda_rem": "",
+            "exp_corners": "",
+            "delta_edge": "",
+            "hard_filters": [{"name": "Dữ kiện đầu vào", "status": "VETO", "detail": "Chưa đủ Phút thi đấu hoặc Tổng góc hiện tại."}],
+            "short_summary": "Chưa đủ dữ kiện phút/góc",
+            "report_text": "Chưa đủ dữ kiện Phút thi đấu hoặc Tổng góc hiện tại để chạy mô hình phan-tich-goc v2.0.",
+        }
+
+    if is_ht:
+        return {
+            "ok": True,
+            "window_label": "Nghỉ giữa hiệp (HT) — Chờ sang H2",
+            "is_golden_window": False,
+            "half_mode": "HT",
+            "minute": 45,
+            "total_corners": c_curr,
+            "goc_h1": c_curr if c_h1 is None else c_h1,
+            "goc_h2": 0,
+            "score": score_str,
+            "line_live": line_live,
+            "d_line": round(line_live - c_curr, 2) if line_live is not None else "",
+            "lambda_rem": "",
+            "exp_corners": "",
+            "delta_edge": "",
+            "win_rate_pct": "",
+            "confidence_score": 5.0,
+            "recommendation": "NO-BET (Đang nghỉ giữa hiệp HT)",
+            "hard_filters": [{"name": "Thời điểm trận", "status": "WARN", "detail": f"Trận đang nghỉ HT (Góc H1 = {c_curr}). Cửa sổ vàng H2 mở tại phút 75'-80'."}],
+            "short_summary": f"HT (Góc H1={c_curr}) - Chờ cửa sổ H2 (75'-80')",
+            "report_text": f"Trận {match_name} đang nghỉ giữa hiệp (HT), tổng góc H1 = {c_curr}. Hãy đợi sang Hiệp 2 (cửa sổ vàng 75'-80') để đánh giá nhịp độ H2 chính xác.",
+        }
+
+    d_line = round(line_live - c_curr, 2) if line_live is not None else None
+    hard_filters = []
+    half_mode = "H1" if minute <= 45 else "H2"
+
+    if half_mode == "H1":
+        is_golden = 25 <= minute <= 30
+        window_label = "🟢 Cửa sổ vàng H1 (25'-30')" if is_golden else f"H1 ({minute}') — Ngoài cửa sổ 25'-30'"
+        if not is_golden:
+            hard_filters.append({"name": "Cửa sổ thời gian H1", "status": "WARN", "detail": f"Đang ở phút {minute}' (Cửa sổ chuẩn là 25'-30'). Chỉ dùng để tham khảo."})
+
+        r_raw = c_curr / max(1, minute)
+        r_base = round(0.55 * r_raw + 0.45 * 0.105, 4)
+
+        # Alpha_shot
+        if tot_shots is not None:
+            if tot_shots >= 7 and (blocked is not None and blocked >= 2):
+                a_shot = 1.16 if tot_shots >= 10 else 1.13
+            elif tot_shots >= 7:
+                a_shot = 1.08
+            elif tot_shots >= 4:
+                a_shot = 1.00
+            elif (blocked or 0) == 0:
+                a_shot = 0.85
+            else:
+                a_shot = 0.88
+        else:
+            a_shot = 1.00
+
+        # Alpha_tempo
+        if da_per_min is not None:
+            if da_per_min >= 1.0:
+                a_tempo = 1.14 if da_per_min >= 1.25 else 1.10
+            elif da_per_min > 0.5:
+                a_tempo = 1.00
+            else:
+                a_tempo = 0.85
+        else:
+            a_tempo = 1.00
+
+        # Alpha_score_H1
+        fav_diff = (h_sc - a_sc) if favorite == "home" else ((a_sc - h_sc) if favorite == "away" else 0)
+        if favorite in ("home", "away") and fav_diff >= 2:
+            a_score = 0.82
+        elif (favorite in ("home", "away") and fav_diff < 0) or (h_sc == 0 and a_sc == 0 and (da_per_min or 0) >= 0.95):
+            a_score = 1.05
+        else:
+            a_score = 1.00
+
+        mult = round(_clamp(a_shot * a_tempo * a_score, 0.72, 1.25), 3)
+        delta_t = max(1, 47 - minute)
+        lam_rem = round(r_base * mult * delta_t, 2)
+        exp_corners = round(c_curr + lam_rem, 2)
+        factor_breakdown = {
+            "loai": "H1",
+            "R_raw_H1": round(r_raw, 4),
+            "R_adj_H1": r_base,
+            "alpha_shot": a_shot,
+            "alpha_tempo": a_tempo,
+            "alpha_score_H1": a_score,
+            "alpha_H1": mult,
+            "delta_T": delta_t,
+        }
+
+        delta_edge = round(lam_rem - d_line, 2) if d_line is not None else None
+        p_over, p_under, p_push, wr_over, wr_under = _poisson_probabilities(lam_rem, d_line)
+
+        early_burst_veto = False
+        if minute <= 35 and c_curr >= 5 and line_live is not None and (line_live >= 7.0 or (d_line is not None and d_line >= 2.5)):
+            early_burst_veto = True
+            hard_filters.append({"name": "Anti-Early-Burst Veto", "status": "VETO", "detail": f"Đã nổ {c_curr} góc sớm & kèo {line_live:g} (>=7.0 hoặc D_line>=2.5) → CẤM TÀI H1."})
+        else:
+            hard_filters.append({"name": "Anti-Early-Burst Veto", "status": "PASS", "detail": "Không dính bẫy bùng nổ góc sớm H1."})
+
+        allow_under_h1 = False
+        if d_line is not None:
+            if d_line >= 2.0 or (minute >= 28 and c_curr == 0 and (tot_shots is not None and tot_shots <= 2) and abs(d_line - 1.5) < 1e-6):
+                allow_under_h1 = True
+                hard_filters.append({"name": "Đệm tối thiểu Xỉu H1", "status": "PASS", "detail": f"D_line = {d_line:g} đạt điều kiện đệm Xỉu H1."})
+            else:
+                hard_filters.append({"name": "Đệm tối thiểu Xỉu H1", "status": "VETO", "detail": f"D_line = {d_line:g} < 2.0 → Cấm Xỉu H1."})
+
+        if d_line is not None and d_line >= 4.0:
+            hard_filters.append({"name": "Kiểm tra mốc H1 vs FT", "status": "WARN", "detail": f"Mốc {line_live:g} khá lớn cho H1 (D_line={d_line:g}). Nếu AiScore đang hiện kèo Cả Trận, hãy nhập tay Mốc Góc H1."})
+
+        rec = "NO-BET"
+        best_wr = max(wr_over or 0.0, wr_under or 0.0)
+        veto_reasons = []
+        if d_line is None or delta_edge is None:
+            veto_reasons.append("Chưa có Mốc Kèo Góc H1 Live")
+        else:
+            can_over = (
+                not early_burst_veto
+                and line_live <= 6.5
+                and d_line <= 2.0
+                and delta_edge >= 0.60
+                and (odds_over is None or odds_over >= 1.78)
+            )
+            can_under = (
+                allow_under_h1
+                and delta_edge <= -0.60
+                and (odds_under is None or odds_under >= 1.75)
+            )
+            if can_over:
+                rec = f"TÀI GÓC H1 {line_live:g}"
+                best_wr = wr_over
+                if odds_over is None:
+                    hard_filters.append({"name": "Odds Tài H1 (>=1.78)", "status": "WARN", "detail": "Chưa có Odds H1 trực tiếp — chỉ vào nếu Odds >= 1.78."})
+            elif can_under:
+                rec = f"XỈU GÓC H1 {line_live:g}"
+                best_wr = wr_under
+                if odds_under is None:
+                    hard_filters.append({"name": "Odds Xỉu H1 (>=1.75)", "status": "WARN", "detail": "Chưa có Odds H1 trực tiếp — chỉ vào nếu Odds >= 1.75."})
+            else:
+                if delta_edge > 0:
+                    if early_burst_veto:
+                        veto_reasons.append("Dính Anti-Early-Burst Veto")
+                    if line_live > 6.5:
+                        veto_reasons.append(f"Mốc H1 {line_live:g} > 6.5")
+                    if d_line > 2.0:
+                        veto_reasons.append(f"D_line {d_line:g} > 2.0")
+                    if delta_edge < 0.60:
+                        veto_reasons.append(f"Biên +Edge {delta_edge} < +0.60")
+                    if odds_over is not None and odds_over < 1.78:
+                        veto_reasons.append(f"Odds Tài {odds_over} < 1.78")
+                else:
+                    if not allow_under_h1:
+                        veto_reasons.append(f"Đệm Xỉu H1 D_line {d_line:g} < 2.0")
+                    if delta_edge > -0.60:
+                        veto_reasons.append(f"Biên -Edge {delta_edge} > -0.60")
+                    if odds_under is not None and odds_under < 1.75:
+                        veto_reasons.append(f"Odds Xỉu {odds_under} < 1.75")
+
+        if rec == "NO-BET" and veto_reasons:
+            rec = f"NO-BET ({'; '.join(veto_reasons[:2])})"
+
+    else:
+        # === MÔ HÌNH HIỆP 2 (H2) ===
+        is_golden = 75 <= minute <= 80
+        window_label = "🟢 Cửa sổ vàng H2 (75'-80')" if is_golden else f"H2 ({minute}') — Ngoài cửa sổ 75'-80'"
+        if not is_golden:
+            hard_filters.append({"name": "Cửa sổ thời gian H2", "status": "WARN", "detail": f"Đang ở phút {minute}' (Cửa sổ chuẩn là 75'-80'). Chỉ dùng để tham khảo."})
+
+        c_h2 = max(0, c_curr - c_h1) if c_h1 is not None else None
+        if c_h1 is not None and minute > 45:
+            r_h2_only = c_h2 / max(1, minute - 45)
+            r_base = round(max(0.068, 0.55 * r_h2_only + 0.25 * (c_curr / minute) + 0.20 * 0.105), 4)
+        else:
+            r_h2_only = None
+            r_base = round(max(0.068, 0.50 * (c_curr / max(1, minute)) + 0.50 * 0.105), 4)
+
+        # Yếu tố 1: Ma trận tỷ số 4 cấp độ (K_score)
+        abs_diff = abs(h_sc - a_sc)
+        tot_goals = h_sc + a_sc
+        leader = "home" if h_sc > a_sc else ("away" if a_sc > h_sc else "draw")
+        forbid_over = False
+        forbid_under = False
+
+        if abs_diff >= 3:
+            k_score = 0.60
+            forbid_over = True
+            score_state_desc = f"Cấp A (Cách biệt {abs_diff} bàn — Đã an bài)"
+            hard_filters.append({"name": "Ma trận Tỷ số (Cấp A)", "status": "VETO", "detail": f"Cách biệt >= 3 bàn ({score_str}) → CẤM ĐÁNH TÀI GÓC."})
+        elif abs_diff == 2:
+            auto_unsettled = (
+                (leader != "home")
+                or (favorite in ("home", "away") and leader != favorite)
+                or (tot_goals >= 4)
+            )
+            if b2_override == "unsettled":
+                is_unsettled = True
+            elif b2_override == "settled":
+                is_unsettled = False
+            else:
+                is_unsettled = auto_unsettled
+
+            if is_unsettled:
+                k_score = 1.20
+                forbid_under = True
+                score_state_desc = f"Cấp B1 (Cách biệt 2 bàn {score_str} — Chưa an bài)"
+                hard_filters.append({"name": "Ma trận Tỷ số (Cấp B1)", "status": "VETO", "detail": f"Chủ nhà/cửa trên bị dẫn 2 bàn hoặc >=4 bàn ({score_str}) → CẤM ĐÁNH XỈU GÓC."})
+            else:
+                k_score = 0.72
+                score_state_desc = f"Cấp B2 (Cách biệt 2 bàn {score_str} — Đã kiểm soát)"
+                hard_filters.append({"name": "Ma trận Tỷ số (Cấp B2)", "status": "PASS", "detail": "Cửa trên dẫn 2 bàn kiểm soát bóng tốt → ưu tiên thế trận Xỉu."})
+        elif abs_diff == 1:
+            trailing_key_team = (leader != "home") or (favorite in ("home", "away") and leader != favorite)
+            k_score = 1.35 if trailing_key_team else 1.22
+            score_state_desc = f"Cấp C (Cách biệt 1 bàn {score_str} — Dồn ép cuối trận)"
+            hard_filters.append({"name": "Ma trận Tỷ số (Cấp C)", "status": "PASS", "detail": f"Cách biệt 1 bàn ({score_str}) tạo áp lực góc cuối trận (K_score={k_score})."})
+        else:
+            if deep_hcap or (da_per_min is not None and da_per_min >= 0.95):
+                k_score = 1.20
+                score_state_desc = f"Cấp D1 (Hòa {score_str} — Cửa trên chấp sâu/ép sân)"
+                hard_filters.append({"name": "Ma trận Tỷ số (Cấp D)", "status": "PASS", "detail": f"Hòa {score_str} kèm áp lực tấn công/cửa trên buộc thắng (K_score=1.20)."})
+            elif da_per_min is not None and da_per_min < 0.70:
+                k_score = 0.85
+                forbid_over = True
+                score_state_desc = f"Cấp D2 (Hòa {score_str} — Nhịp chậm hài lòng 1 điểm)"
+                hard_filters.append({"name": "Ma trận Tỷ số (Cấp D)", "status": "VETO", "detail": f"Hòa nhịp chậm (DA/p={da_per_min} < 0.70) → CẤM ĐÁNH TÀI GÓC."})
+            else:
+                k_score = 1.00
+                score_state_desc = f"Cấp D (Hòa {score_str} — Trung tính)"
+
+        # Yếu tố 3: Cường độ ép sân H2 (K_inte)
+        if h2_manual_inte in ("1.15", "1.0", "1.00", "0.78"):
+            k_inte = float(h2_manual_inte)
+        elif (c_h2 is not None and minute >= 65 and c_h2 <= 1) or (da_per_min is not None and da_per_min <= 0.65):
+            k_inte = 0.78
+        elif (da_per_min is not None and da_per_min >= 1.05) or (shots_per_min is not None and shots_per_min >= 0.24) or (blocked is not None and blocked >= 4):
+            k_inte = 1.15
+        else:
+            k_inte = 1.00
+
+        # Yếu tố 4: Thẻ đỏ (K_red)
+        if (red_h + red_a) > 0:
+            if (leader == "home" and red_h > red_a) or (leader == "away" and red_a > red_h):
+                k_red = 1.25
+                hard_filters.append({"name": "Thẻ đỏ", "status": "PASS", "detail": "Đội đang dẫn bàn bị thẻ đỏ → co cụm chịu trận (K_red=1.25)."})
+            elif (leader == "home" and red_a > red_h) or (leader == "away" and red_h > red_a):
+                k_red = 0.72
+                forbid_over = True
+                hard_filters.append({"name": "Thẻ đỏ", "status": "VETO", "detail": "Đội đang bị dẫn bị thẻ đỏ → vỡ trận mất sức tấn công (Cấm Tài)."})
+            else:
+                k_red = 1.00
+        else:
+            k_red = 1.00
+
+        mult = round(_clamp(k_score * k_moti * k_inte * k_red, 0.58, 1.40), 3)
+        delta_t = max(1, (96 if extra_stoppage else 95) - minute)
+        lam_rem = round(r_base * mult * delta_t, 2)
+        exp_corners = round(c_curr + lam_rem, 2)
+        factor_breakdown = {
+            "loai": "H2",
+            "R_H2_only": round(r_h2_only, 4) if r_h2_only is not None else "Không có C_H1",
+            "R_base_H2": r_base,
+            "K_score": k_score,
+            "score_state_desc": score_state_desc,
+            "K_moti": k_moti,
+            "K_inte": k_inte,
+            "K_red": k_red,
+            "beta_H2": mult,
+            "delta_T": delta_t,
+        }
+
+        delta_edge = round(lam_rem - d_line, 2) if d_line is not None else None
+        p_over, p_under, p_push, wr_over, wr_under = _poisson_probabilities(lam_rem, d_line)
+
+        cheap_trap = False
+        if d_line is not None:
+            if d_line >= 2.5:
+                forbid_over = True
+                hard_filters.append({"name": "Trần D_line Tài H2 (<=2.0)", "status": "VETO", "detail": f"D_line = {d_line:g} >= 2.5 → CẤM ĐÁNH TÀI."})
+            else:
+                hard_filters.append({"name": "Trần D_line Tài H2 (<=2.0)", "status": "PASS", "detail": f"D_line = {d_line:g} <= 2.0 hợp lệ cho Tài."})
+
+            if d_line <= 1.5:
+                forbid_under = True
+                hard_filters.append({"name": "Sàn đệm Xỉu H2 (>=2.0)", "status": "VETO", "detail": f"D_line = {d_line:g} <= 1.5 quá mỏng → CẤM ĐÁNH XỈU."})
+            else:
+                hard_filters.append({"name": "Sàn đệm Xỉu H2 (>=2.0)", "status": "PASS", "detail": f"D_line = {d_line:g} >= 2.0 đạt đệm an toàn Xỉu."})
+
+            if 74 <= minute <= 78 and abs(d_line - 1.0) < 1e-6 and odds_over is not None and odds_over >= 1.95:
+                cheap_trap = True
+                forbid_over = True
+                hard_filters.append({"name": "Bẫy kèo rẻ giả tạo", "status": "VETO", "detail": f"D_line = 1.0 nhưng Odds Tài {odds_over} >= 1.95 → dấu hiệu H2 chết góc (Cấm Tài)."})
+
+        rec = "NO-BET"
+        best_wr = max(wr_over or 0.0, wr_under or 0.0)
+        veto_reasons = []
+        if d_line is None or delta_edge is None:
+            veto_reasons.append("Chưa có Mốc Kèo Góc Live")
+        else:
+            can_over = (
+                not forbid_over
+                and not cheap_trap
+                and 1.0 <= d_line <= 2.0
+                and delta_edge >= 0.65
+                and (wr_over or 0.0) >= 62.0
+                and (odds_over is None or odds_over >= 1.75)
+            )
+            can_under = (
+                not forbid_under
+                and d_line >= 2.0
+                and delta_edge <= -0.65
+                and (wr_under or 0.0) >= 62.0
+                and (odds_under is None or odds_under >= 1.75)
+            )
+            if can_over:
+                rec = f"TÀI GÓC {line_live:g}"
+                best_wr = wr_over
+                if odds_over is None:
+                    hard_filters.append({"name": "Odds Tài (>=1.75)", "status": "WARN", "detail": "Chưa đọc được Odds Tài — kiểm tra >= 1.75 trước khi vào lệnh."})
+            elif can_under:
+                rec = f"XỈU GÓC {line_live:g}"
+                best_wr = wr_under
+                if odds_under is None:
+                    hard_filters.append({"name": "Odds Xỉu (>=1.75)", "status": "WARN", "detail": "Chưa đọc được Odds Xỉu — kiểm tra >= 1.75 trước khi vào lệnh."})
+            else:
+                if delta_edge >= 0:
+                    if forbid_over or cheap_trap:
+                        veto_reasons.append("Bị Bộ lọc Sắt Cấm Tài")
+                    if delta_edge < 0.65:
+                        veto_reasons.append(f"+Edge {delta_edge} < +0.65")
+                    if (wr_over or 0.0) < 62.0:
+                        veto_reasons.append(f"Poisson Tài {wr_over}% < 62%")
+                    if odds_over is not None and odds_over < 1.75:
+                        veto_reasons.append(f"Odds Tài {odds_over} < 1.75")
+                else:
+                    if forbid_under:
+                        veto_reasons.append("Bị Bộ lọc Sắt Cấm Xỉu")
+                    if delta_edge > -0.65:
+                        veto_reasons.append(f"-Edge {delta_edge} > -0.65")
+                    if (wr_under or 0.0) < 62.0:
+                        veto_reasons.append(f"Poisson Xỉu {wr_under}% < 62%")
+                    if odds_under is not None and odds_under < 1.75:
+                        veto_reasons.append(f"Odds Xỉu {odds_under} < 1.75")
+
+        if rec == "NO-BET" and veto_reasons:
+            rec = f"NO-BET ({'; '.join(veto_reasons[:2])})"
+
+    # Chấm điểm tin cậy thực tế (Mục 4.4.5)
+    abs_e = abs(delta_edge) if delta_edge is not None else 0.0
+    if rec.startswith("NO-BET") or best_wr < 62.0:
+        confidence = round(_clamp(best_wr / 10.0, 3.0, 6.9), 1) if d_line is not None else 5.0
+    elif best_wr >= 72.0 and abs_e >= 1.10:
+        confidence = round(_clamp(9.0 + (best_wr - 72.0) * 0.025, 9.0, 9.5), 1)
+    elif best_wr >= 65.0 and abs_e >= 0.75:
+        confidence = round(_clamp(8.0 + (best_wr - 65.0) * 0.12, 8.0, 8.9), 1)
+    else:
+        confidence = round(_clamp(7.0 + max(0.0, best_wr - 62.0) * 0.25, 7.0, 7.9), 1)
+
+    filter_status = "Đạt hết bộ lọc" if all(f["status"] != "VETO" for f in hard_filters) else " | ".join(
+        f["name"] for f in hard_filters if f["status"] == "VETO"
+    )
+    if rec.startswith("TÀI GÓC") or rec.startswith("XỈU GÓC"):
+        short_summary = f"{rec} | WR={best_wr}% | Edge={delta_edge:+} | {confidence}/10"
+    elif d_line is not None:
+        short_summary = f"{rec} | Dự phóng {exp_corners} vs {line_live:g} (WR={best_wr}%)"
+    else:
+        short_summary = f"Dự phóng {exp_corners} góc (Thiếu kèo Live)"
+
+    filter_lines = "\n".join(f"  - [{f['status']}] {f['name']}: {f['detail']}" for f in hard_filters)
+    if half_mode == "H1":
+        quant_lines = (
+            f"- Tần suất góc hồi quy (R_adj,H1): {r_base} góc/phút (R_raw={factor_breakdown['R_raw_H1']})\n"
+            f"- Hệ số quán tính H1 (alpha_H1): {mult} = alpha_shot({factor_breakdown['alpha_shot']}) x alpha_tempo({factor_breakdown['alpha_tempo']}) x alpha_score({factor_breakdown['alpha_score_H1']})\n"
+            f"- Thời gian còn lại (Delta T = 47 - {minute}): {delta_t} phút"
+        )
+    else:
+        quant_lines = (
+            f"- Tần suất góc H2 (R_base,H2): {r_base} góc/phút (Nhịp riêng H2: {factor_breakdown['R_H2_only']})\n"
+            f"- Hệ số cuối trận (beta_H2): {mult} = K_score({factor_breakdown['K_score']}) x K_moti({factor_breakdown['K_moti']}) x K_inte({factor_breakdown['K_inte']}) x K_red({factor_breakdown['K_red']}) [{factor_breakdown['score_state_desc']}]\n"
+            f"- Thời gian còn lại (Delta T): {delta_t} phút"
+        )
+
+    poisson_line = (
+        f"- Dự phóng nổ thêm (lambda_rem): {lam_rem} góc → Tổng dự phóng: {exp_corners} góc\n"
+        f"- Mốc Live: {line_live:g} | D_line: {d_line:g} | Edge: {delta_edge:+}\n"
+        f"- Poisson ex-Push: P(Tài)={p_over}% | P(Xỉu)={p_under}% | P(Hòa)={p_push}% → WinRate chọn={best_wr}%"
+        if d_line is not None
+        else f"- Dự phóng nổ thêm (lambda_rem): {lam_rem} góc → Tổng dự phóng: {exp_corners} góc (Chưa nhập Mốc Kèo Live)"
+    )
+
+    timing_plan = (
+        f"Vào {rec} khi Odds >= {1.78 if half_mode == 'H1' else 1.75} (ưu tiên trong cửa sổ vàng)."
+        if not rec.startswith("NO-BET")
+        else "Đứng ngoài quan sát; chỉ vào khi thỏa biên Edge, khoảng cách kèo D_line và WinRate Poisson >= 62%."
+    )
+
+    report_text = (
+        f"1. TÓM TẮT DỮ LIỆU LIVE & BỘ LỌC SẮT ({window_label})\n"
+        f"- Trận: {match_name} | Phút: {minute}' | Tỷ số: {score_str} | Góc hiện tại: {c_curr}"
+        + (f" (H1={c_h1}, H2={c_curr - c_h1})" if c_h1 is not None and half_mode == "H2" else "")
+        + f"\n- Sút: Tổng={tot_shots if tot_shots is not None else '-'}, Trúng={sot if sot is not None else '-'}, Bị chặn={blocked if blocked is not None else '-'} | DA/p={da_per_min if da_per_min is not None else '-'}\n"
+        f"- Kiểm tra Bộ lọc Sắt:\n{filter_lines}\n\n"
+        f"2. BÓC TÁCH ĐỊNH LƯỢNG & MÔ HÌNH POISSON\n"
+        f"{quant_lines}\n"
+        f"{poisson_line}\n\n"
+        f"3. KẾT LUẬN & KHUYẾN NGHỊ\n"
+        f"- Lựa chọn: {rec}\n"
+        f"- Xác suất thắng Poisson (ex-Push): {best_wr if d_line is not None else '-'}%\n"
+        f"- Điểm tin cậy: {confidence} / 10\n"
+        f"- Kế hoạch vào lệnh: {timing_plan}"
+    )
+
+    return {
+        "ok": True,
+        "window_label": window_label,
+        "is_golden_window": is_golden,
+        "half_mode": half_mode,
+        "minute": minute,
+        "total_corners": c_curr,
+        "goc_h1": c_h1 if c_h1 is not None else "",
+        "goc_h2": (max(0, c_curr - c_h1) if (c_h1 is not None and half_mode == "H2") else ""),
+        "score": score_str,
+        "line_live": line_live,
+        "d_line": d_line if d_line is not None else "",
+        "odds_over": odds_over,
+        "odds_under": odds_under,
+        "r_base": r_base,
+        "multiplier": mult,
+        "factor_breakdown": factor_breakdown,
+        "delta_t": delta_t,
+        "lambda_rem": lam_rem,
+        "exp_corners": exp_corners,
+        "delta_edge": delta_edge if delta_edge is not None else "",
+        "prob_over_pct": p_over,
+        "prob_under_pct": p_under,
+        "prob_push_pct": p_push,
+        "win_rate_pct": best_wr if d_line is not None else "",
+        "hard_filters": hard_filters,
+        "filter_status": filter_status,
+        "recommendation": rec,
+        "confidence_score": confidence,
+        "short_summary": short_summary,
+        "report_text": report_text,
+    }
+
+
+def _row_to_v2_params(row):
+    """Chuyển 1 dòng bảng hợp nhất sang dict tham số cho phan_tich_goc_v2."""
+    status_text = str(row.get("Phut_Live") or "").strip()
+    minute = _parse_minute_num(status_text)
+    _, tong_goc = _parse_pair_sum(row.get("Phat_Goc_H_A"))
+    if tong_goc is None:
+        tong_goc = _safe_int(row.get("Tong_Goc"))
+
+    sc_m = re.match(r"(\d+)\s*-\s*(\d+)", str(row.get("Ty_So_FT") or ""))
+    h_sc, a_sc = (int(sc_m.group(1)), int(sc_m.group(2))) if sc_m else (0, 0)
+
+    _, sot_sum = _parse_pair_sum(row.get("Sut_Trung_Dich_H_A"))
+    _, blk_sum = _parse_pair_sum(row.get("Sut_Bi_Chan_H_A"))
+    _, da_sum = _parse_pair_sum(row.get("Tan_Cong_Nguy_Hiem_H_A"))
+    red_m = re.match(r"(\d+)\s*-\s*(\d+)", str(row.get("The_Do_H_A") or ""))
+    red_h, red_a = (int(red_m.group(1)), int(red_m.group(2))) if red_m else (0, 0)
+
+    line_live, odds_o, odds_u = _parse_corner_market_values(row.get("Keo_Goc_Live"))
+    line_open, _, _ = _parse_corner_market_values(row.get("Keo_Goc_Mo"))
+    fav, deep = _infer_favorite_from_odds(
+        row.get("Keo_Chau_A_Truoc_Tran"),
+        row.get("Keo_Chau_A_Live"),
+        row.get("Keo_1X2_Live"),
+    )
+
+    return {
+        "tran_dau": row.get("Tran_Dau") or "",
+        "status_text": status_text,
+        "minute": minute,
+        "total_corners": tong_goc,
+        "goc_h1": _safe_int(row.get("Goc_H1")),
+        "home_score": h_sc,
+        "away_score": a_sc,
+        "total_shots": _safe_int(row.get("Tong_Sut")),
+        "shots_on_target": sot_sum,
+        "blocked_shots": blk_sum,
+        "da_sum": da_sum,
+        "da_per_min": _safe_float(row.get("DA_Moi_Phut")),
+        "shots_per_min": _safe_float(row.get("Sut_Moi_Phut")),
+        "red_home": red_h,
+        "red_away": red_a,
+        "line_live": line_live,
+        "line_open": line_open,
+        "odds_over": odds_o,
+        "odds_under": odds_u,
+        "favorite": fav,
+        "deep_handicap": deep,
+    }
+
+
+def analyze_row_with_v2(row):
+    """Chạy mô hình phan_tich_goc_v2 lên dòng dữ liệu và điền đủ các cột v2.0."""
+    res = phan_tich_goc_v2(_row_to_v2_params(row))
+    out = dict(row)
+    out["Cua_So_Goc_V2"] = res.get("window_label", "")
+    out["Khoang_Cach_Dline"] = res.get("d_line", "")
+    out["Du_Phong_Goc_Them"] = res.get("lambda_rem", "")
+    out["Du_Phong_Goc_90"] = res.get("exp_corners", "")
+    out["Xac_Suat_Poisson_%"] = res.get("win_rate_pct", "")
+    out["Diem_Tin_Cay_V2"] = res.get("confidence_score", "")
+    out["Khuyen_Nghi_Goc_V2"] = res.get("recommendation", "")
+    out["Trang_Thai_Bo_Loc"] = res.get("filter_status", "")
+    out["Goi_Y_Tai_Xiu_Goc"] = res.get("short_summary", "")
+    return out
+
+
 def _tinh_goi_y_tai_xiu_goc(minute, total_corners, da_per_min, shots_per_min, score_str, corner_line):
-    proj_90 = round(total_corners * 90.0 / minute, 1) if (minute and minute >= 8 and total_corners is not None) else None
-    score_diff = 0
-    m_sc = re.match(r"(\d+)\s*-\s*(\d+)", str(score_str or ""))
-    if m_sc:
-        score_diff = abs(int(m_sc.group(1)) - int(m_sc.group(2)))
-
-    if minute is None or total_corners is None:
-        return proj_90, "Chưa đủ dữ kiện phút/góc"
-    if minute >= 88:
-        return proj_90, "Cuối trận (>88') - Hạn chế vào mới"
-
-    if corner_line is not None and proj_90 is not None:
-        if da_per_min is not None and shots_per_min is not None:
-            if da_per_min >= 1.05 and shots_per_min >= 0.22 and proj_90 >= corner_line + 1.2 and score_diff <= 1:
-                return proj_90, f"ƯU TIÊN TÀI GÓC (Dự phóng {proj_90} > {corner_line:g}, DA/p={da_per_min})"
-            if da_per_min <= 0.72 and shots_per_min <= 0.16 and proj_90 <= corner_line - 1.2:
-                return proj_90, f"NGHIÊNG XỈU GÓC (Dự phóng {proj_90} < {corner_line:g}, nhịp chậm)"
-        if proj_90 >= corner_line + 1.5:
-            return proj_90, f"Nghiêng Tài Góc (Dự phóng {proj_90} vs mốc {corner_line:g})"
-        if proj_90 <= corner_line - 1.5:
-            return proj_90, f"Nghiêng Xỉu Góc (Dự phóng {proj_90} vs mốc {corner_line:g})"
-        return proj_90, f"Cân bằng (Dự phóng {proj_90} ~ mốc {corner_line:g})"
-
-    if da_per_min is not None and shots_per_min is not None:
-        if da_per_min >= 1.15 and shots_per_min >= 0.24:
-            return proj_90, f"Nhịp ép TÀI GÓC mạnh (DA/p={da_per_min}, Sút/p={shots_per_min})"
-        if da_per_min <= 0.70 and shots_per_min <= 0.15:
-            return proj_90, f"Nhịp chậm nghiêng XỈU GÓC (DA/p={da_per_min})"
-    return proj_90, f"Nhịp góc sơ bộ (Dự phóng ~{proj_90 if proj_90 is not None else '-'} góc)"
+    sc_m = re.match(r"(\d+)\s*-\s*(\d+)", str(score_str or ""))
+    h_sc, a_sc = (int(sc_m.group(1)), int(sc_m.group(2))) if sc_m else (0, 0)
+    res = phan_tich_goc_v2({
+        "minute": minute,
+        "total_corners": total_corners,
+        "da_per_min": da_per_min,
+        "shots_per_min": shots_per_min,
+        "home_score": h_sc,
+        "away_score": a_sc,
+        "line_live": corner_line,
+    })
+    return res.get("exp_corners") or None, res.get("short_summary", "")
 
 
 def _make_empty_unified_row(scan_time):
@@ -743,9 +1481,6 @@ def parse_live_list_item(item, scan_time=""):
     keo_tx = _format_ou_cells(markets.get("Total Goals") or [])
     keo_goc = _format_ou_cells(markets.get("Total Corners") or [])
 
-    corner_line = _extract_corner_line_from_text(keo_goc)
-    proj_90, goi_y_goc = _tinh_goi_y_tai_xiu_goc(minute, tong_goc, None, None, ty_so_ft, corner_line)
-
     row = _make_empty_unified_row(scan_time)
     row.update({
         "Trang_Thai_Du_Lieu": "Chưa lấy diễn biến (Bấm Mở trận)",
@@ -756,15 +1491,13 @@ def parse_live_list_item(item, scan_time=""):
         "Ty_So_HT": ty_so_ht,
         "Phat_Goc_H_A": goc_str,
         "Tong_Goc": tong_goc if tong_goc is not None else "",
-        "Du_Phong_Goc_90": proj_90 if proj_90 is not None else "",
         "Keo_Goc_Live": keo_goc,
         "Keo_Chau_A_Live": keo_ca,
         "Keo_Tai_Xiu_Live": keo_tx,
         "Keo_1X2_Live": keo_1x2,
-        "Goi_Y_Tai_Xiu_Goc": goi_y_goc,
         "Link_Tran": str(item.get("href") or "").strip(),
     })
-    return row
+    return analyze_row_with_v2(row)
 
 
 def _stat_lookup(stats_dict, *candidates):
@@ -844,14 +1577,11 @@ def parse_live_detail_item(item, scan_time=""):
     keo_goc_mo = _get_row(odds_corner, 0)
     keo_goc_pre = _get_row(odds_corner, 1)
     keo_goc_live = _get_row(odds_corner, 2)
-    keo_ca_live = _get_row(odds_asia, 2) or _get_row(odds_asia, 1)
+    keo_ca_pre = _get_row(odds_asia, 1) or _get_row(odds_asia, 0)
+    keo_ca_live = _get_row(odds_asia, 2) or keo_ca_pre
     keo_tx_live = _get_row(odds_bs, 2) or _get_row(odds_bs, 1)
     keo_1x2_live = _get_row(odds_eu, 2) or _get_row(odds_eu, 1)
 
-    corner_line = _extract_corner_line_from_text(keo_goc_live)
-    proj_90, goi_y_goc = _tinh_goi_y_tai_xiu_goc(
-        minute, tong_goc, da_per_min, shots_per_min, ty_so_ft, corner_line
-    )
     events_txt = " | ".join(str(e) for e in (item.get("events") or [])[:6])
 
     row = _make_empty_unified_row(scan_time)
@@ -878,18 +1608,17 @@ def parse_live_detail_item(item, scan_time=""):
         "The_Vang_H_A": yc_str,
         "The_Do_H_A": rc_str,
         "Viet_Vi_H_A": off_str,
-        "Du_Phong_Goc_90": proj_90 if proj_90 is not None else "",
         "Keo_Goc_Mo": keo_goc_mo,
         "Keo_Goc_Truoc_Tran": keo_goc_pre,
         "Keo_Goc_Live": keo_goc_live,
+        "Keo_Chau_A_Truoc_Tran": keo_ca_pre,
         "Keo_Chau_A_Live": keo_ca_live,
         "Keo_Tai_Xiu_Live": keo_tx_live,
         "Keo_1X2_Live": keo_1x2_live,
-        "Goi_Y_Tai_Xiu_Goc": goi_y_goc,
         "Su_Kien_Chinh": events_txt[:250],
         "Link_Tran": str(item.get("href") or "").strip(),
     })
-    return row
+    return analyze_row_with_v2(row)
 
 
 def _match_key(row):
@@ -905,7 +1634,6 @@ def merge_unified_live_rows(existing_rows, new_rows, kind):
     existing_by_key = {_match_key(r): dict(r) for r in (existing_rows or []) if _match_key(r)}
 
     if kind == "live_list":
-        # Cập nhật danh sách các trận đang Live hiện tại, giữ lại diễn biến chi tiết đã thu thập của trận đó
         merged = []
         for nr in new_rows:
             k = _match_key(nr)
@@ -916,14 +1644,11 @@ def merge_unified_live_rows(existing_rows, new_rows, kind):
                     if str(old.get(col) or "").strip() != "":
                         combined[col] = old[col]
                 combined["Trang_Thai_Du_Lieu"] = "Đã có diễn biến đầy đủ"
-                if old.get("Goi_Y_Tai_Xiu_Goc") and "DA/p=" in str(old.get("Goi_Y_Tai_Xiu_Goc")):
-                    combined["Goi_Y_Tai_Xiu_Goc"] = old["Goi_Y_Tai_Xiu_Goc"]
-                merged.append(combined)
+                merged.append(analyze_row_with_v2(combined))
             else:
                 merged.append(nr)
         return merged
 
-    # kind == "live_detail": cập nhật/thêm vào đúng trận trong bảng hiện tại
     out = [dict(r) for r in (existing_rows or [])]
     idx_by_key = {_match_key(r): i for i, r in enumerate(out) if _match_key(r)}
     for nr in new_rows:
@@ -934,6 +1659,7 @@ def merge_unified_live_rows(existing_rows, new_rows, kind):
                 val = nr.get(col)
                 if str(val if val is not None else "").strip() != "":
                     cur[col] = val
+            out[idx_by_key[k]] = analyze_row_with_v2(cur)
         else:
             out.append(nr)
     return out
@@ -1054,13 +1780,34 @@ def build_ui_html():
     th {{ color:var(--blue); position:sticky; top:0; background:#0b1220; }}
     .table-box {{ max-height:420px; overflow:auto; border:1px solid var(--border); border-radius:8px; }}
     code {{ background:#0b1220; padding:2px 6px; border-radius:4px; color:#cbd5e1; }}
+    .calc-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; margin-top:10px; }}
+    .field label {{ display:block; font-size:11.5px; color:var(--muted); margin-bottom:4px; font-weight:600; }}
+    .field input, .field select {{
+      width:100%; background:#0b1220; color:var(--text); border:1px solid var(--border);
+      border-radius:7px; padding:7px 9px; font-size:13px;
+    }}
+    .badge {{ display:inline-block; padding:3px 8px; border-radius:999px; font-size:11.5px; font-weight:700; }}
+    .b-over {{ background:#14532d; color:#86efac; }}
+    .b-under {{ background:#78350f; color:#fcd34d; }}
+    .b-nobet {{ background:#450a0a; color:#fca5a5; }}
+    .b-gold {{ background:#0c4a6e; color:#7dd3fc; }}
+    .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:10px; margin-top:12px; }}
+    .kpi {{ background:#0b1220; border:1px solid var(--border); border-radius:9px; padding:10px 12px; }}
+    .kpi .kl {{ font-size:11.5px; color:var(--muted); }}
+    .kpi .kv {{ font-size:17px; font-weight:800; margin-top:3px; color:#f8fafc; }}
+    .filters-list {{ display:grid; gap:6px; margin-top:10px; }}
+    .f-item {{ padding:7px 10px; border-radius:7px; font-size:12.5px; background:#0b1220; border-left:4px solid var(--blue); }}
+    .f-PASS {{ border-left-color:#22c55e; }}
+    .f-VETO {{ border-left-color:#ef4444; color:#fecaca; }}
+    .f-WARN {{ border-left-color:#f59e0b; color:#fde68a; }}
+    pre.report {{ background:#0b1220; border:1px solid var(--border); border-radius:8px; padding:12px; font:12.5px/1.5 ui-monospace,Consolas,monospace; white-space:pre-wrap; color:#cbd5e1; margin-top:10px; }}
   </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>AiScore Live &amp; Diễn biến Tài/Xỉu Góc (Chỉ lấy trận đang diễn ra)</h1>
-    <p>Bỏ qua toàn bộ trận chuẩn bị diễn ra. Gộp chung danh sách trận Live + diễn biến chi tiết trong trận (Góc H1/H2, Attacks, Dangerous Attacks, Sút, Bóng, Thẻ, Kèo Góc Mở/Live) vào <b>1 tab duy nhất</b>: <code>{DEFAULT_LIVE_SHEET}</code>.</p>
+    <h1>AiScore Live &amp; Máy Tính Phân Tích Tài/Xỉu Góc v2.0 (H1 &amp; H2 Poisson)</h1>
+    <p>Chỉ lấy trận đang diễn ra, tính sẵn <b>H1 (25'-30')</b>, <b>H2 (75'-80')</b>, <b>Poisson ex-Push %</b> &amp; <b>5 Bộ lọc Sắt</b> rồi gộp thẳng vào khối <code>AISCORE_LIVE</code> trong 1 sheet duy nhất: <code>{DEFAULT_LIVE_SHEET}</code>.</p>
   </div>
 
   <div class="card">
@@ -1079,13 +1826,13 @@ def build_ui_html():
       <button class="sec" onclick="copySnippet()">Copy đoạn JS (F12 Console)</button>
     </div>
     <p style="margin:0;">
-      1) Mở <code>https://www.aiscore.com/</code> → bấm Bookmark <b>1 lần duy nhất</b>: hệ thống sẽ tự gom toàn bộ trận đang đá, rồi <b>tự động mở lần lượt từng trận Live</b> (trong 1 tab phụ dùng lại) để vào bên trong đọc <i>Tỷ lệ cầm bóng, Attacks, Dangerous Attacks, Sút, Góc H1/H2, Kèo góc</i> và gộp thẳng vào tab <code>{DEFAULT_LIVE_SHEET}</code>.<br/>
-      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> hiện ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> bên dưới).
+      1) Mở <code>https://www.aiscore.com/</code> → bấm Bookmark <b>1 lần duy nhất</b>: tự lọc trận đang đá, rồi <b>tự động vào từng trận Live</b> lấy tỷ lệ cầm bóng, tấn công nguy hiểm, sút, sút bị chặn, góc H1/H2, kèo góc và đẩy vào <code>{DEFAULT_LIVE_SHEET}</code>.<br/>
+      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> bên dưới).
     </p>
   </div>
 
   <div class="card">
-    <h2>Bước 3: Bảng Live hợp nhất &amp; Diễn biến soi Góc</h2>
+    <h2>Bước 3: Bảng Live hợp nhất &amp; Tính sẵn Phân tích Góc v2.0</h2>
     <div class="row" style="margin-bottom:10px;">
       <button class="blue" onclick="refreshLatest(true)">Làm mới bảng</button>
       <button class="warn" id="openMissingBtn" onclick="openMissingMatches()" disabled>Mở trận chưa có diễn biến (tối đa 4)</button>
@@ -1105,20 +1852,93 @@ def build_ui_html():
       </table>
     </div>
   </div>
+
+  <div class="card" id="calcCard">
+    <h2>Bước 4: Máy Tính Định Lượng Góc In-Play v2.0 (Bấm &quot;🧮 Tính góc&quot; ở bảng trên hoặc nhập tay)</h2>
+    <div class="calc-grid">
+      <div class="field"><label>Tên trận đấu</label><input id="c_match" type="text" placeholder="VD: Arsenal vs Chelsea" /></div>
+      <div class="field"><label>Phút (T)</label><input id="c_min" type="number" min="1" max="100" placeholder="28 hoặc 77" /></div>
+      <div class="field"><label>Tổng góc hiện tại (C)</label><input id="c_curr" type="number" min="0" placeholder="VD: 6" /></div>
+      <div class="field"><label>Góc Hiệp 1 (C_H1, nếu ở H2)</label><input id="c_h1" type="number" min="0" placeholder="Để trống nếu chưa có" /></div>
+      <div class="field"><label>Bàn thắng Chủ nhà</label><input id="c_hs" type="number" min="0" value="0" /></div>
+      <div class="field"><label>Bàn thắng Đội khách</label><input id="c_as" type="number" min="0" value="0" /></div>
+      <div class="field"><label>Mốc Kèo Góc Live</label><input id="c_line" type="number" step="0.25" placeholder="VD: 4.5 (H1) / 8.5 (H2)" /></div>
+      <div class="field"><label>Odds Tài (Dec hoặc HK)</label><input id="c_oo" type="number" step="0.01" placeholder="VD: 1.88 hoặc 0.88" /></div>
+      <div class="field"><label>Odds Xỉu (Dec hoặc HK)</label><input id="c_ou" type="number" step="0.01" placeholder="VD: 1.92 hoặc 0.92" /></div>
+      <div class="field"><label>Tổng cú sút</label><input id="c_shots" type="number" min="0" placeholder="VD: 14" /></div>
+      <div class="field"><label>Sút bị chặn (Blocked)</label><input id="c_blk" type="number" min="0" placeholder="VD: 3" /></div>
+      <div class="field"><label>DA / phút (Nguy hiểm/p)</label><input id="c_dapm" type="number" step="0.01" placeholder="VD: 1.15" /></div>
+      <div class="field"><label>Thẻ đỏ (Chủ / Khách)</label>
+        <div style="display:flex;gap:6px;"><input id="c_rh" type="number" min="0" value="0" /><input id="c_ra" type="number" min="0" value="0" /></div>
+      </div>
+      <div class="field"><label>Đội cửa trên</label>
+        <select id="c_fav">
+          <option value="even">Cân kèo / Không rõ</option>
+          <option value="home">Chủ nhà cửa trên</option>
+          <option value="away">Đội khách cửa trên</option>
+        </select>
+      </div>
+      <div class="field"><label>Chấp sâu (&gt;= 0.75)?</label>
+        <select id="c_deep">
+          <option value="0">Không (&lt; 0.75)</option>
+          <option value="1">Có (&gt;= 0.75)</option>
+        </select>
+      </div>
+      <div class="field"><label>Động lực (K_moti)</label>
+        <select id="c_moti">
+          <option value="1.00">1.00 — Bình thường</option>
+          <option value="1.12">1.12 — Sống còn (Cúp/Trụ hạng/Đua VĐ)</option>
+          <option value="0.85">0.85 — Thủ tục / Giao hữu</option>
+        </select>
+      </div>
+      <div class="field"><label>Cường độ 15p cuối (K_inte)</label>
+        <select id="c_inte">
+          <option value="auto">Tự động từ Sút &amp; DA/p</option>
+          <option value="1.15">1.15 — Dồn bóng tạt cánh / sút liên tục</option>
+          <option value="1.00">1.00 — Trung bình</option>
+          <option value="0.78">0.78 — Đứng hình / câu giờ / phạm lỗi</option>
+        </select>
+      </div>
+      <div class="field"><label>Cách biệt 2 bàn (Cấp B)</label>
+        <select id="c_b2">
+          <option value="auto">Tự động phân nhánh B1/B2</option>
+          <option value="unsettled">Nhánh B1 — Chưa an bài (Cấm Xỉu)</option>
+          <option value="settled">Nhánh B2 — Đã kiểm soát (Ưu tiên Xỉu)</option>
+        </select>
+      </div>
+      <div class="field"><label>Bù giờ H2</label>
+        <select id="c_var">
+          <option value="0">Chuẩn (tính đến 95')</option>
+          <option value="1">Nhiều bàn / VAR (tính đến 96')</option>
+        </select>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px;">
+      <button onclick="runManualAnalyze()">⚡ Tính Toán Mô Hình Góc v2.0</button>
+      <button class="sec" onclick="copyReport()">📋 Copy Báo Cáo Chuẩn (Mục 5)</button>
+    </div>
+    <div id="calcOutput" style="display:none;margin-top:14px;">
+      <div id="calcVerdict" class="status"></div>
+      <div id="calcKpis" class="kpi-grid"></div>
+      <div id="calcFilters" class="filters-list"></div>
+      <pre id="calcReport" class="report"></pre>
+    </div>
+  </div>
 </div>
 
 <script>
 const SNIPPET = {snippet_json};
 let parsedRows = [];
 let lastSeenUpdate = '';
+let lastCalcReport = '';
+let hasAutoLoadedCalc = false;
 
 const COLS = [
-  'Trang_Thai_Du_Lieu','Giai_Dau','Tran_Dau','Phut_Live','Ty_So_FT','Ty_So_HT',
-  'Phat_Goc_H_A','Tong_Goc','Goc_H1','Goc_H2',
-  'Tan_Cong_H_A','Tan_Cong_Nguy_Hiem_H_A','DA_Moi_Phut',
-  'Sut_Trung_Dich_H_A','Sut_Truot_H_A','Sut_Bi_Chan_H_A','Tong_Sut','Sut_Moi_Phut',
-  'Kiem_Soat_Bong_%','The_Vang_H_A','The_Do_H_A','Du_Phong_Goc_90',
-  'Keo_Goc_Mo','Keo_Goc_Live','Keo_Chau_A_Live','Keo_Tai_Xiu_Live','Goi_Y_Tai_Xiu_Goc','Link_Tran'
+  'CALC_BTN','Cua_So_Goc_V2','Khuyen_Nghi_Goc_V2','Xac_Suat_Poisson_%','Diem_Tin_Cay_V2',
+  'Tran_Dau','Phut_Live','Ty_So_FT','Phat_Goc_H_A','Tong_Goc','Goc_H1','Goc_H2',
+  'Keo_Goc_Live','Khoang_Cach_Dline','Du_Phong_Goc_Them','Du_Phong_Goc_90',
+  'Tan_Cong_Nguy_Hiem_H_A','DA_Moi_Phut','Sut_Bi_Chan_H_A','Tong_Sut','Kiem_Soat_Bong_%',
+  'The_Do_H_A','Trang_Thai_Du_Lieu','Giai_Dau','Link_Tran'
 ];
 
 async function init() {{
@@ -1149,6 +1969,12 @@ async function refreshLatest(force) {{
         const fullCnt = d.rows.filter(x => x.Trang_Thai_Du_Lieu === 'Đã có diễn biến đầy đủ').length;
         st.className = 'status ok';
         st.textContent = `Đang theo dõi ${{d.rows.length}} trận Live (${{fullCnt}} trận đã có diễn biến đầy đủ) lúc ${{d.updated_at}}` + (d.last_push ? ` | Google Sheet: ${{d.last_push}}` : '');
+        if (!hasAutoLoadedCalc) {{
+          hasAutoLoadedCalc = true;
+          let pick = d.rows.findIndex(x => String(x.Cua_So_Goc_V2 || '').includes('Cửa sổ vàng'));
+          if (pick < 0) pick = 0;
+          await loadRowToCalc(pick, false);
+        }}
       }} else {{
         st.className = 'status';
         st.textContent = 'Bảng trống. Hãy bấm Bookmark trên https://www.aiscore.com/ để lấy các trận đang diễn ra.';
@@ -1210,22 +2036,44 @@ function renderRows(rows) {{
   const htr = document.createElement('tr');
   for (const c of COLS) {{
     const th = document.createElement('th');
-    th.textContent = c;
+    th.textContent = c === 'CALC_BTN' ? 'Phân tích v2.0' : c;
     htr.appendChild(th);
   }}
   head.appendChild(htr);
 
-  for (const row of parsedRows) {{
+  parsedRows.forEach((row, idx) => {{
     const tr = document.createElement('tr');
     for (const k of COLS) {{
       const td = document.createElement('td');
-      if (k === 'Link_Tran' && row[k]) {{
+      if (k === 'CALC_BTN') {{
+        const cb = document.createElement('button');
+        cb.textContent = '🧮 Tính góc';
+        cb.style.cssText = 'padding:4px 9px;font-size:12px;';
+        cb.onclick = () => loadRowToCalc(idx, true);
+        td.appendChild(cb);
+      }} else if (k === 'Link_Tran' && row[k]) {{
         const a = document.createElement('a');
         a.href = row[k];
         a.target = '_blank';
         a.textContent = 'Mở trận ↗';
         a.style.color = '#38bdf8';
         td.appendChild(a);
+      }} else if (k === 'Khuyen_Nghi_Goc_V2') {{
+        const v = String(row[k] || '');
+        const sp = document.createElement('span');
+        sp.className = 'badge ' + (v.startsWith('TÀI GÓC') ? 'b-over' : (v.startsWith('XỈU GÓC') ? 'b-under' : 'b-nobet'));
+        sp.textContent = v || '-';
+        td.appendChild(sp);
+      }} else if (k === 'Cua_So_Goc_V2') {{
+        const v = String(row[k] || '');
+        if (v.includes('Cửa sổ vàng')) {{
+          const sp = document.createElement('span');
+          sp.className = 'badge b-gold';
+          sp.textContent = v;
+          td.appendChild(sp);
+        }} else {{
+          td.textContent = v;
+        }}
       }} else {{
         td.textContent = row[k] ?? '';
         if (k === 'Trang_Thai_Du_Lieu') {{
@@ -1235,10 +2083,127 @@ function renderRows(rows) {{
       tr.appendChild(td);
     }}
     body.appendChild(tr);
-  }}
+  }});
   box.style.display = 'block';
   btn.disabled = false;
   ob.disabled = !parsedRows.some(r => r.Link_Tran && r.Trang_Thai_Du_Lieu !== 'Đã có diễn biến đầy đủ');
+}}
+
+function fillCalcForm(p) {{
+  const setV = (id, v) => {{ document.getElementById(id).value = (v === null || v === undefined) ? '' : v; }};
+  setV('c_match', p.tran_dau || '');
+  setV('c_min', p.minute ?? '');
+  setV('c_curr', p.total_corners ?? '');
+  setV('c_h1', p.goc_h1 ?? '');
+  setV('c_hs', p.home_score ?? 0);
+  setV('c_as', p.away_score ?? 0);
+  setV('c_line', p.line_live ?? '');
+  setV('c_oo', p.odds_over ?? '');
+  setV('c_ou', p.odds_under ?? '');
+  setV('c_shots', p.total_shots ?? '');
+  setV('c_blk', p.blocked_shots ?? '');
+  setV('c_dapm', p.da_per_min ?? '');
+  setV('c_rh', p.red_home ?? 0);
+  setV('c_ra', p.red_away ?? 0);
+  document.getElementById('c_fav').value = p.favorite || 'even';
+  document.getElementById('c_deep').value = p.deep_handicap ? '1' : '0';
+  document.getElementById('c_moti').value = String(p.k_moti || '1.00');
+  document.getElementById('c_inte').value = p.h2_manual_inte || 'auto';
+  document.getElementById('c_b2').value = p.b2_state_override || 'auto';
+  document.getElementById('c_var').value = p.extra_stoppage ? '1' : '0';
+}}
+
+function renderCalcResult(a) {{
+  const out = document.getElementById('calcOutput');
+  out.style.display = 'block';
+  const vd = document.getElementById('calcVerdict');
+  const rec = String(a.recommendation || 'NO-BET');
+  vd.className = 'status ' + ((rec.startsWith('TÀI GÓC') || rec.startsWith('XỈU GÓC')) ? 'ok' : 'err');
+  vd.textContent = `[${{a.window_label || ''}}] → KHUYẾN NGHỊ: ${{rec}} | Xác suất Poisson: ${{a.win_rate_pct !== '' ? a.win_rate_pct + '%' : '-'}} | Tin cậy: ${{a.confidence_score || '-'}}/10`;
+
+  const fb = a.factor_breakdown || {{}};
+  const kpis = [
+    ['Dự phóng nổ thêm (λ_rem)', a.lambda_rem !== '' ? a.lambda_rem + ' góc' : '-'],
+    ['Tổng góc dự phóng', a.exp_corners !== '' ? a.exp_corners : '-'],
+    ['Khoảng cách kèo (D_line)', a.d_line !== '' ? a.d_line : '-'],
+    ['Biên lợi thế (Δ_edge)', a.delta_edge !== '' ? (a.delta_edge > 0 ? '+' + a.delta_edge : a.delta_edge) : '-'],
+    ['Poisson Tài / Xỉu (ex-Push)', a.prob_over_pct != null ? `${{a.win_rate_pct}}% (O:${{a.prob_over_pct}}% / U:${{a.prob_under_pct}}% / P:${{a.prob_push_pct}}%)` : '-'],
+    ['Tần suất R & Hệ số', a.r_base != null ? `R=${{a.r_base}} | ${{fb.loai === 'H1' ? 'α' : 'β'}}=${{a.multiplier}}` : '-'],
+  ];
+  const kbox = document.getElementById('calcKpis');
+  kbox.innerHTML = '';
+  for (const [kl, kv] of kpis) {{
+    const div = document.createElement('div');
+    div.className = 'kpi';
+    div.innerHTML = `<div class="kl"></div><div class="kv"></div>`;
+    div.querySelector('.kl').textContent = kl;
+    div.querySelector('.kv').textContent = kv;
+    kbox.appendChild(div);
+  }}
+
+  const fl = document.getElementById('calcFilters');
+  fl.innerHTML = '';
+  for (const f of (a.hard_filters || [])) {{
+    const div = document.createElement('div');
+    div.className = 'f-item f-' + (f.status || 'WARN');
+    div.textContent = `[${{f.status}}] ${{f.name}}: ${{f.detail}}`;
+    fl.appendChild(div);
+  }}
+  lastCalcReport = a.report_text || '';
+  document.getElementById('calcReport').textContent = lastCalcReport;
+}}
+
+async function loadRowToCalc(idx, scroll) {{
+  const row = parsedRows[idx];
+  if (!row) return;
+  const r = await fetch('/api/analyze-corner', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ row }})
+  }});
+  const d = await r.json();
+  if (d.ok) {{
+    fillCalcForm(d.params);
+    renderCalcResult(d.analysis);
+    if (scroll) document.getElementById('calcCard').scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+  }}
+}}
+
+async function runManualAnalyze() {{
+  const payload = {{
+    tran_dau: document.getElementById('c_match').value.trim() || 'Phân tích thủ công',
+    minute: document.getElementById('c_min').value,
+    total_corners: document.getElementById('c_curr').value,
+    goc_h1: document.getElementById('c_h1').value,
+    home_score: document.getElementById('c_hs').value,
+    away_score: document.getElementById('c_as').value,
+    line_live: document.getElementById('c_line').value,
+    odds_over: document.getElementById('c_oo').value,
+    odds_under: document.getElementById('c_ou').value,
+    total_shots: document.getElementById('c_shots').value,
+    blocked_shots: document.getElementById('c_blk').value,
+    da_per_min: document.getElementById('c_dapm').value,
+    red_home: document.getElementById('c_rh').value,
+    red_away: document.getElementById('c_ra').value,
+    favorite: document.getElementById('c_fav').value,
+    deep_handicap: document.getElementById('c_deep').value === '1',
+    k_moti: document.getElementById('c_moti').value,
+    h2_manual_inte: document.getElementById('c_inte').value,
+    b2_state_override: document.getElementById('c_b2').value,
+    extra_stoppage: document.getElementById('c_var').value === '1',
+  }};
+  const r = await fetch('/api/analyze-corner', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ params: payload }})
+  }});
+  const d = await r.json();
+  if (d.ok) renderCalcResult(d.analysis);
+}}
+
+function copyReport() {{
+  if (!lastCalcReport) {{ alert('Hãy bấm Tính góc hoặc Tính Toán Mô Hình trước.'); return; }}
+  navigator.clipboard.writeText(lastCalcReport).then(() => alert('Đã copy báo cáo Phân Tích Góc v2.0!'));
 }}
 
 async function loadClipboard() {{
@@ -1306,6 +2271,9 @@ init();
 </script>
 </body>
 </html>"""
+
+
+LATEST_STATE = _load_live_cache()
 
 
 class AiScoreUIHandler(BaseHTTPRequestHandler):
@@ -1427,6 +2395,16 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 rows = data.get("rows") or LATEST_STATE.get("rows") or []
                 self._send_json(200, {"ok": True, "text": format_live_summary_text(rows)})
+                return
+
+            if self.path == "/api/analyze-corner":
+                data = self._read_json()
+                if isinstance(data.get("row"), dict):
+                    params = _row_to_v2_params(data["row"])
+                else:
+                    params = dict(data.get("params") or data)
+                analysis = phan_tich_goc_v2(params)
+                self._send_json(200, {"ok": True, "params": params, "analysis": analysis})
                 return
 
             if self.path == "/api/push":
