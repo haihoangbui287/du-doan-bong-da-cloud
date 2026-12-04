@@ -2,14 +2,13 @@
 
 ## Nguyên tắc
 - Bỏ qua toàn bộ trận chuẩn bị diễn ra (`Scheduled`) và trận đã kết thúc (`FT`).
-- Gộp cả danh sách trận Live lẫn diễn biến chi tiết trong trận vào **1 tab duy nhất: `AiScore_Live_Goc`** trên Google Sheet.
+- Tự động nhấn/mở **từng trận đang diễn ra** để lấy **Tỷ lệ cầm bóng (`%`)**, **Tấn công**, **Tấn công nguy hiểm (`DA/phút`)**, **Sút trúng/trượt/bị chặn**, **Góc H1/H2**, **Thẻ vàng/đỏ**, **Kèo Góc Mở/Live**, **Sự kiện chính**, và **Gợi ý Tài/Xỉu Góc**, rồi gộp vào **1 tab duy nhất: `AiScore_Live_Goc`** trên Google Sheet.
 
 ---
 
-## Cách dùng nhanh (2 bước)
-1. **Lọc danh sách trận đang diễn ra:**
-   - Mở `https://www.aiscore.com/` → bấm nút Bookmark **`📌 Kéo lên Bookmark: AiScore Live Góc`**.
-   - Bảng **`AiScore_Live_Goc`** sẽ chỉ ghi các trận đang đá (kèm Phút, Tỷ số FT/HT, Góc hiện tại, Kèo Góc/Châu Á/Tài Xỉu/1X2, `Link_Tran`).
-2. **Bổ sung diễn biến chi tiết vào đúng từng trận Live:**
-   - Trên giao diện `http://127.0.0.1:8765`, bấm nút vàng **`Mở trận chưa có diễn biến (tối đa 4)`** (hoặc bấm `Mở trận ↗` ở dòng trận bạn chọn).
-   - Ở mỗi tab trận vừa mở, bấm chính nút Bookmark **`AiScore Live Góc`** 1 cái → toàn bộ **Góc H1/H2**, **Attacks**, **Dangerous Attacks (`DA/phút`)**, **Sút trúng/trượt/bị chặn**, **Kiểm soát bóng**, **Thẻ vàng/đỏ**, **Kèo Góc Mở/Live**, **Sự kiện chính**, và **Gợi ý Tài/Xỉu Góc** sẽ tự gộp thẳng vào đúng dòng trận đó trên Google Sheet **`AiScore_Live_Goc`**.
+## Cách dùng nhanh (1 click tự vào từng trận)
+1. Chạy giao diện cục bộ (`Dong_Bo_AiScore.bat` hoặc `http://127.0.0.1:8765`), kéo nút Bookmark **`📌 Kéo lên Bookmark: AiScore Live Góc`** mới nhất lên thanh dấu trang.
+2. Mở `https://www.aiscore.com/` (chuyển sang tab `Live` nếu cần) → bấm nút Bookmark **`AiScore Live Góc`** **1 lần duy nhất**:
+   - Công cụ lọc toàn bộ các trận đang Live ở danh sách ngoài, sau đó **tự động mở lần lượt từng trận Live** trong 1 tab phụ dùng lại (`aiscore_detail_worker`) để vào đọc sâu diễn biến bên trong rồi tự đóng tab phụ khi xong.
+   - Nếu trình duyệt chặn Popup ở lần đầu, bấm nút xanh **`🚀 Tự động vào từng trận`** hiện ở góc trên phải màn hình AiScore (hoặc chọn **Cho phép cửa sổ bật lên** cho `aiscore.com`).
+3. Bạn có thể bấm **`⏹️ Dừng quét & Đẩy Google Sheet ngay`** bất cứ lúc nào trên HUD nếu muốn dừng sớm mà vẫn lưu các trận đã quét.

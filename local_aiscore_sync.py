@@ -24,20 +24,21 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 LIVE_CACHE_FILE = os.path.join(BASE_DIR, "live_cache.json")
 
-# JS chạy trực tiếp trên tab https://www.aiscore.com/ (lọc chỉ trận Live) hoặc /match-... (đọc diễn biến chi tiết)
+# JS chạy trực tiếp trên tab https://www.aiscore.com/ (lọc trận Live + tự động mở từng trận lấy diễn biến) hoặc /match-...
 AISCORE_CONSOLE_SNIPPET = r"""(async () => {
-  if (window.__aiScoreSyncRunning) { alert('Đang chạy thu thập AiScore Live, vui lòng đợi vài giây...'); return; }
+  if (window.__aiScoreSyncRunning) { alert('Đang chạy thu thập AiScore Live, vui lòng đợi...'); return; }
   window.__aiScoreSyncRunning = true;
 
   const cl = s => (s || '').replace(/[ \t]+/g, ' ').trim();
   const nm = s => (s || '').split(/\r?\n/).map(cl).filter(Boolean).join('\n');
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const cleanMatchHref = h => (h || '').split('#')[0].split('?')[0].replace(/\/(h2h|odds|lineups|stats)\/?$/, '');
 
   let box = document.getElementById('__aiscore_sync_hud');
   if (box) box.remove();
   box = document.createElement('div');
   box.id = '__aiscore_sync_hud';
-  box.style.cssText = 'position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#e2e8f0;border:2px solid #38bdf8;border-radius:10px;padding:12px 16px;font:600 13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:400px;';
+  box.style.cssText = 'position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#e2e8f0;border:2px solid #38bdf8;border-radius:10px;padding:12px 16px;font:600 13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:420px;';
   document.body.appendChild(box);
   const setHud = (msg, color = '#38bdf8', extraBtn = null) => {
     box.style.borderColor = color;
@@ -48,143 +49,160 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
     if (extraBtn) box.appendChild(extraBtn);
   };
 
+  const postIngest = async (items, sourceUrl, autoPush = true) => {
+    try {
+      const resp = await fetch('http://127.0.0.1:8765/api/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: sourceUrl, auto_push: autoPush, items })
+      });
+      const data = await resp.json();
+      return { ok: !!(resp.ok && data.ok), data };
+    } catch (e) {
+      return { ok: false, data: null };
+    }
+  };
+
+  const extractDetailFromDoc = async (doc, pageUrl, fallbackStatus = '') => {
+    const q = sel => doc.querySelector(sel);
+    const qAll = sel => doc.querySelectorAll(sel);
+    const league = cl(q('.comp-name a, .comp-name')?.innerText || '');
+    const home = cl(q('.home-box .teamName a, a[itemprop="homeTeam"], .home-box .teamName')?.innerText || '');
+    const away = cl(q('.away-box .teamName a, a[itemprop="awayTeam"], .away-box .teamName')?.innerText || '');
+    const homeScore = cl(q('.matchStatus2 .home-score')?.innerText || '');
+    const awayScore = cl(q('.matchStatus2 .away-score')?.innerText || '');
+    const domStatus = cl(q('.scoreBox .h-16 .color-red, .matchStatus2 .color-red')?.innerText || '');
+    const statusText = domStatus || fallbackStatus || '';
+    const htText = cl(q('.scoreBox .smallStatus')?.innerText || '');
+
+    const cornersHome = cl(q('.stats .home .corners')?.innerText || '');
+    const cornersAway = cl(q('.stats .away .corners')?.innerText || '');
+    const ycHome = cl(q('.stats .home .yellow-card')?.innerText || '');
+    const ycAway = cl(q('.stats .away .yellow-card')?.innerText || '');
+    const rcHome = cl(q('.stats .home .red-card')?.innerText || '');
+    const rcAway = cl(q('.stats .away .red-card')?.innerText || '');
+    const possBars = Array.from(qAll('.stats .el-progress[aria-valuenow]')).map(el => el.getAttribute('aria-valuenow') || '');
+
+    const trackerStats = {};
+    for (const row of qAll('.stats2 > div.flex.border-box')) {
+      const lbl = cl(row.querySelector('.text-center')?.innerText || '');
+      const hv = cl(row.querySelector('.mr-xs')?.innerText || '');
+      const av = cl(row.querySelector('.ml-xs')?.innerText || '');
+      if (lbl) trackerStats[lbl] = [hv, av];
+    }
+
+    const readStatsInfo = () => {
+      const info = {};
+      const boxInfo = q('.statsInfo');
+      if (!boxInfo) return info;
+      const possNums = Array.from(boxInfo.querySelectorAll('.ballPossession .num')).map(x => cl(x.innerText));
+      if (possNums.length >= 2) info['Possession'] = [possNums[0], possNums[1]];
+      const shotNums = Array.from(boxInfo.querySelectorAll('.totalShots .num')).map(x => cl(x.innerText));
+      if (shotNums.length >= 2) info['Total Shots'] = [shotNums[0], shotNums[1]];
+      for (const li of boxInfo.querySelectorAll('ul.statsData > li')) {
+        const hn = cl(li.querySelector('.homeNum')?.innerText || '');
+        const an = cl(li.querySelector('.awayNum')?.innerText || '');
+        const clone = li.cloneNode(true);
+        clone.querySelectorAll('.num').forEach(n => n.remove());
+        const lbl = cl(clone.innerText);
+        if (lbl) info[lbl] = [hn, an];
+      }
+      return info;
+    };
+
+    const fullStatsInfo = readStatsInfo();
+    let h1StatsInfo = {};
+    const periodBtns = Array.from(qAll('.statsInfo .btnBox span'));
+    const btnH1 = periodBtns.find(b => /1st\s*Half/i.test(cl(b.innerText)));
+    const btnMatch = periodBtns.find(b => /Match/i.test(cl(b.innerText)));
+    if (btnH1 && !btnH1.classList.contains('activeBtn')) {
+      btnH1.click();
+      await sleep(260);
+      h1StatsInfo = readStatsInfo();
+      if (btnMatch) {
+        btnMatch.click();
+        await sleep(120);
+      }
+    }
+
+    const readOddsCol = (sel) => {
+      const rows = [];
+      for (const r of qAll(`.flex.odds ${sel} .row.box`)) {
+        const vals = Array.from(r.children).map(c => cl(c.innerText)).filter(Boolean);
+        rows.push(vals.join(' | '));
+      }
+      return rows;
+    };
+
+    const events = [];
+    const comm = q('#Commentary');
+    if (comm) {
+      for (const cb of comm.querySelectorAll('.list .child-box')) {
+        const t = cl(cb.innerText);
+        if (t && t.length <= 120) events.push(t);
+        if (events.length >= 8) break;
+      }
+    }
+
+    return {
+      source_type: 'aiscore_live_detail',
+      href: cleanMatchHref(pageUrl),
+      league,
+      home,
+      away,
+      score: (homeScore !== '' && awayScore !== '') ? `${homeScore}-${awayScore}` : '',
+      status_text: statusText,
+      ht_text: htText,
+      corners_tracker: [cornersHome, cornersAway],
+      yellow_cards: [ycHome, ycAway],
+      red_cards: [rcHome, rcAway],
+      possession_tracker: possBars.slice(0, 2),
+      tracker_stats: trackerStats,
+      full_stats_info: fullStatsInfo,
+      h1_stats_info: h1StatsInfo,
+      odds_eu: readOddsCol('.table.eu'),
+      odds_asia: readOddsCol('.table.asia'),
+      odds_bs: readOddsCol('.table.bs'),
+      odds_corner: readOddsCol('.table.corner'),
+      events
+    };
+  };
+
   const isDetailPage = location.pathname.includes('/match-') && !document.querySelector('.comp-container');
+
+  // Mở sẵn 1 tab phụ dùng lại (cùng domain aiscore.com) ngay lúc click để trình duyệt không chặn popup
+  let workerWin = null;
+  if (!isDetailPage && document.querySelector('a.match-container .status.minitext.on')) {
+    try {
+      workerWin = window.open('about:blank', 'aiscore_detail_worker');
+      if (workerWin && workerWin.document && workerWin.document.body) {
+        workerWin.document.body.innerHTML = '<div style="font:600 15px system-ui;padding:28px;background:#0f172a;color:#e2e8f0;min-height:100vh;">⏳ Đang gom danh sách trận Live, chuẩn bị tự động vào từng trận...</div>';
+      }
+    } catch (e) { workerWin = null; }
+  }
 
   try {
     if (isDetailPage) {
-      // === ĐỌC DIỄN BIẾN CHI TIẾT TRẬN ĐANG DIỄN RA (/match-...) ===
       setHud('⏳ Đang đọc diễn biến & kèo Live của trận đấu...');
-      const league = cl(document.querySelector('.comp-name a, .comp-name')?.innerText || '');
-      const home = cl(document.querySelector('.home-box .teamName a, a[itemprop="homeTeam"], .home-box .teamName')?.innerText || '');
-      const away = cl(document.querySelector('.away-box .teamName a, a[itemprop="awayTeam"], .away-box .teamName')?.innerText || '');
-      const homeScore = cl(document.querySelector('.matchStatus2 .home-score')?.innerText || '');
-      const awayScore = cl(document.querySelector('.matchStatus2 .away-score')?.innerText || '');
-      const statusText = cl(document.querySelector('.scoreBox .h-16 .color-red, .matchStatus2 .color-red')?.innerText || '');
-      const htText = cl(document.querySelector('.scoreBox .smallStatus')?.innerText || '');
-
-      // Chỉ nhận trận đang diễn ra (nếu là trận chưa đá chưa có color-red/HT/phút thì vẫn đọc nếu có stats, nhưng gắn cờ rõ)
-      const cornersHome = cl(document.querySelector('.stats .home .corners')?.innerText || '');
-      const cornersAway = cl(document.querySelector('.stats .away .corners')?.innerText || '');
-      const ycHome = cl(document.querySelector('.stats .home .yellow-card')?.innerText || '');
-      const ycAway = cl(document.querySelector('.stats .away .yellow-card')?.innerText || '');
-      const rcHome = cl(document.querySelector('.stats .home .red-card')?.innerText || '');
-      const rcAway = cl(document.querySelector('.stats .away .red-card')?.innerText || '');
-      const possBars = Array.from(document.querySelectorAll('.stats .el-progress[aria-valuenow]')).map(el => el.getAttribute('aria-valuenow') || '');
-
-      const trackerStats = {};
-      for (const row of document.querySelectorAll('.stats2 > div.flex.border-box')) {
-        const lbl = cl(row.querySelector('.text-center')?.innerText || '');
-        const hv = cl(row.querySelector('.mr-xs')?.innerText || '');
-        const av = cl(row.querySelector('.ml-xs')?.innerText || '');
-        if (lbl) trackerStats[lbl] = [hv, av];
+      const detailItem = await extractDetailFromDoc(document, location.href);
+      const res = await postIngest([detailItem], location.href, true);
+      if (res.ok) {
+        setHud(`✅ Đã gộp diễn biến ${detailItem.home} vs ${detailItem.away} vào tab ${res.data.sheet_name} (${res.data.count} trận Live)!`, '#22c55e');
+        setTimeout(() => box && box.remove(), 6000);
+        return;
       }
-
-      const readStatsInfo = () => {
-        const info = {};
-        const boxInfo = document.querySelector('.statsInfo');
-        if (!boxInfo) return info;
-        const possNums = Array.from(boxInfo.querySelectorAll('.ballPossession .num')).map(x => cl(x.innerText));
-        if (possNums.length >= 2) info['Possession'] = [possNums[0], possNums[1]];
-        const shotNums = Array.from(boxInfo.querySelectorAll('.totalShots .num')).map(x => cl(x.innerText));
-        if (shotNums.length >= 2) info['Total Shots'] = [shotNums[0], shotNums[1]];
-        for (const li of boxInfo.querySelectorAll('ul.statsData > li')) {
-          const hn = cl(li.querySelector('.homeNum')?.innerText || '');
-          const an = cl(li.querySelector('.awayNum')?.innerText || '');
-          const clone = li.cloneNode(true);
-          clone.querySelectorAll('.num').forEach(n => n.remove());
-          const lbl = cl(clone.innerText);
-          if (lbl) info[lbl] = [hn, an];
-        }
-        return info;
-      };
-
-      const fullStatsInfo = readStatsInfo();
-      let h1StatsInfo = {};
-      const periodBtns = Array.from(document.querySelectorAll('.statsInfo .btnBox span'));
-      const btnH1 = periodBtns.find(b => /1st\s*Half/i.test(cl(b.innerText)));
-      const btnMatch = periodBtns.find(b => /Match/i.test(cl(b.innerText)));
-      if (btnH1 && !btnH1.classList.contains('activeBtn')) {
-        btnH1.click();
-        await sleep(220);
-        h1StatsInfo = readStatsInfo();
-        if (btnMatch) {
-          btnMatch.click();
-          await sleep(120);
-        }
-      }
-
-      const readOddsCol = (sel) => {
-        const rows = [];
-        for (const r of document.querySelectorAll(`.flex.odds ${sel} .row.box`)) {
-          const vals = Array.from(r.children).map(c => cl(c.innerText)).filter(Boolean);
-          rows.push(vals.join(' | '));
-        }
-        return rows;
-      };
-
-      const events = [];
-      const comm = document.querySelector('#Commentary');
-      if (comm) {
-        for (const cb of comm.querySelectorAll('.list .child-box')) {
-          const t = cl(cb.innerText);
-          if (t && t.length <= 120) events.push(t);
-          if (events.length >= 8) break;
-        }
-      }
-
-      const detailItem = {
-        source_type: 'aiscore_live_detail',
-        href: location.href,
-        league,
-        home,
-        away,
-        score: (homeScore !== '' && awayScore !== '') ? `${homeScore}-${awayScore}` : '',
-        status_text: statusText,
-        ht_text: htText,
-        corners_tracker: [cornersHome, cornersAway],
-        yellow_cards: [ycHome, ycAway],
-        red_cards: [rcHome, rcAway],
-        possession_tracker: possBars.slice(0, 2),
-        tracker_stats: trackerStats,
-        full_stats_info: fullStatsInfo,
-        h1_stats_info: h1StatsInfo,
-        odds_eu: readOddsCol('.table.eu'),
-        odds_asia: readOddsCol('.table.asia'),
-        odds_bs: readOddsCol('.table.bs'),
-        odds_corner: readOddsCol('.table.corner'),
-        events
-      };
-
       const payloadStr = JSON.stringify({ source: location.href, captured_at: new Date().toISOString(), items: [detailItem] });
-      let pushed = false;
-      try {
-        const resp = await fetch('http://127.0.0.1:8765/api/ingest', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ source: location.href, auto_push: true, items: [detailItem] })
-        });
-        const j = await resp.json();
-        if (resp.ok && j.ok) {
-          pushed = true;
-          setHud(`✅ Đã gộp diễn biến ${home} vs ${away} vào tab ${j.sheet_name} (${j.count} trận Live)!`, '#22c55e');
-          setTimeout(() => box && box.remove(), 6000);
-        }
-      } catch (e) {}
-
-      if (!pushed) {
-        const btn = document.createElement('button');
-        btn.textContent = '📋 Copy diễn biến trận Live';
-        btn.style.cssText = 'margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';
-        btn.onclick = () => navigator.clipboard.writeText(payloadStr).then(() => {
-          setHud('✅ Đã copy diễn biến trận! Dán vào tab 127.0.0.1:8765.', '#22c55e');
-          setTimeout(() => box && box.remove(), 5000);
-        });
-        setHud('⚠️ Chưa bật Dong_Bo_AiScore.bat. Bấm Copy:', '#f59e0b', btn);
-      }
+      const btn = document.createElement('button');
+      btn.textContent = '📋 Copy diễn biến trận Live';
+      btn.style.cssText = 'margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';
+      btn.onclick = () => navigator.clipboard.writeText(payloadStr).then(() => {
+        setHud('✅ Đã copy diễn biến trận! Dán vào tab 127.0.0.1:8765.', '#22c55e');
+        setTimeout(() => box && box.remove(), 5000);
+      });
+      setHud('⚠️ Chưa bật Dong_Bo_AiScore.bat. Bấm Copy:', '#f59e0b', btn);
       return;
     }
 
-    // === TRANG DANH SÁCH https://www.aiscore.com/ — CHỈ LỌC TRẬN ĐANG LIVE (.status.minitext.on) ===
     const extractVtt = (vtt) => {
       if (!vtt) return { home: '', away: '', score: '' };
       const w = document.createTreeWalker(vtt, NodeFilter.SHOW_TEXT, null);
@@ -219,12 +237,13 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
           if (!m.querySelector('.v-st-box .status.minitext.on')) continue;
 
           const hrefRaw = m.getAttribute('href') || '';
-          const href = hrefRaw ? (hrefRaw.startsWith('http') ? hrefRaw : ('https://www.aiscore.com' + hrefRaw)) : '';
+          const fullHref = hrefRaw ? (hrefRaw.startsWith('http') ? hrefRaw : ('https://www.aiscore.com' + hrefRaw)) : '';
+          const href = cleanMatchHref(fullHref);
           const stRaw = nm(m.querySelector('.v-st-box')?.innerText || '');
           const tt = extractVtt(m.querySelector('.v-tt-box'));
           const ftRaw = cl(m.querySelector('.v-ft-box')?.innerText || '');
           const oddCells = Array.from(m.querySelectorAll('ul.newOddsBox li, ul.odds li')).map(li => cl(li.innerText)).filter(Boolean);
-          const key = href ? href.replace(/\/h2h$/, '') : (stRaw + '|' + tt.home + '|' + tt.away);
+          const key = href || (stRaw + '|' + tt.home + '|' + tt.away);
           if (!key) continue;
 
           let rec = matchMap.get(key);
@@ -289,7 +308,7 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
       }
       if (!target.classList.contains('activeOddList')) {
         target.click();
-        await sleep(480);
+        await sleep(460);
       } else {
         trigger.click();
         await sleep(100);
@@ -300,7 +319,7 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
     const markets = ['Total Corners', '1 X 2', 'Asian Handicap', 'Total Goals'];
     if (document.querySelector('.oddListBox')) {
       for (let i = 0; i < markets.length; i++) {
-        setHud(`⏳ [${i + 1}/4] Đang chuyển sang ${markets[i]}... (${matchMap.size} trận Live)`);
+        setHud(`⏳ [${i + 1}/4] Đang lấy kèo ${markets[i]}... (${matchMap.size} trận Live)`);
         if (await switchMarket(markets[i])) await scrollLiveOnly(markets[i]);
       }
       await switchMarket('Total Corners');
@@ -311,28 +330,16 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
 
     const items = Array.from(matchMap.values());
     if (!items.length) {
+      if (workerWin && !workerWin.closed) workerWin.close();
       setHud('ℹ️ Hiện không có trận nào đang diễn ra (Live) trên aiscore.com.', '#f59e0b');
       return;
     }
 
     const payloadStr = JSON.stringify({ source: location.href, captured_at: new Date().toISOString(), items });
-    setHud(`⏳ Đang đồng bộ ${items.length} trận Live lên Google Sheet...`, '#f59e0b');
-    let pushed = false;
-    try {
-      const resp = await fetch('http://127.0.0.1:8765/api/ingest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: location.href, auto_push: true, items })
-      });
-      const resJson = await resp.json();
-      if (resp.ok && resJson.ok) {
-        pushed = true;
-        setHud(`✅ Đã đẩy ${resJson.count} trận Live vào ${resJson.sheet_name}! Mở chi tiết từng trận để lấy thêm thống kê tấn công/góc.`, '#22c55e');
-        setTimeout(() => box && box.remove(), 7500);
-      }
-    } catch (e) {}
-
-    if (!pushed) {
+    setHud(`⏳ Đang lưu ${items.length} trận Live và chuẩn bị vào từng trận...`, '#f59e0b');
+    const listRes = await postIngest(items, location.href, false);
+    if (!listRes.ok) {
+      if (workerWin && !workerWin.closed) workerWin.close();
       const btn = document.createElement('button');
       btn.textContent = `📋 Bấm Copy ${items.length} trận Live`;
       btn.style.cssText = 'margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';
@@ -340,63 +347,119 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
         setHud(`✅ Đã copy ${items.length} trận Live! Sang tab 127.0.0.1:8765 bấm "Đọc từ Clipboard".`, '#22c55e');
         setTimeout(() => box && box.remove(), 6000);
       });
-      setHud(`⚠️ Chưa bật Dong_Bo_AiScore.bat. Đã gom ${items.length} trận Live:`, '#f59e0b', btn);
+      setHud(`⚠️ Chưa bật Dong_Bo_AiScore.bat (127.0.0.1:8765). Đã gom ${items.length} trận Live:`, '#f59e0b', btn);
+      return;
     }
+
+    const crawlAllMatches = async (w) => {
+      window.__aiScoreSyncRunning = true;
+      let stopped = false;
+      let okCount = 0;
+      let cfCount = 0;
+      const stopBtn = document.createElement('button');
+      stopBtn.textContent = '⏹️ Dừng quét & Đẩy Google Sheet ngay';
+      stopBtn.style.cssText = 'margin-top:8px;width:100%;padding:7px 10px;border:none;border-radius:6px;background:#ef4444;color:#fff;font-weight:700;cursor:pointer;';
+      stopBtn.onclick = () => { stopped = true; stopBtn.disabled = true; stopBtn.textContent = 'Đang dừng...'; };
+
+      const liveLinks = items.filter(it => it.href && it.href.includes('/match-'));
+      try {
+        for (let idx = 0; idx < liveLinks.length; idx++) {
+          if (stopped || !w || w.closed) break;
+          const it = liveLinks[idx];
+          const targetUrl = cleanMatchHref(it.href);
+          const slugPart = (targetUrl.split('/').filter(Boolean).pop() || '').slice(0, 12);
+          setHud(`⏳ [${idx + 1}/${liveLinks.length}] Đang vào: ${it.home} vs ${it.away} (Đã xong: ${okCount})`, '#38bdf8', stopBtn);
+
+          try { w.location.href = targetUrl; } catch (e) { continue; }
+          await sleep(800);
+
+          let hydratedDoc = null;
+          let cfHit = false;
+          const tStart = Date.now();
+          let readySince = 0;
+          while (Date.now() - tStart < 13500) {
+            if (stopped || !w || w.closed) break;
+            try {
+              const d = w.document;
+              const curHref = w.location && w.location.href ? w.location.href : '';
+              if (d && (d.title || '').includes('Just a moment')) {
+                if (!readySince) readySince = Date.now();
+                if (Date.now() - readySince > 4500) { cfHit = true; break; }
+              } else if (d && d.readyState === 'complete' && (!slugPart || curHref.includes(slugPart))) {
+                if (!readySince) readySince = Date.now();
+                const hasTeams = !!d.querySelector('.home-box .teamName, a[itemprop="homeTeam"]');
+                const hasRich = !!d.querySelector('.stats2 .mr-xs, .statsInfo .ballPossession .num, .statsInfo ul.statsData li');
+                const hasBasic = hasTeams && !!d.querySelector('.stats .home .corners, .flex.odds .table.corner .row.box, .matchStatus2');
+                if ((hasTeams && hasRich) || (hasBasic && Date.now() - readySince >= 2800) || (Date.now() - readySince >= 5500)) {
+                  await sleep(900);
+                  hydratedDoc = d;
+                  break;
+                }
+              }
+            } catch (e) {}
+            await sleep(350);
+          }
+
+          if (cfHit) { cfCount++; continue; }
+          if (stopped || !w || w.closed) break;
+          if (hydratedDoc) {
+            const detail = await extractDetailFromDoc(hydratedDoc, w.location.href, it.st_text);
+            const pushNow = (idx === liveLinks.length - 1 || (idx + 1) % 3 === 0);
+            const rDet = await postIngest([detail], targetUrl, pushNow);
+            if (rDet.ok) okCount++;
+          }
+        }
+
+        if (w && !w.closed) w.close();
+        try {
+          await fetch('http://127.0.0.1:8765/api/push', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+          });
+        } catch (e) {}
+
+        const extraNote = cfCount > 0 ? ` (${cfCount} trận bị Cloudflare chặn)` : '';
+        setHud(`✅ Đã vào chi tiết ${okCount}/${liveLinks.length} trận Live (Cầm bóng, Nguy hiểm, Sút, Góc H1/H2) -> Tab ${listRes.data.sheet_name}!${extraNote}`, '#22c55e');
+        setTimeout(() => box && box.remove(), 9000);
+      } finally {
+        window.__aiScoreSyncRunning = false;
+      }
+    };
+
+    if (workerWin && !workerWin.closed) {
+      await crawlAllMatches(workerWin);
+      return;
+    }
+
+    const startBtn = document.createElement('button');
+    startBtn.textContent = `🚀 Tự động vào từng trận (${items.length} trận Live)`;
+    startBtn.style.cssText = 'margin-top:8px;width:100%;padding:9px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';
+    startBtn.onclick = async () => {
+      const w = window.open('about:blank', 'aiscore_detail_worker');
+      if (!w) {
+        alert('Trình duyệt đang chặn cửa sổ bật lên (Popup). Hãy bấm Cho phép Popup cho aiscore.com hoặc dùng nút "Mở trận chưa có diễn biến" trên tab 127.0.0.1:8765.');
+        return;
+      }
+      await crawlAllMatches(w);
+    };
+    setHud(`✅ Đã lưu danh sách ${items.length} trận Live. Bấm nút dưới để tự vào từng trận lấy cầm bóng/nguy hiểm:`, '#22c55e', startBtn);
   } finally {
     window.__aiScoreSyncRunning = false;
   }
 })();"""
 
-BOOKMARKLET_JS = "javascript:" + quote(
-    "(async()=>{if(window.__aiScoreSyncRunning){alert('Đang chạy, vui lòng đợi...');return;}window.__aiScoreSyncRunning=true;"
-    "const cl=s=>(s||'').replace(/[ \\t]+/g,' ').trim(),nm=s=>(s||'').split(/\\r?\\n/).map(cl).filter(Boolean).join('\\n'),sl=ms=>new Promise(r=>setTimeout(r,ms));"
-    "let bx=document.getElementById('__aiscore_sync_hud');if(bx)bx.remove();"
-    "bx=document.createElement('div');bx.id='__aiscore_sync_hud';"
-    "bx.style.cssText='position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#e2e8f0;border:2px solid #38bdf8;border-radius:10px;padding:12px 16px;font:600 13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:400px;';"
-    "document.body.appendChild(bx);"
-    "const hud=(m,c='#38bdf8',b=null)=>{bx.style.borderColor=c;bx.innerHTML='';const d=document.createElement('div');d.textContent=m;bx.appendChild(d);if(b)bx.appendChild(b);};"
-    "const isD=location.pathname.includes('/match-')&&!document.querySelector('.comp-container');"
-    "try{if(isD){hud('⏳ Đang đọc diễn biến & kèo Live của trận...');"
-    "const lg=cl(document.querySelector('.comp-name a,.comp-name')?.innerText||''),hm=cl(document.querySelector('.home-box .teamName a,a[itemprop=\"homeTeam\"],.home-box .teamName')?.innerText||''),aw=cl(document.querySelector('.away-box .teamName a,a[itemprop=\"awayTeam\"],.away-box .teamName')?.innerText||'');"
-    "const hs=cl(document.querySelector('.matchStatus2 .home-score')?.innerText||''),as=cl(document.querySelector('.matchStatus2 .away-score')?.innerText||'');"
-    "const st=cl(document.querySelector('.scoreBox .h-16 .color-red,.matchStatus2 .color-red')?.innerText||''),ht=cl(document.querySelector('.scoreBox .smallStatus')?.innerText||'');"
-    "const ch=cl(document.querySelector('.stats .home .corners')?.innerText||''),ca=cl(document.querySelector('.stats .away .corners')?.innerText||'');"
-    "const yh=cl(document.querySelector('.stats .home .yellow-card')?.innerText||''),ya=cl(document.querySelector('.stats .away .yellow-card')?.innerText||'');"
-    "const rh=cl(document.querySelector('.stats .home .red-card')?.innerText||''),ra=cl(document.querySelector('.stats .away .red-card')?.innerText||'');"
-    "const pb=Array.from(document.querySelectorAll('.stats .el-progress[aria-valuenow]')).map(e=>e.getAttribute('aria-valuenow')||'');"
-    "const ts={};for(const r of document.querySelectorAll('.stats2 > div.flex.border-box')){const l=cl(r.querySelector('.text-center')?.innerText||'');if(l)ts[l]=[cl(r.querySelector('.mr-xs')?.innerText||''),cl(r.querySelector('.ml-xs')?.innerText||'')];}"
-    "const rSI=()=>{const o={},b=document.querySelector('.statsInfo');if(!b)return o;"
-    "const pn=Array.from(b.querySelectorAll('.ballPossession .num')).map(x=>cl(x.innerText));if(pn.length>=2)o['Possession']=[pn[0],pn[1]];"
-    "const sn=Array.from(b.querySelectorAll('.totalShots .num')).map(x=>cl(x.innerText));if(sn.length>=2)o['Total Shots']=[sn[0],sn[1]];"
-    "for(const li of b.querySelectorAll('ul.statsData > li')){const h1=cl(li.querySelector('.homeNum')?.innerText||''),a1=cl(li.querySelector('.awayNum')?.innerText||'');const c=li.cloneNode(true);c.querySelectorAll('.num').forEach(n=>n.remove());const l=cl(c.innerText);if(l)o[l]=[h1,a1];}return o;};"
-    "const fSI=rSI();let h1SI={};const bs=Array.from(document.querySelectorAll('.statsInfo .btnBox span')),b1=bs.find(x=>/1st\\s*Half/i.test(cl(x.innerText))),bm=bs.find(x=>/Match/i.test(cl(x.innerText)));"
-    "if(b1&&!b1.classList.contains('activeBtn')){b1.click();await sl(220);h1SI=rSI();if(bm){bm.click();await sl(120);}}"
-    "const rO=s=>Array.from(document.querySelectorAll(`.flex.odds ${s} .row.box`)).map(r=>Array.from(r.children).map(c=>cl(c.innerText)).filter(Boolean).join(' | '));"
-    "const evs=[];const cm=document.querySelector('#Commentary');if(cm){for(const cb of cm.querySelectorAll('.list .child-box')){const t=cl(cb.innerText);if(t&&t.length<=120)evs.push(t);if(evs.length>=8)break;}}"
-    "const di={source_type:'aiscore_live_detail',href:location.href,league:lg,home:hm,away:aw,score:(hs!==''&&as!=='')?`${hs}-${as}`:'',status_text:st,ht_text:ht,corners_tracker:[ch,ca],yellow_cards:[yh,ya],red_cards:[rh,ra],possession_tracker:pb.slice(0,2),tracker_stats:ts,full_stats_info:fSI,h1_stats_info:h1SI,odds_eu:rO('.table.eu'),odds_asia:rO('.table.asia'),odds_bs:rO('.table.bs'),odds_corner:rO('.table.corner'),events:evs};"
-    "const ps=JSON.stringify({source:location.href,captured_at:new Date().toISOString(),items:[di]});let ok=false;"
-    "try{const r=await fetch('http://127.0.0.1:8765/api/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:location.href,auto_push:true,items:[di]})});const j=await r.json();if(r.ok&&j.ok){ok=true;hud(`✅ Đã gộp diễn biến ${hm} vs ${aw} vào ${j.sheet_name} (${j.count} trận Live)!`,'#22c55e');setTimeout(()=>bx&&bx.remove(),6000);}}catch(e){}"
-    "if(!ok){const b=document.createElement('button');b.textContent='📋 Copy diễn biến trận Live';b.style.cssText='margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';b.onclick=()=>navigator.clipboard.writeText(ps).then(()=>{hud('✅ Đã copy diễn biến! Sang 127.0.0.1:8765 dán vào.','#22c55e');setTimeout(()=>bx&&bx.remove(),5000);});hud('⚠️ Chưa bật Dong_Bo_AiScore.bat. Bấm Copy:','#f59e0b',b);}return;}"
-    "const ex=v=>{if(!v)return{home:'',away:'',score:''};const w=document.createTreeWalker(v,NodeFilter.SHOW_TEXT,null),ps=[];let n;while((n=w.nextNode())){const t=cl(n.nodeValue);if(t&&t!=='-'&&t!=='V')ps.push(t);}const ns=[],ts=[];for(const p of ps){if(/^\\d{1,2}$/.test(p))ns.push(p);else ts.push(p);}return{home:ts[0]||'',away:ts[1]||'',score:ns.length>=2?(ns[0]+'-'+ns[1]):''};};"
-    "const lt=Array.from(document.querySelectorAll('.changTabBox .changeItem')).find(e=>/\\bLive\\b/i.test(cl(e.innerText)));if(lt&&!lt.classList.contains('activeLiveTab')){lt.click();await sl(450);}"
-    "const mp=new Map();"
-    "const col=mk=>{for(const cp of document.querySelectorAll('.comp-container')){const cn=cl(cp.querySelector('.title .country-name')?.innerText||'').replace(/:$/,''),ln=cl(cp.querySelector('.title .compe-name')?.innerText||''),lg=[cn,ln].filter(Boolean).join(' - ');"
-    "for(const m of cp.querySelectorAll('a.match-container,a[href*=\"/match-\"]')){if(!m.querySelector('.v-st-box .status.minitext.on'))continue;const hr=m.getAttribute('href')||'',hf=hr?(hr.startsWith('http')?hr:('https://www.aiscore.com'+hr)):'';"
-    "const st=nm(m.querySelector('.v-st-box')?.innerText||''),tt=ex(m.querySelector('.v-tt-box')),ft=cl(m.querySelector('.v-ft-box')?.innerText||'');"
-    "const oc=Array.from(m.querySelectorAll('ul.newOddsBox li,ul.odds li')).map(li=>cl(li.innerText)).filter(Boolean);"
-    "const k=hf?hf.replace(/\\/h2h$/,''):(st+'|'+tt.home+'|'+tt.away);if(!k)continue;"
-    "let r=mp.get(k);if(!r){r={source_type:'aiscore_live_list',league:lg,href:hf,st_text:st,home:tt.home,away:tt.away,score:tt.score,ft_text:ft,markets:{}};mp.set(k,r);}"
-    "else{if(lg&&!r.league)r.league=lg;if(tt.score)r.score=tt.score;if(ft)r.ft_text=ft;if(st)r.st_text=st;}"
-    "if(mk&&oc.some(c=>c&&c!=='-'))r.markets[mk]=oc;}}};"
-    "const sc=async lb=>{const se=document.scrollingElement||document.documentElement,step=Math.max(550,Math.floor(window.innerHeight*0.8));let y=0,ns=0;while(y<=Math.max(se.scrollHeight,document.body.scrollHeight)){window.scrollTo(0,y);await sl(110);col(lb);const vl=document.querySelectorAll('a.match-container .status.minitext.on').length;hud(`⏳ [${lb}] Đang lọc trận Live... (${mp.size} trận)`);if(vl===0&&mp.size>0){ns++;if(ns>=2)break;}else ns=0;const mx=Math.max(se.scrollHeight,document.body.scrollHeight);if(y+window.innerHeight>=mx)break;y+=step;}};"
-    "const sw=async tn=>{const tr=document.querySelector('.oddListBox');if(!tr)return false;tr.click();await sl(140);const p=Array.from(document.querySelectorAll('.oddListBox .oddList p')).find(x=>cl(x.innerText)===tn);if(!p){if(document.querySelector('.oddListBox .oddList'))tr.click();return false;}if(!p.classList.contains('activeOddList')){p.click();await sl(480);}else{tr.click();await sl(100);}return true;};"
-    "const mks=['Total Corners','1 X 2','Asian Handicap','Total Goals'];if(document.querySelector('.oddListBox')){for(let i=0;i<mks.length;i++){hud(`⏳ [${i+1}/4] Đổi sang ${mks[i]}... (${mp.size} trận Live)`);if(await sw(mks[i]))await sc(mks[i]);}await sw('Total Corners');}else{await sc('AiScore Live');}window.scrollTo(0,0);"
-    "const items=Array.from(mp.values());if(!items.length){hud('ℹ️ Hiện không có trận nào đang diễn ra (Live).','#f59e0b');return;}"
-    "const ps=JSON.stringify({source:location.href,captured_at:new Date().toISOString(),items});hud(`⏳ Đang đồng bộ ${items.length} trận Live lên Google Sheet...`,'#f59e0b');let ok=false;"
-    "try{const r=await fetch('http://127.0.0.1:8765/api/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:location.href,auto_push:true,items})});const j=await r.json();if(r.ok&&j.ok){ok=true;hud(`✅ Đã đẩy ${j.count} trận Live vào ${j.sheet_name}! Mở trang chi tiết trận để gộp thêm diễn biến.`,'#22c55e');setTimeout(()=>bx&&bx.remove(),7500);}}catch(e){}"
-    "if(!ok){const b=document.createElement('button');b.textContent=`📋 Bấm Copy ${items.length} trận Live`;b.style.cssText='margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';b.onclick=()=>navigator.clipboard.writeText(ps).then(()=>{hud(`✅ Đã copy ${items.length} trận Live! Sang 127.0.0.1:8765 bấm Đọc từ Clipboard.`,'#22c55e');setTimeout(()=>bx&&bx.remove(),6000);});hud(`⚠️ Chưa bật Dong_Bo_AiScore.bat. Đã gom ${items.length} trận Live:`,'#f59e0b',b);}"
-    "}finally{window.__aiScoreSyncRunning=false;}})();"
-)
+
+def _build_bookmarklet(js_code):
+    lines = [
+        ln.strip()
+        for ln in js_code.splitlines()
+        if ln.strip() and not ln.strip().startswith("//")
+    ]
+    return "javascript:" + quote("\n".join(lines))
+
+
+BOOKMARKLET_JS = _build_bookmarklet(AISCORE_CONSOLE_SNIPPET)
 
 UNIFIED_LIVE_COLUMNS = [
     "Thoi_Gian_Quet_VN",
@@ -701,10 +764,22 @@ def parse_live_list_item(item, scan_time=""):
     return row
 
 
+def _stat_lookup(stats_dict, *candidates):
+    if not isinstance(stats_dict, dict):
+        return None
+    lower_map = {str(k).strip().lower(): v for k, v in stats_dict.items()}
+    for c in candidates:
+        v = lower_map.get(c.lower())
+        if v is not None:
+            return v
+    return None
+
+
 def parse_live_detail_item(item, scan_time=""):
     """Chuẩn hóa diễn biến chi tiết từ trang trận Live (/match-...) — bỏ qua trận chưa đá."""
-    status_text = str(item.get("status_text") or "").strip()
-    if _is_scheduled_status(status_text):
+    raw_status = str(item.get("status_text") or "").strip()
+    status_text = _parse_st_text(raw_status) if ("\n" in raw_status or ":" in raw_status) else raw_status
+    if _is_scheduled_status(status_text) or status_text == "FT":
         return None
 
     home = _clean_aiscore_team(item.get("home"))
@@ -718,8 +793,8 @@ def parse_live_detail_item(item, scan_time=""):
     fsi = item.get("full_stats_info") or {}
     h1si = item.get("h1_stats_info") or {}
 
-    goc_str, tong_goc = _parse_pair_sum(fsi.get("Corner Kicks") or item.get("corners_tracker"))
-    _, goc_h1_sum = _parse_pair_sum(h1si.get("Corner Kicks"))
+    goc_str, tong_goc = _parse_pair_sum(_stat_lookup(fsi, "Corner Kicks", "Corners") or item.get("corners_tracker"))
+    _, goc_h1_sum = _parse_pair_sum(_stat_lookup(h1si, "Corner Kicks", "Corners"))
     if goc_h1_sum is None and minute == 45 and tong_goc is not None:
         goc_h1_sum = tong_goc
 
@@ -727,19 +802,19 @@ def parse_live_detail_item(item, scan_time=""):
     if tong_goc is not None and goc_h1_sum is not None and minute and minute > 45:
         goc_h2_val = max(0, tong_goc - goc_h1_sum)
 
-    att_str, _ = _parse_pair_sum(ts.get("Attacks"))
-    da_str, da_sum = _parse_pair_sum(ts.get("Dangerous Attacks"))
-    sot_str, sot_sum = _parse_pair_sum(ts.get("Shots on target") or fsi.get("Shots on target"))
-    soff_str, soff_sum = _parse_pair_sum(ts.get("Shots off target") or fsi.get("Shots off target"))
-    blk_str, blk_sum = _parse_pair_sum(fsi.get("Blocked Shots"))
-    _, tot_shots_sum = _parse_pair_sum(fsi.get("Total Shots"))
+    att_str, _ = _parse_pair_sum(_stat_lookup(ts, "Attacks", "Attack") or _stat_lookup(fsi, "Attacks", "Attack"))
+    da_str, da_sum = _parse_pair_sum(_stat_lookup(ts, "Dangerous Attacks", "Dangerous Attack") or _stat_lookup(fsi, "Dangerous Attacks", "Dangerous Attack"))
+    sot_str, sot_sum = _parse_pair_sum(_stat_lookup(ts, "Shots on target", "Shots On Goal") or _stat_lookup(fsi, "Shots on target", "Shots On Goal"))
+    soff_str, soff_sum = _parse_pair_sum(_stat_lookup(ts, "Shots off target") or _stat_lookup(fsi, "Shots off target"))
+    blk_str, blk_sum = _parse_pair_sum(_stat_lookup(fsi, "Blocked Shots", "Blocked shots"))
+    _, tot_shots_sum = _parse_pair_sum(_stat_lookup(fsi, "Total Shots", "Total shots"))
 
     if tot_shots_sum is None:
         parts = [v for v in (sot_sum, soff_sum, blk_sum) if v is not None]
         if parts:
             tot_shots_sum = sum(parts)
 
-    poss_pair = fsi.get("Possession") or item.get("possession_tracker") or []
+    poss_pair = _stat_lookup(fsi, "Possession", "Ball Possession") or item.get("possession_tracker") or []
     poss_str = ""
     if isinstance(poss_pair, (list, tuple)) and len(poss_pair) >= 2:
         p0 = str(poss_pair[0]).replace("%", "").strip()
@@ -747,9 +822,9 @@ def parse_live_detail_item(item, scan_time=""):
         if p0 and p1:
             poss_str = f"{p0}%-{p1}%"
 
-    yc_str, _ = _parse_pair_sum(fsi.get("Yellow Cards") or item.get("yellow_cards"))
-    rc_str, _ = _parse_pair_sum(fsi.get("Red Cards") or item.get("red_cards"))
-    off_str, _ = _parse_pair_sum(fsi.get("Offsides"))
+    yc_str, _ = _parse_pair_sum(_stat_lookup(fsi, "Yellow Cards", "Yellow cards") or item.get("yellow_cards"))
+    rc_str, _ = _parse_pair_sum(_stat_lookup(fsi, "Red Cards", "Red cards") or item.get("red_cards"))
+    off_str, _ = _parse_pair_sum(_stat_lookup(fsi, "Offsides", "Offside"))
 
     da_per_min = round(da_sum / minute, 2) if (da_sum is not None and minute and minute > 0) else None
     shots_per_min = round(tot_shots_sum / minute, 2) if (tot_shots_sum is not None and minute and minute > 0) else None
@@ -994,8 +1069,8 @@ def build_ui_html():
       <button class="sec" onclick="copySnippet()">Copy đoạn JS (F12 Console)</button>
     </div>
     <p style="margin:0;">
-      1) Mở <code>https://www.aiscore.com/</code> → bấm Bookmark để lọc <b>chỉ các trận đang đá</b> lên bảng.<br/>
-      2) Bấm <b>Mở các trận chưa có diễn biến</b> (hoặc click <i>Mở trận ↗</i> ở bảng dưới), sang tab từng trận bấm chính nút Bookmark đó 1 cái → toàn bộ <i>Attacks, Dangerous Attacks, Sút, Góc H1/H2, Bóng, Thẻ</i> sẽ <b>tự gộp vào đúng dòng trận đó</b> và đẩy lên Google Sheet!
+      1) Mở <code>https://www.aiscore.com/</code> → bấm Bookmark <b>1 lần duy nhất</b>: hệ thống sẽ tự gom toàn bộ trận đang đá, rồi <b>tự động mở lần lượt từng trận Live</b> (trong 1 tab phụ dùng lại) để vào bên trong đọc <i>Tỷ lệ cầm bóng, Attacks, Dangerous Attacks, Sút, Góc H1/H2, Kèo góc</i> và gộp thẳng vào tab <code>{DEFAULT_LIVE_SHEET}</code>.<br/>
+      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> hiện ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> bên dưới).
     </p>
   </div>
 
@@ -1374,10 +1449,14 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": str(ex)})
 
 
+class AiScoreHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"
+
+
 def start_ui_server(port=8765, open_browser=True):
     url = f"http://127.0.0.1:{port}"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), AiScoreUIHandler)
+        server = AiScoreHTTPServer(("127.0.0.1", port), AiScoreUIHandler)
     except OSError:
         print(f">>> Công cụ đã đang chạy sẵn tại: {url}")
         if open_browser:
