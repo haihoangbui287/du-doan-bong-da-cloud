@@ -1,10 +1,15 @@
-"""Công cụ đồng bộ dữ liệu trực tiếp từ aiscore.com (desktop & mobile) lên Google Sheet.
+"""Công cụ thu thập các trận ĐANG DIỄN RA (Live) & diễn biến soi Tài/Xỉu Góc từ aiscore.com lên Google Sheet.
 
-Chạy hoàn toàn trên máy cá nhân (không chạy cào tự động trên server GitHub Actions)
+Chạy hoàn toàn trên máy cá nhân (không chạy cào tự động trên GitHub Actions)
 và tái sử dụng đúng WEBAPP_URL (Google Apps Script) hiện có của dự án.
-Hỗ trợ:
-  1. Giao diện web cục bộ + API nhận trực tiếp từ Bookmarklet 1-bấm: python local_aiscore_sync.py --ui
-  2. Dòng lệnh CLI: --from-clipboard / --from-file / --print-snippet
+
+Hỗ trợ 2 chế độ tự động trong cùng 1 nút Bookmark (Lấy AiScore Live 1-Click):
+  1. Ở trang chủ https://www.aiscore.com/: chỉ lọc các trận ĐANG DIỄN RA (Live),
+     tự cuộn hết phần Live qua 4 bảng kèo (1X2, Châu Á, Tài/Xỉu, Góc) -> đẩy vào tab AiScore_Live_Goc.
+  2. Ở trang chi tiết trận https://www.aiscore.com/match-...: đọc toàn bộ diễn biến
+     (Góc H1/Cả trận, Attacks, Dangerous Attacks, Sút trúng/trượt/bị chặn, Kiểm soát bóng,
+     Thẻ vàng/đỏ, Kèo Mở/Pre-match/In-play, Sự kiện) + tính chỉ số dự đoán Tài/Xỉu Góc
+     -> đẩy vào tab AiScore_Live_Chi_Tiet.
 """
 
 import argparse
@@ -21,25 +26,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
 import requests
 
-DEFAULT_SHEET_NAME = "AiScore_Mobile_Sync"
+DEFAULT_LIVE_LIST_SHEET = "AiScore_Live_Goc"
+DEFAULT_LIVE_DETAIL_SHEET = "AiScore_Live_Chi_Tiet"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 
-# Đoạn JS tự động cuộn toàn bộ trang aiscore.com, tự chuyển qua 4 mục kèo và đẩy thẳng về localhost:8765
 AISCORE_CONSOLE_SNIPPET = r"""(async () => {
-  if (window.__aiScoreSyncRunning) { alert('Đang chạy thu thập AiScore, vui lòng đợi vài giây...'); return; }
+  if (window.__aiScoreSyncRunning) { alert('Đang chạy thu thập AiScore Live, vui lòng đợi vài giây...'); return; }
   window.__aiScoreSyncRunning = true;
 
   const cl = s => (s || '').replace(/[ \t]+/g, ' ').trim();
   const nm = s => (s || '').split(/\r?\n/).map(cl).filter(Boolean).join('\n');
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-  // Tạo thanh thông báo nổi trên aiscore.com
   let box = document.getElementById('__aiscore_sync_hud');
   if (box) box.remove();
   box = document.createElement('div');
   box.id = '__aiscore_sync_hud';
-  box.style.cssText = 'position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#e2e8f0;border:2px solid #38bdf8;border-radius:10px;padding:12px 16px;font:600 13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:360px;';
+  box.style.cssText = 'position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#e2e8f0;border:2px solid #38bdf8;border-radius:10px;padding:12px 16px;font:600 13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:390px;';
   document.body.appendChild(box);
   const setHud = (msg, color = '#38bdf8', extraBtn = null) => {
     box.style.borderColor = color;
@@ -50,32 +54,187 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
     if (extraBtn) box.appendChild(extraBtn);
   };
 
-  const extractVtt = (vtt) => {
-    if (!vtt) return { home: '', away: '', score: '' };
-    const w = document.createTreeWalker(vtt, NodeFilter.SHOW_TEXT, null);
-    const parts = [];
-    let n;
-    while ((n = w.nextNode())) {
-      const t = cl(n.nodeValue);
-      if (t && t !== '-' && t !== 'V') parts.push(t);
-    }
-    const nums = [], teams = [];
-    for (const p of parts) {
-      if (/^\d{1,2}$/.test(p)) nums.push(p);
-      else teams.push(p);
-    }
-    return { home: teams[0] || '', away: teams[1] || '', score: nums.length >= 2 ? (nums[0] + '-' + nums[1]) : '' };
-  };
+  const isDetailPage = location.pathname.includes('/match-') && !document.querySelector('.comp-container');
 
-  const matchMap = new Map();
-  const collectVisible = (marketName) => {
-    const comps = document.querySelectorAll('.comp-container');
-    if (comps.length) {
-      for (const comp of comps) {
+  try {
+    if (isDetailPage) {
+      // === CHẾ ĐỘ 2: TRANG CHI TIẾT TRẬN ĐANG ĐÁ (/match-...) ===
+      setHud('⏳ Đang đọc diễn biến & kèo Live của trận đấu...');
+      const league = cl(document.querySelector('.comp-name a, .comp-name')?.innerText || '');
+      const home = cl(document.querySelector('.home-box .teamName a, a[itemprop="homeTeam"], .home-box .teamName')?.innerText || '');
+      const away = cl(document.querySelector('.away-box .teamName a, a[itemprop="awayTeam"], .away-box .teamName')?.innerText || '');
+      const homeScore = cl(document.querySelector('.matchStatus2 .home-score')?.innerText || '');
+      const awayScore = cl(document.querySelector('.matchStatus2 .away-score')?.innerText || '');
+      const statusText = cl(document.querySelector('.scoreBox .h-16 .color-red, .matchStatus2 .color-red')?.innerText || '');
+      const htText = cl(document.querySelector('.scoreBox .smallStatus')?.innerText || '');
+
+      // Top live tracker (.stats)
+      const cornersHome = cl(document.querySelector('.stats .home .corners')?.innerText || '');
+      const cornersAway = cl(document.querySelector('.stats .away .corners')?.innerText || '');
+      const ycHome = cl(document.querySelector('.stats .home .yellow-card')?.innerText || '');
+      const ycAway = cl(document.querySelector('.stats .away .yellow-card')?.innerText || '');
+      const rcHome = cl(document.querySelector('.stats .home .red-card')?.innerText || '');
+      const rcAway = cl(document.querySelector('.stats .away .red-card')?.innerText || '');
+      const possBars = Array.from(document.querySelectorAll('.stats .el-progress[aria-valuenow]')).map(el => el.getAttribute('aria-valuenow') || '');
+
+      // .stats2 (Attacks, Shots on target, Dangerous Attacks, Shots off target)
+      const trackerStats = {};
+      for (const row of document.querySelectorAll('.stats2 > div.flex.border-box')) {
+        const lbl = cl(row.querySelector('.text-center')?.innerText || '');
+        const hv = cl(row.querySelector('.mr-xs')?.innerText || '');
+        const av = cl(row.querySelector('.ml-xs')?.innerText || '');
+        if (lbl) trackerStats[lbl] = [hv, av];
+      }
+
+      // Hàm đọc bảng div.statsInfo
+      const readStatsInfo = () => {
+        const info = {};
+        const boxInfo = document.querySelector('.statsInfo');
+        if (!boxInfo) return info;
+        const possNums = Array.from(boxInfo.querySelectorAll('.ballPossession .num')).map(x => cl(x.innerText));
+        if (possNums.length >= 2) info['Possession'] = [possNums[0], possNums[1]];
+        const shotNums = Array.from(boxInfo.querySelectorAll('.totalShots .num')).map(x => cl(x.innerText));
+        if (shotNums.length >= 2) info['Total Shots'] = [shotNums[0], shotNums[1]];
+        for (const li of boxInfo.querySelectorAll('ul.statsData > li')) {
+          const hn = cl(li.querySelector('.homeNum')?.innerText || '');
+          const an = cl(li.querySelector('.awayNum')?.innerText || '');
+          const clone = li.cloneNode(true);
+          clone.querySelectorAll('.num').forEach(n => n.remove());
+          const lbl = cl(clone.innerText);
+          if (lbl) info[lbl] = [hn, an];
+        }
+        return info;
+      };
+
+      const fullStatsInfo = readStatsInfo();
+      let h1StatsInfo = {};
+      const periodBtns = Array.from(document.querySelectorAll('.statsInfo .btnBox span'));
+      const btnH1 = periodBtns.find(b => /1st\s*Half/i.test(cl(b.innerText)));
+      const btnMatch = periodBtns.find(b => /Match/i.test(cl(b.innerText)));
+      if (btnH1 && !btnH1.classList.contains('activeBtn')) {
+        btnH1.click();
+        await sleep(220);
+        h1StatsInfo = readStatsInfo();
+        if (btnMatch) {
+          btnMatch.click();
+          await sleep(120);
+        }
+      }
+
+      // Đọc bảng 4 kèo trên Overview (Opening / Pre-match / In-play)
+      const readOddsCol = (sel) => {
+        const rows = [];
+        for (const r of document.querySelectorAll(`.flex.odds ${sel} .row.box`)) {
+          const vals = Array.from(r.children).map(c => cl(c.innerText)).filter(Boolean);
+          rows.push(vals.join(' | '));
+        }
+        return rows;
+      };
+      const oddsEu = readOddsCol('.table.eu');
+      const oddsAsia = readOddsCol('.table.asia');
+      const oddsBs = readOddsCol('.table.bs');
+      const oddsCorner = readOddsCol('.table.corner');
+
+      // Đọc các sự kiện nổi bật gần nhất trong #Commentary
+      const events = [];
+      const comm = document.querySelector('#Commentary');
+      if (comm) {
+        for (const cb of comm.querySelectorAll('.list .child-box')) {
+          const t = cl(cb.innerText);
+          if (t && t.length <= 120) events.push(t);
+          if (events.length >= 8) break;
+        }
+      }
+
+      const detailItem = {
+        source_type: 'aiscore_live_detail',
+        href: location.href,
+        league,
+        home,
+        away,
+        score: (homeScore !== '' && awayScore !== '') ? `${homeScore}-${awayScore}` : '',
+        status_text: statusText,
+        ht_text: htText,
+        corners_tracker: [cornersHome, cornersAway],
+        yellow_cards: [ycHome, ycAway],
+        red_cards: [rcHome, rcAway],
+        possession_tracker: possBars.slice(0, 2),
+        tracker_stats: trackerStats,
+        full_stats_info: fullStatsInfo,
+        h1_stats_info: h1StatsInfo,
+        odds_eu: oddsEu,
+        odds_asia: oddsAsia,
+        odds_bs: oddsBs,
+        odds_corner: oddsCorner,
+        events
+      };
+
+      const payloadStr = JSON.stringify({ source: location.href, captured_at: new Date().toISOString(), items: [detailItem] });
+      let pushed = false;
+      try {
+        const resp = await fetch('http://127.0.0.1:8765/api/ingest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: location.href, mode: 'append', auto_push: true, items: [detailItem] })
+        });
+        const j = await resp.json();
+        if (resp.ok && j.ok) {
+          pushed = true;
+          setHud(`✅ Đã lưu diễn biến trận ${home} vs ${away} sang tab ${j.sheet_name}!`, '#22c55e');
+          setTimeout(() => box && box.remove(), 6000);
+        }
+      } catch (e) {}
+
+      if (!pushed) {
+        const btn = document.createElement('button');
+        btn.textContent = '📋 Copy diễn biến trận đấu';
+        btn.style.cssText = 'margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';
+        btn.onclick = () => navigator.clipboard.writeText(payloadStr).then(() => {
+          setHud('✅ Đã copy diễn biến trận! Dán vào tab 127.0.0.1:8765.', '#22c55e');
+          setTimeout(() => box && box.remove(), 5000);
+        });
+        setHud('⚠️ Chưa nối được 127.0.0.1:8765. Bấm để copy:', '#f59e0b', btn);
+      }
+      return;
+    }
+
+    // === CHẾ ĐỘ 1: TRANG DANH SÁCH https://www.aiscore.com/ — CHỈ LỌC TRẬN ĐANG LIVE ===
+    const extractVtt = (vtt) => {
+      if (!vtt) return { home: '', away: '', score: '' };
+      const w = document.createTreeWalker(vtt, NodeFilter.SHOW_TEXT, null);
+      const parts = [];
+      let n;
+      while ((n = w.nextNode())) {
+        const t = cl(n.nodeValue);
+        if (t && t !== '-' && t !== 'V') parts.push(t);
+      }
+      const nums = [], teams = [];
+      for (const p of parts) {
+        if (/^\d{1,2}$/.test(p)) nums.push(p);
+        else teams.push(p);
+      }
+      return { home: teams[0] || '', away: teams[1] || '', score: nums.length >= 2 ? (nums[0] + '-' + nums[1]) : '' };
+    };
+
+    // Nếu nút Live chưa active thì thử bấm tab Live
+    const liveTab = Array.from(document.querySelectorAll('.changTabBox .changeItem')).find(el => /\bLive\b/i.test(cl(el.innerText)));
+    if (liveTab && !liveTab.classList.contains('activeLiveTab')) {
+      liveTab.click();
+      await sleep(450);
+    }
+
+    const matchMap = new Map();
+    const collectLiveVisible = (marketName) => {
+      for (const comp of document.querySelectorAll('.comp-container')) {
         const cName = cl(comp.querySelector('.title .country-name')?.innerText || '').replace(/:$/, '');
         const lName = cl(comp.querySelector('.title .compe-name')?.innerText || '');
         const league = [cName, lName].filter(Boolean).join(' - ');
+
         for (const m of comp.querySelectorAll('a.match-container, a[href*="/match-"]')) {
+          // CHỈ LẤY TRẬN ĐANG DIỄN RA (.status.minitext.on)
+          const liveSt = m.querySelector('.v-st-box .status.minitext.on');
+          if (!liveSt) continue;
+
           const hrefRaw = m.getAttribute('href') || '';
           const href = hrefRaw ? (hrefRaw.startsWith('http') ? hrefRaw : ('https://www.aiscore.com' + hrefRaw)) : '';
           const stRaw = nm(m.querySelector('.v-st-box')?.innerText || '');
@@ -88,7 +247,7 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
           let rec = matchMap.get(key);
           if (!rec) {
             rec = {
-              source_type: 'aiscore_desktop',
+              source_type: 'aiscore_live_list',
               league,
               href,
               st_text: stRaw,
@@ -111,78 +270,71 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
           }
         }
       }
-    } else {
-      for (const el of document.querySelectorAll('a[href*="/match-"], [class*="match"], tr')) {
-        const txt = nm(el.innerText);
-        if (!txt || txt.length < 8 || txt.length > 500 || !/\b\d{1,2}:\d{2}\b/.test(txt)) continue;
-        if (!matchMap.has(txt)) matchMap.set(txt, { league: '', raw_text: txt });
+    };
+
+    const scrollLiveOnly = async (label) => {
+      const se = document.scrollingElement || document.documentElement;
+      const step = Math.max(550, Math.floor(window.innerHeight * 0.8));
+      let y = 0;
+      let noLiveStreak = 0;
+      while (y <= Math.max(se.scrollHeight, document.body.scrollHeight)) {
+        window.scrollTo(0, y);
+        await sleep(110);
+        collectLiveVisible(label);
+        const visibleLiveCount = document.querySelectorAll('a.match-container .status.minitext.on').length;
+        setHud(`⏳ [${label}] Đang gom trận Live... (${matchMap.size} trận)`);
+        if (visibleLiveCount === 0 && matchMap.size > 0) {
+          noLiveStreak++;
+          if (noLiveStreak >= 2) break;
+        } else {
+          noLiveStreak = 0;
+        }
+        const maxY = Math.max(se.scrollHeight, document.body.scrollHeight);
+        if (y + window.innerHeight >= maxY) break;
+        y += step;
       }
-    }
-  };
+    };
 
-  const scrollAndCollect = async (label) => {
-    const se = document.scrollingElement || document.documentElement;
-    const step = Math.max(550, Math.floor(window.innerHeight * 0.8));
-    let y = 0;
-    let maxY = Math.max(se.scrollHeight, document.body.scrollHeight);
-    while (y <= maxY) {
-      window.scrollTo(0, y);
-      await sleep(110);
-      collectVisible(label);
-      setHud(`⏳ [${label}] Đang cuộn gom trận... (${matchMap.size} trận)`);
-      maxY = Math.max(se.scrollHeight, document.body.scrollHeight);
-      if (y + window.innerHeight >= maxY) break;
-      y += step;
-    }
-    window.scrollTo(0, maxY);
-    await sleep(120);
-    collectVisible(label);
-  };
-
-  const switchMarket = async (targetName) => {
-    const trigger = document.querySelector('.oddListBox');
-    if (!trigger) return false;
-    const curActive = cl(trigger.querySelector('.oddList p.activeOddList')?.innerText || '');
-    if (curActive === targetName) return true;
-    trigger.click();
-    await sleep(140);
-    const opts = Array.from(document.querySelectorAll('.oddListBox .oddList p'));
-    const target = opts.find(p => cl(p.innerText) === targetName);
-    if (!target) {
-      if (document.querySelector('.oddListBox .oddList')) trigger.click();
-      return false;
-    }
-    if (!target.classList.contains('activeOddList')) {
-      target.click();
-      await sleep(520);
-    } else {
+    const switchMarket = async (targetName) => {
+      const trigger = document.querySelector('.oddListBox');
+      if (!trigger) return false;
       trigger.click();
-      await sleep(100);
-    }
-    return true;
-  };
-
-  try {
-    const hasDropdown = !!document.querySelector('.oddListBox');
-    if (hasDropdown) {
-      const markets = ['1 X 2', 'Asian Handicap', 'Total Goals', 'Total Corners'];
-      for (let i = 0; i < markets.length; i++) {
-        const mk = markets[i];
-        setHud(`⏳ [${i + 1}/4] Đang chuyển sang ${mk}... (${matchMap.size} trận)`);
-        const ok = await switchMarket(mk);
-        if (ok) await scrollAndCollect(mk);
+      await sleep(140);
+      const target = Array.from(document.querySelectorAll('.oddListBox .oddList p')).find(p => cl(p.innerText) === targetName);
+      if (!target) {
+        if (document.querySelector('.oddListBox .oddList')) trigger.click();
+        return false;
       }
-      await switchMarket('1 X 2');
+      if (!target.classList.contains('activeOddList')) {
+        target.click();
+        await sleep(500);
+      } else {
+        trigger.click();
+        await sleep(100);
+      }
+      return true;
+    };
+
+    const markets = ['Total Corners', '1 X 2', 'Asian Handicap', 'Total Goals'];
+    if (document.querySelector('.oddListBox')) {
+      for (let i = 0; i < markets.length; i++) {
+        setHud(`⏳ [${i + 1}/4] Đang chuyển sang ${markets[i]}... (${matchMap.size} trận Live)`);
+        if (await switchMarket(markets[i])) await scrollLiveOnly(markets[i]);
+      }
+      await switchMarket('Total Corners');
     } else {
-      await scrollAndCollect('AiScore');
+      await scrollLiveOnly('AiScore Live');
     }
     window.scrollTo(0, 0);
 
     const items = Array.from(matchMap.values());
-    const payloadObj = { source: location.href, captured_at: new Date().toISOString(), items };
-    const payloadStr = JSON.stringify(payloadObj);
+    if (!items.length) {
+      setHud('ℹ️ Hiện không có trận nào đang diễn ra (Live) trên màn hình.', '#f59e0b');
+      return;
+    }
 
-    setHud(`⏳ Đang đẩy ${items.length} trận lên Google Sheet...`, '#f59e0b');
+    const payloadStr = JSON.stringify({ source: location.href, captured_at: new Date().toISOString(), items });
+    setHud(`⏳ Đang đẩy ${items.length} trận Live lên Google Sheet...`, '#f59e0b');
     let pushed = false;
     try {
       const resp = await fetch('http://127.0.0.1:8765/api/ingest', {
@@ -193,25 +345,20 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
       const resJson = await resp.json();
       if (resp.ok && resJson.ok) {
         pushed = true;
-        const msg = resJson.pushed
-          ? `✅ Xong! Đã gom ${resJson.count} trận (đủ 4 kèo) & đẩy lên tab ${resJson.sheet_name}!`
-          : `✅ Đã gửi ${resJson.count} trận sang công cụ 127.0.0.1:8765!`;
-        setHud(msg, '#22c55e');
-        setTimeout(() => { if (box) box.remove(); }, 7000);
+        setHud(`✅ Xong! Đã gom ${resJson.count} trận Live (đủ 4 kèo + Góc) & đẩy lên tab ${resJson.sheet_name}!`, '#22c55e');
+        setTimeout(() => box && box.remove(), 7000);
       }
     } catch (e) {}
 
     if (!pushed) {
       const btn = document.createElement('button');
-      btn.textContent = `📋 Bấm để Copy ${items.length} trận (rồi dán sang công cụ)`;
+      btn.textContent = `📋 Bấm Copy ${items.length} trận Live`;
       btn.style.cssText = 'margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';
-      btn.onclick = () => {
-        navigator.clipboard.writeText(payloadStr).then(() => {
-          setHud(`✅ Đã copy ${items.length} trận vào Clipboard! Sang tab 127.0.0.1:8765 bấm "1. Đọc từ Clipboard".`, '#22c55e');
-          setTimeout(() => { if (box) box.remove(); }, 6000);
-        });
-      };
-      setHud(`⚠️ Không nối được 127.0.0.1:8765 (chưa bật Dong_Bo_AiScore.bat). Đã gom ${items.length} trận:`, '#f59e0b', btn);
+      btn.onclick = () => navigator.clipboard.writeText(payloadStr).then(() => {
+        setHud(`✅ Đã copy ${items.length} trận Live! Sang tab 127.0.0.1:8765 bấm "Đọc từ Clipboard".`, '#22c55e');
+        setTimeout(() => box && box.remove(), 6000);
+      });
+      setHud(`⚠️ Chưa bật Dong_Bo_AiScore.bat. Đã gom ${items.length} trận Live:`, '#f59e0b', btn);
     }
   } finally {
     window.__aiScoreSyncRunning = false;
@@ -219,72 +366,111 @@ AISCORE_CONSOLE_SNIPPET = r"""(async () => {
 })();"""
 
 BOOKMARKLET_JS = "javascript:" + quote(
-    "(async()=>{if(window.__aiScoreSyncRunning){alert('Đang thu thập, vui lòng đợi...');return;}window.__aiScoreSyncRunning=true;"
+    "(async()=>{if(window.__aiScoreSyncRunning){alert('Đang chạy, vui lòng đợi...');return;}window.__aiScoreSyncRunning=true;"
     "const cl=s=>(s||'').replace(/[ \\t]+/g,' ').trim(),nm=s=>(s||'').split(/\\r?\\n/).map(cl).filter(Boolean).join('\\n'),sl=ms=>new Promise(r=>setTimeout(r,ms));"
     "let bx=document.getElementById('__aiscore_sync_hud');if(bx)bx.remove();"
     "bx=document.createElement('div');bx.id='__aiscore_sync_hud';"
-    "bx.style.cssText='position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#e2e8f0;border:2px solid #38bdf8;border-radius:10px;padding:12px 16px;font:600 13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:360px;';"
+    "bx.style.cssText='position:fixed;top:14px;right:14px;z-index:2147483647;background:#0f172a;color:#e2e8f0;border:2px solid #38bdf8;border-radius:10px;padding:12px 16px;font:600 13px/1.45 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:390px;';"
     "document.body.appendChild(bx);"
     "const hud=(m,c='#38bdf8',b=null)=>{bx.style.borderColor=c;bx.innerHTML='';const d=document.createElement('div');d.textContent=m;bx.appendChild(d);if(b)bx.appendChild(b);};"
-    "const ex=v=>{if(!v)return{home:'',away:'',score:''};const w=document.createTreeWalker(v,NodeFilter.SHOW_TEXT,null),ps=[];let n;"
-    "while((n=w.nextNode())){const t=cl(n.nodeValue);if(t&&t!=='-'&&t!=='V')ps.push(t);}"
-    "const ns=[],ts=[];for(const p of ps){if(/^\\d{1,2}$/.test(p))ns.push(p);else ts.push(p);}"
-    "return{home:ts[0]||'',away:ts[1]||'',score:ns.length>=2?(ns[0]+'-'+ns[1]):''};};"
+    "const isD=location.pathname.includes('/match-')&&!document.querySelector('.comp-container');"
+    "try{if(isD){hud('⏳ Đang đọc diễn biến & kèo Live của trận...');"
+    "const lg=cl(document.querySelector('.comp-name a,.comp-name')?.innerText||''),hm=cl(document.querySelector('.home-box .teamName a,a[itemprop=\"homeTeam\"],.home-box .teamName')?.innerText||''),aw=cl(document.querySelector('.away-box .teamName a,a[itemprop=\"awayTeam\"],.away-box .teamName')?.innerText||'');"
+    "const hs=cl(document.querySelector('.matchStatus2 .home-score')?.innerText||''),as=cl(document.querySelector('.matchStatus2 .away-score')?.innerText||'');"
+    "const st=cl(document.querySelector('.scoreBox .h-16 .color-red,.matchStatus2 .color-red')?.innerText||''),ht=cl(document.querySelector('.scoreBox .smallStatus')?.innerText||'');"
+    "const ch=cl(document.querySelector('.stats .home .corners')?.innerText||''),ca=cl(document.querySelector('.stats .away .corners')?.innerText||'');"
+    "const yh=cl(document.querySelector('.stats .home .yellow-card')?.innerText||''),ya=cl(document.querySelector('.stats .away .yellow-card')?.innerText||'');"
+    "const rh=cl(document.querySelector('.stats .home .red-card')?.innerText||''),ra=cl(document.querySelector('.stats .away .red-card')?.innerText||'');"
+    "const pb=Array.from(document.querySelectorAll('.stats .el-progress[aria-valuenow]')).map(e=>e.getAttribute('aria-valuenow')||'');"
+    "const ts={};for(const r of document.querySelectorAll('.stats2 > div.flex.border-box')){const l=cl(r.querySelector('.text-center')?.innerText||'');if(l)ts[l]=[cl(r.querySelector('.mr-xs')?.innerText||''),cl(r.querySelector('.ml-xs')?.innerText||'')];}"
+    "const rSI=()=>{const o={},b=document.querySelector('.statsInfo');if(!b)return o;"
+    "const pn=Array.from(b.querySelectorAll('.ballPossession .num')).map(x=>cl(x.innerText));if(pn.length>=2)o['Possession']=[pn[0],pn[1]];"
+    "const sn=Array.from(b.querySelectorAll('.totalShots .num')).map(x=>cl(x.innerText));if(sn.length>=2)o['Total Shots']=[sn[0],sn[1]];"
+    "for(const li of b.querySelectorAll('ul.statsData > li')){const h1=cl(li.querySelector('.homeNum')?.innerText||''),a1=cl(li.querySelector('.awayNum')?.innerText||'');const c=li.cloneNode(true);c.querySelectorAll('.num').forEach(n=>n.remove());const l=cl(c.innerText);if(l)o[l]=[h1,a1];}return o;};"
+    "const fSI=rSI();let h1SI={};const bs=Array.from(document.querySelectorAll('.statsInfo .btnBox span')),b1=bs.find(x=>/1st\\s*Half/i.test(cl(x.innerText))),bm=bs.find(x=>/Match/i.test(cl(x.innerText)));"
+    "if(b1&&!b1.classList.contains('activeBtn')){b1.click();await sl(220);h1SI=rSI();if(bm){bm.click();await sl(120);}}"
+    "const rO=s=>Array.from(document.querySelectorAll(`.flex.odds ${s} .row.box`)).map(r=>Array.from(r.children).map(c=>cl(c.innerText)).filter(Boolean).join(' | '));"
+    "const evs=[];const cm=document.querySelector('#Commentary');if(cm){for(const cb of cm.querySelectorAll('.list .child-box')){const t=cl(cb.innerText);if(t&&t.length<=120)evs.push(t);if(evs.length>=8)break;}}"
+    "const di={source_type:'aiscore_live_detail',href:location.href,league:lg,home:hm,away:aw,score:(hs!==''&&as!=='')?`${hs}-${as}`:'',status_text:st,ht_text:ht,corners_tracker:[ch,ca],yellow_cards:[yh,ya],red_cards:[rh,ra],possession_tracker:pb.slice(0,2),tracker_stats:ts,full_stats_info:fSI,h1_stats_info:h1SI,odds_eu:rO('.table.eu'),odds_asia:rO('.table.asia'),odds_bs:rO('.table.bs'),odds_corner:rO('.table.corner'),events:evs};"
+    "const ps=JSON.stringify({source:location.href,captured_at:new Date().toISOString(),items:[di]});let ok=false;"
+    "try{const r=await fetch('http://127.0.0.1:8765/api/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:location.href,mode:'append',auto_push:true,items:[di]})});const j=await r.json();if(r.ok&&j.ok){ok=true;hud(`✅ Đã lưu diễn biến ${hm} vs ${aw} sang ${j.sheet_name}!`,'#22c55e');setTimeout(()=>bx&&bx.remove(),6000);}}catch(e){}"
+    "if(!ok){const b=document.createElement('button');b.textContent='📋 Copy diễn biến trận';b.style.cssText='margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';b.onclick=()=>navigator.clipboard.writeText(ps).then(()=>{hud('✅ Đã copy diễn biến trận! Sang 127.0.0.1:8765 dán vào.','#22c55e');setTimeout(()=>bx&&bx.remove(),5000);});hud('⚠️ Chưa bật Dong_Bo_AiScore.bat. Bấm Copy:','#f59e0b',b);}return;}"
+    "const ex=v=>{if(!v)return{home:'',away:'',score:''};const w=document.createTreeWalker(v,NodeFilter.SHOW_TEXT,null),ps=[];let n;while((n=w.nextNode())){const t=cl(n.nodeValue);if(t&&t!=='-'&&t!=='V')ps.push(t);}const ns=[],ts=[];for(const p of ps){if(/^\\d{1,2}$/.test(p))ns.push(p);else ts.push(p);}return{home:ts[0]||'',away:ts[1]||'',score:ns.length>=2?(ns[0]+'-'+ns[1]):''};};"
+    "const lt=Array.from(document.querySelectorAll('.changTabBox .changeItem')).find(e=>/\\bLive\\b/i.test(cl(e.innerText)));if(lt&&!lt.classList.contains('activeLiveTab')){lt.click();await sl(450);}"
     "const mp=new Map();"
-    "const col=mk=>{const cs=document.querySelectorAll('.comp-container');if(cs.length){for(const cp of cs){"
-    "const cn=cl(cp.querySelector('.title .country-name')?.innerText||'').replace(/:$/,''),ln=cl(cp.querySelector('.title .compe-name')?.innerText||'');"
-    "const lg=[cn,ln].filter(Boolean).join(' - ');"
-    "for(const m of cp.querySelectorAll('a.match-container,a[href*=\"/match-\"]')){"
-    "const hr=m.getAttribute('href')||'',hf=hr?(hr.startsWith('http')?hr:('https://www.aiscore.com'+hr)):'';"
+    "const col=mk=>{for(const cp of document.querySelectorAll('.comp-container')){const cn=cl(cp.querySelector('.title .country-name')?.innerText||'').replace(/:$/,''),ln=cl(cp.querySelector('.title .compe-name')?.innerText||''),lg=[cn,ln].filter(Boolean).join(' - ');"
+    "for(const m of cp.querySelectorAll('a.match-container,a[href*=\"/match-\"]')){if(!m.querySelector('.v-st-box .status.minitext.on'))continue;const hr=m.getAttribute('href')||'',hf=hr?(hr.startsWith('http')?hr:('https://www.aiscore.com'+hr)):'';"
     "const st=nm(m.querySelector('.v-st-box')?.innerText||''),tt=ex(m.querySelector('.v-tt-box')),ft=cl(m.querySelector('.v-ft-box')?.innerText||'');"
     "const oc=Array.from(m.querySelectorAll('ul.newOddsBox li,ul.odds li')).map(li=>cl(li.innerText)).filter(Boolean);"
     "const k=hf?hf.replace(/\\/h2h$/,''):(st+'|'+tt.home+'|'+tt.away);if(!k)continue;"
-    "let r=mp.get(k);if(!r){r={source_type:'aiscore_desktop',league:lg,href:hf,st_text:st,home:tt.home,away:tt.away,score:tt.score,ft_text:ft,markets:{},raw_text:nm(m.innerText)};mp.set(k,r);}"
+    "let r=mp.get(k);if(!r){r={source_type:'aiscore_live_list',league:lg,href:hf,st_text:st,home:tt.home,away:tt.away,score:tt.score,ft_text:ft,markets:{},raw_text:nm(m.innerText)};mp.set(k,r);}"
     "else{if(lg&&!r.league)r.league=lg;if(tt.score)r.score=tt.score;if(ft)r.ft_text=ft;if(st)r.st_text=st;}"
-    "if(mk&&oc.some(c=>c&&c!=='-'))r.markets[mk]=oc;}}}"
-    "else{for(const el of document.querySelectorAll('a[href*=\"/match-\"],[class*=\"match\"],tr')){const txt=nm(el.innerText);if(!txt||txt.length<8||txt.length>500||!/\\b\\d{1,2}:\\d{2}\\b/.test(txt))continue;if(!mp.has(txt))mp.set(txt,{league:'',raw_text:txt});}}};"
-    "const sc=async lb=>{const se=document.scrollingElement||document.documentElement,step=Math.max(550,Math.floor(window.innerHeight*0.8));let y=0,mx=Math.max(se.scrollHeight,document.body.scrollHeight);"
-    "while(y<=mx){window.scrollTo(0,y);await sl(110);col(lb);hud(`⏳ [${lb}] Đang cuộn... (${mp.size} trận)`);mx=Math.max(se.scrollHeight,document.body.scrollHeight);if(y+window.innerHeight>=mx)break;y+=step;}"
-    "window.scrollTo(0,mx);await sl(120);col(lb);};"
-    "const sw=async tn=>{const tr=document.querySelector('.oddListBox');if(!tr)return false;tr.click();await sl(140);"
-    "const p=Array.from(document.querySelectorAll('.oddListBox .oddList p')).find(x=>cl(x.innerText)===tn);"
-    "if(!p){if(document.querySelector('.oddListBox .oddList'))tr.click();return false;}"
-    "if(!p.classList.contains('activeOddList')){p.click();await sl(520);}else{tr.click();await sl(100);}return true;};"
-    "try{if(document.querySelector('.oddListBox')){const mks=['1 X 2','Asian Handicap','Total Goals','Total Corners'];"
-    "for(let i=0;i<mks.length;i++){hud(`⏳ [${i+1}/4] Đổi sang ${mks[i]}... (${mp.size} trận)`);if(await sw(mks[i]))await sc(mks[i]);}await sw('1 X 2');}"
-    "else{await sc('AiScore');}window.scrollTo(0,0);"
-    "const items=Array.from(mp.values()),ps=JSON.stringify({source:location.href,captured_at:new Date().toISOString(),items});"
-    "hud(`⏳ Đang đẩy ${items.length} trận lên Google Sheet...`,'#f59e0b');let ok=false;"
-    "try{const r=await fetch('http://127.0.0.1:8765/api/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:location.href,auto_push:true,items})});"
-    "const j=await r.json();if(r.ok&&j.ok){ok=true;hud(j.pushed?`✅ Xong! Đã gom ${j.count} trận (đủ 4 kèo) & đẩy lên ${j.sheet_name}!`:`✅ Đã gửi ${j.count} trận sang 127.0.0.1:8765!`,'#22c55e');setTimeout(()=>bx&&bx.remove(),7000);}}catch(e){}"
-    "if(!ok){const b=document.createElement('button');b.textContent=`📋 Bấm Copy ${items.length} trận`;"
-    "b.style.cssText='margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';"
-    "b.onclick=()=>navigator.clipboard.writeText(ps).then(()=>{hud(`✅ Đã copy ${items.length} trận! Sang tab 127.0.0.1:8765 bấm \"1. Đọc từ Clipboard\".`,'#22c55e');setTimeout(()=>bx&&bx.remove(),6000);});"
-    "hud(`⚠️ Chưa bật Dong_Bo_AiScore.bat. Đã gom ${items.length} trận:`,'#f59e0b',b);}"
+    "if(mk&&oc.some(c=>c&&c!=='-'))r.markets[mk]=oc;}}};"
+    "const sc=async lb=>{const se=document.scrollingElement||document.documentElement,step=Math.max(550,Math.floor(window.innerHeight*0.8));let y=0,ns=0;while(y<=Math.max(se.scrollHeight,document.body.scrollHeight)){window.scrollTo(0,y);await sl(110);col(lb);const vl=document.querySelectorAll('a.match-container .status.minitext.on').length;hud(`⏳ [${lb}] Đang gom trận Live... (${mp.size} trận)`);if(vl===0&&mp.size>0){ns++;if(ns>=2)break;}else ns=0;const mx=Math.max(se.scrollHeight,document.body.scrollHeight);if(y+window.innerHeight>=mx)break;y+=step;}};"
+    "const sw=async tn=>{const tr=document.querySelector('.oddListBox');if(!tr)return false;tr.click();await sl(140);const p=Array.from(document.querySelectorAll('.oddListBox .oddList p')).find(x=>cl(x.innerText)===tn);if(!p){if(document.querySelector('.oddListBox .oddList'))tr.click();return false;}if(!p.classList.contains('activeOddList')){p.click();await sl(500);}else{tr.click();await sl(100);}return true;};"
+    "const mks=['Total Corners','1 X 2','Asian Handicap','Total Goals'];if(document.querySelector('.oddListBox')){for(let i=0;i<mks.length;i++){hud(`⏳ [${i+1}/4] Đổi sang ${mks[i]}... (${mp.size} trận Live)`);if(await sw(mks[i]))await sc(mks[i]);}await sw('Total Corners');}else{await sc('AiScore Live');}window.scrollTo(0,0);"
+    "const items=Array.from(mp.values());if(!items.length){hud('ℹ️ Hiện không có trận nào đang diễn ra (Live).','#f59e0b');return;}"
+    "const ps=JSON.stringify({source:location.href,captured_at:new Date().toISOString(),items});hud(`⏳ Đang đẩy ${items.length} trận Live lên Google Sheet...`,'#f59e0b');let ok=false;"
+    "try{const r=await fetch('http://127.0.0.1:8765/api/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:location.href,auto_push:true,items})});const j=await r.json();if(r.ok&&j.ok){ok=true;hud(`✅ Xong! Đã gom ${j.count} trận Live & đẩy lên ${j.sheet_name}!`,'#22c55e');setTimeout(()=>bx&&bx.remove(),7000);}}catch(e){}"
+    "if(!ok){const b=document.createElement('button');b.textContent=`📋 Bấm Copy ${items.length} trận Live`;b.style.cssText='margin-top:8px;width:100%;padding:8px 10px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;';b.onclick=()=>navigator.clipboard.writeText(ps).then(()=>{hud(`✅ Đã copy ${items.length} trận Live! Sang 127.0.0.1:8765 bấm Đọc từ Clipboard.`,'#22c55e');setTimeout(()=>bx&&bx.remove(),6000);});hud(`⚠️ Chưa bật Dong_Bo_AiScore.bat. Đã gom ${items.length} trận Live:`,'#f59e0b',b);}"
     "}finally{window.__aiScoreSyncRunning=false;}})();"
 )
 
-EXPORT_COLUMNS = [
+LIVE_LIST_COLUMNS = [
     "Thoi_Gian_Quet_VN",
     "Nguon",
     "Giai_Dau",
     "Gio_Da",
-    "Trang_Thai",
+    "Phut_Live",
     "Tran_Dau",
-    "Doi_Nha",
-    "Doi_Khach",
     "Ty_So_FT",
     "Ty_So_HT",
-    "Phat_Goc",
-    "Keo_1X2",
-    "Keo_Chau_A",
-    "Keo_Tai_Xiu",
-    "Keo_Goc",
+    "Phat_Goc_H_A",
+    "Tong_Goc_Hien_Tai",
+    "Du_Phong_Goc_90",
+    "Keo_Goc_Live",
+    "Keo_1X2_Live",
+    "Keo_Chau_A_Live",
+    "Keo_Tai_Xiu_Live",
     "Link_Tran",
-    "Noi_Dung_Goc",
 ]
 
-LATEST_STATE = {"rows": [], "updated_at": "", "last_push": ""}
+LIVE_DETAIL_COLUMNS = [
+    "Thoi_Gian_Quet_VN",
+    "Giai_Dau",
+    "Tran_Dau",
+    "Phut_Live",
+    "Ty_So_FT",
+    "Ty_So_HT",
+    "Phat_Goc_H_A",
+    "Tong_Goc",
+    "Goc_H1",
+    "Goc_H2",
+    "Tan_Cong_H_A",
+    "Tan_Cong_Nguy_Hiem_H_A",
+    "DA_Moi_Phut",
+    "Sut_Trung_Dich_H_A",
+    "Sut_Truot_H_A",
+    "Sut_Bi_Chan_H_A",
+    "Tong_Sut",
+    "Sut_Moi_Phut",
+    "Kiem_Soat_Bong_%",
+    "The_Vang_H_A",
+    "The_Do_H_A",
+    "Viet_Vi_H_A",
+    "Du_Phong_Goc_90",
+    "Keo_Goc_Mo",
+    "Keo_Goc_Truoc_Tran",
+    "Keo_Goc_Live",
+    "Keo_Chau_A_Live",
+    "Keo_Tai_Xiu_Live",
+    "Keo_1X2_Live",
+    "Goi_Y_Tai_Xiu_Goc",
+    "Su_Kien_Chinh",
+    "Link_Tran",
+]
+
+LATEST_STATE = {"kind": "live_list", "rows": [], "updated_at": "", "last_push": "", "sheet_name": DEFAULT_LIVE_LIST_SHEET}
 
 
 def read_clipboard_text():
@@ -337,15 +523,6 @@ def mask_url(url):
     return url[:28] + "..." + url[-12:]
 
 
-def _is_num_or_odds_token(s):
-    return bool(re.match(r"^[+-]?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?$", s))
-
-
-def _extract_odds_tokens(text):
-    """Tách các nhóm số giống tỷ lệ kèo (Châu Á / Tài Xỉu / 1X2)."""
-    return re.findall(r"(?<![:\d])([+-]?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)(?![:\d])", text)
-
-
 def _clean_aiscore_team(name):
     s = str(name or "").strip()
     if re.match(r"^V(?=[A-ZÀ-Ýİ])(?!VV)", s):
@@ -353,28 +530,63 @@ def _clean_aiscore_team(name):
     return s
 
 
+def _to_int(val):
+    try:
+        s = re.sub(r"[^\d-]", "", str(val or ""))
+        return int(s) if s != "" else None
+    except ValueError:
+        return None
+
+
+def _parse_minute_num(status_str):
+    """Chuyển trạng thái ('Half Time', 'HT', 'Live 67\'', '90+') thành số phút phục vụ dự phóng góc."""
+    s = str(status_str or "").strip()
+    if re.search(r"(Half\s*Time|\bHT\b)", s, re.I):
+        return 45
+    if re.search(r"(Finished|\bFT\b)", s, re.I):
+        return 90
+    m = re.search(r"(\d{1,3})", s)
+    if m:
+        val = int(m.group(1))
+        return min(95, max(1, val))
+    return None
+
+
+def _parse_pair_sum(pair_val):
+    """Nhận [h, a] hoặc '9-5' -> trả về (chuỗi '9-5', tổng 14)."""
+    if isinstance(pair_val, (list, tuple)) and len(pair_val) >= 2:
+        h = _to_int(pair_val[0])
+        a = _to_int(pair_val[1])
+        if h is not None and a is not None:
+            return f"{h}-{a}", h + a
+        return "", None
+    m = re.search(r"(\d{1,3})\s*-\s*(\d{1,3})", str(pair_val or ""))
+    if m:
+        h, a = int(m.group(1)), int(m.group(2))
+        return f"{h}-{a}", h + a
+    return "", None
+
+
 def _parse_st_text(st_text):
-    """Phân tích .v-st-box trên aiscore.com (vd '12:30 PM\\nHT', '12:00 PM\\n70', '8:00 PM\\n-')."""
     flat = re.sub(r"\s+", " ", str(st_text or "")).strip()
     time_m = re.search(r"\b(\d{1,2}:\d{2}(?:\s*[AP]M)?)\b", flat, re.I)
     gio_da = re.sub(r"\s+", " ", time_m.group(1)).upper() if time_m else ""
     rest = (flat[:time_m.start()] + " " + flat[time_m.end():]).strip() if time_m else flat
     rest = rest.strip(" -|")
 
-    status = "Chưa đá"
-    if re.search(r"\b(FT|Finished|Kết thúc)\b", rest, re.I):
+    status = "Live"
+    if re.search(r"\b(FT|Finished)\b", rest, re.I):
         status = "FT"
     elif re.search(r"\b(HT|Half)\b", rest, re.I):
         status = "HT"
-    elif re.search(r"(\d{1,3}(?:\+\d+)?)\s*'?$", rest):
-        m_min = re.search(r"(\d{1,3}(?:\+\d+)?)", rest)
+    elif re.search(r"(\d{1,3}(?:\+)?)\s*'?$", rest):
+        m_min = re.search(r"(\d{1,3}(?:\+)?)", rest)
         if m_min:
-            status = f"Live {m_min.group(1)}'"
+            status = f"{m_min.group(1)}'"
     return gio_da, status
 
 
 def _parse_ft_text(ft_text):
-    """Phân tích .v-ft-box trên aiscore.com (vd 'HT 1-0 0-0' -> HT='1-0', Corners='0-0')."""
     txt = re.sub(r"\s+", " ", str(ft_text or "")).strip()
     ty_so_ht = ""
     phat_goc = ""
@@ -391,7 +603,6 @@ def _parse_ft_text(ft_text):
 
 
 def _format_ou_cells(cells):
-    """Format kèo 3 cột [line, Over, Under] trên desktop aiscore.com (vd ['1.5/2', '1.75', '2.05'] -> '1.5/2 (O:1.75 / U:2.05)')."""
     clean = [re.sub(r"\s+", " ", str(c)).strip() for c in cells if str(c).strip() and str(c).strip() != "-"]
     if not clean:
         return ""
@@ -400,402 +611,247 @@ def _format_ou_cells(cells):
     return " | ".join(clean)
 
 
-def _classify_market_odds(item):
-    """Phân loại mảng odds_cells hoặc dict markets (đã gộp đủ 4 kèo) từ aiscore.com."""
-    res = {"Keo_1X2": "", "Keo_Chau_A": "", "Keo_Tai_Xiu": "", "Keo_Goc": ""}
-
-    markets_dict = item.get("markets")
-    if isinstance(markets_dict, dict) and markets_dict:
-        for mk_name, cells in markets_dict.items():
-            clean = [re.sub(r"\s+", " ", str(c)).strip() for c in (cells or []) if str(c).strip() and str(c).strip() != "-"]
-            if not clean:
-                continue
-            mk_low = str(mk_name).lower()
-            if "1 x 2" in mk_low or "1x2" in mk_low:
-                res["Keo_1X2"] = " | ".join(clean)
-            elif "handicap" in mk_low or "châu á" in mk_low:
-                res["Keo_Chau_A"] = " | ".join(clean)
-            elif "goal" in mk_low or "tài" in mk_low:
-                res["Keo_Tai_Xiu"] = _format_ou_cells(clean)
-            elif "corner" in mk_low or "góc" in mk_low:
-                res["Keo_Goc"] = _format_ou_cells(clean)
-        return res
-
-    cells = [re.sub(r"\s+", " ", str(c)).strip() for c in (item.get("odds_cells") or []) if str(c).strip() and str(c).strip() != "-"]
-    if not cells:
-        return res
-
-    market_hint = str(item.get("market") or "").lower()
-    joined = " | ".join(cells)
-
-    if "corner" in market_hint or "góc" in market_hint:
-        res["Keo_Goc"] = _format_ou_cells(cells)
-        return res
-    if "total" in market_hint or "goal" in market_hint or "tài" in market_hint or "o/u" in market_hint:
-        res["Keo_Tai_Xiu"] = _format_ou_cells(cells)
-        return res
-    if "handicap" in market_hint or "châu á" in market_hint or "ah" in market_hint:
-        res["Keo_Chau_A"] = joined
-        return res
-
-    if len(cells) == 3 and "/" not in cells[0] and all(re.fullmatch(r"\d+(?:\.\d+)?", c) for c in cells):
-        res["Keo_1X2"] = joined
-        return res
-    if len(cells) == 2:
-        if any(re.search(r"(^|\s)[+-]\d", c) or re.match(r"^0\s+\d", c) for c in cells):
-            res["Keo_Chau_A"] = joined
-        else:
-            res["Keo_Tai_Xiu"] = joined
-        return res
-
-    res["Keo_1X2"] = joined
-    return res
+def _extract_corner_line_from_text(corner_str):
+    """Trích mốc Tài/Xỉu góc (vd '10.5' hoặc '10/10.5' -> 10.25) để so sánh với dự phóng."""
+    s = str(corner_str or "").strip()
+    m = re.match(r"(\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?", s)
+    if not m:
+        return None
+    v1 = float(m.group(1))
+    if m.group(2):
+        return (v1 + float(m.group(2))) / 2.0
+    return v1
 
 
-def _make_empty_row(scan_time):
-    return {k: "" for k in EXPORT_COLUMNS} | {"Thoi_Gian_Quet_VN": scan_time, "Nguon": "AiScore (Local)"}
+def _tinh_goi_y_tai_xiu_goc(minute, total_corners, da_per_min, shots_per_min, score_str, corner_line):
+    """Đánh giá khách quan nhịp độ trận đấu để tham khảo Tài/Xỉu Góc Live."""
+    proj_90 = round(total_corners * 90.0 / minute, 1) if (minute and minute >= 8 and total_corners is not None) else None
+
+    score_diff = 0
+    m_sc = re.match(r"(\d+)\s*-\s*(\d+)", str(score_str or ""))
+    if m_sc:
+        score_diff = abs(int(m_sc.group(1)) - int(m_sc.group(2)))
+
+    if minute is None or total_corners is None:
+        return proj_90, "Chưa đủ dữ kiện phút/góc"
+
+    if minute >= 88:
+        return proj_90, "Cuối trận (>88') - Hạn chế vào mới"
+
+    if corner_line is not None and proj_90 is not None:
+        if (da_per_min or 0) >= 1.05 and (shots_per_min or 0) >= 0.22 and proj_90 >= corner_line + 1.2 and score_diff <= 1:
+            return proj_90, f"ƯU TIÊN TÀI GÓC (Dự phóng {proj_90} > {corner_line:g}, DA/p={da_per_min})"
+        if (da_per_min or 0) <= 0.72 and (shots_per_min or 0) <= 0.16 and proj_90 <= corner_line - 1.2:
+            return proj_90, f"NGHIÊNG XỈU GÓC (Dự phóng {proj_90} < {corner_line:g}, nhịp chậm)"
+        if proj_90 >= corner_line + 1.5:
+            return proj_90, f"Nghiêng Tài Góc (Dự phóng {proj_90} vs mốc {corner_line:g})"
+        if proj_90 <= corner_line - 1.5:
+            return proj_90, f"Nghiêng Xỉu Góc (Dự phóng {proj_90} vs mốc {corner_line:g})"
+        return proj_90, f"Cân bằng (Dự phóng {proj_90} ~ mốc {corner_line:g})"
+
+    if (da_per_min or 0) >= 1.15 and (shots_per_min or 0) >= 0.24:
+        return proj_90, f"Nhịp ép TÀI GÓC mạnh (DA/p={da_per_min}, Sút/p={shots_per_min})"
+    if (da_per_min or 0) <= 0.70 and (shots_per_min or 0) <= 0.15:
+        return proj_90, f"Nhịp chậm nghiêng XỈU GÓC (DA/p={da_per_min})"
+    return proj_90, f"Nhịp trung bình (Dự phóng ~{proj_90 if proj_90 is not None else '-'} góc)"
 
 
-def parse_desktop_item_to_row(item, scan_time=""):
-    """Chuẩn hóa 1 item cấu trúc từ https://www.aiscore.com/."""
-    gio_da, status = _parse_st_text(item.get("st_text", ""))
+def parse_live_list_item(item, scan_time=""):
+    """Chuẩn hóa 1 trận Live từ danh sách trang chủ aiscore.com."""
+    gio_da, phut_live = _parse_st_text(item.get("st_text", ""))
     home = _clean_aiscore_team(item.get("home"))
     away = _clean_aiscore_team(item.get("away"))
     ty_so_ft = str(item.get("score") or "").strip()
     ty_so_ht, phat_goc = _parse_ft_text(item.get("ft_text", ""))
-    odds_map = _classify_market_odds(item)
+    goc_str, tong_goc = _parse_pair_sum(phat_goc)
+    minute = _parse_minute_num(phut_live)
+    proj_90 = round(tong_goc * 90.0 / minute, 1) if (minute and minute >= 8 and tong_goc is not None) else ""
 
-    tran_dau = f"{home} vs {away}".strip() if (home and away) else (home or away)
-    raw_flat = re.sub(r"\s+", " ", str(item.get("raw_text") or "")).strip()
+    markets = item.get("markets") or {}
+    keo_1x2 = " | ".join(markets.get("1 X 2") or [])
+    keo_ca = " | ".join(markets.get("Asian Handicap") or [])
+    keo_tx = _format_ou_cells(markets.get("Total Goals") or [])
+    keo_goc = _format_ou_cells(markets.get("Total Corners") or [])
 
-    row = _make_empty_row(scan_time)
-    row.update({
-        "Nguon": "AiScore Desktop (Local)",
+    return {
+        "Thoi_Gian_Quet_VN": scan_time,
+        "Nguon": "AiScore Live List",
         "Giai_Dau": str(item.get("league") or "").strip(),
         "Gio_Da": gio_da,
-        "Trang_Thai": status,
-        "Tran_Dau": tran_dau,
-        "Doi_Nha": home,
-        "Doi_Khach": away,
+        "Phut_Live": phut_live,
+        "Tran_Dau": f"{home} vs {away}".strip(),
         "Ty_So_FT": ty_so_ft,
         "Ty_So_HT": ty_so_ht,
-        "Phat_Goc": phat_goc,
-        "Keo_1X2": odds_map["Keo_1X2"],
-        "Keo_Chau_A": odds_map["Keo_Chau_A"],
-        "Keo_Tai_Xiu": odds_map["Keo_Tai_Xiu"],
-        "Keo_Goc": odds_map["Keo_Goc"],
+        "Phat_Goc_H_A": goc_str,
+        "Tong_Goc_Hien_Tai": tong_goc if tong_goc is not None else "",
+        "Du_Phong_Goc_90": proj_90,
+        "Keo_Goc_Live": keo_goc,
+        "Keo_1X2_Live": keo_1x2,
+        "Keo_Chau_A_Live": keo_ca,
+        "Keo_Tai_Xiu_Live": keo_tx,
         "Link_Tran": str(item.get("href") or "").strip(),
-        "Noi_Dung_Goc": raw_flat[:250],
-    })
-    return row
+    }
 
 
-def parse_raw_line_to_row(raw_text, current_league="", scan_time=""):
-    """Phân tích 1 khối/dòng văn bản thô copy từ aiscore.com hoặc m.aiscore.com."""
-    raw_str = str(raw_text or "").replace("\r\n", "\n").strip()
-    if not raw_str:
-        return None
+def parse_live_detail_item(item, scan_time=""):
+    """Chuẩn hóa dữ liệu chi tiết trận Live (/match-...) và tính các chỉ số dự đoán Tài/Xỉu Góc."""
+    home = _clean_aiscore_team(item.get("home"))
+    away = _clean_aiscore_team(item.get("away"))
+    status_text = str(item.get("status_text") or "").strip() or "Live"
+    minute = _parse_minute_num(status_text)
+    ty_so_ft = str(item.get("score") or "").strip()
+    ht_raw = str(item.get("ht_text") or "").strip()
+    ty_so_ht = ht_raw.replace("HT", "").strip() if ht_raw else ""
 
-    sub_lines = [re.sub(r"[ \t]+", " ", x).strip() for x in raw_str.split("\n") if x.strip()]
-    flat_line = " ".join(sub_lines)
+    ts = item.get("tracker_stats") or {}
+    fsi = item.get("full_stats_info") or {}
+    h1si = item.get("h1_stats_info") or {}
 
-    time_match = re.search(r"\b(\d{1,2}:\d{2}(?:\s*[AP]M)?)\b", flat_line, re.I)
-    if not time_match:
-        return None
+    goc_str, tong_goc = _parse_pair_sum(fsi.get("Corner Kicks") or item.get("corners_tracker"))
+    goc_h1_str, goc_h1_sum = _parse_pair_sum(h1si.get("Corner Kicks"))
+    if goc_h1_sum is None and minute == 45 and tong_goc is not None:
+        goc_h1_sum = tong_goc
+        goc_h1_str = goc_str
 
-    gio_da = re.sub(r"\s+", " ", time_match.group(1)).upper()
+    goc_h2_val = ""
+    if tong_goc is not None and goc_h1_sum is not None and minute and minute > 45:
+        goc_h2_val = max(0, tong_goc - goc_h1_sum)
 
-    if len(sub_lines) >= 3:
-        status = "Chưa đá"
-        team_lines = []
-        trailing_nums = []
-        ty_so_ht = ""
-        phat_goc = ""
-        idx = 0
-        while idx < len(sub_lines):
-            cur = sub_lines[idx]
-            if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", cur, re.I):
-                idx += 1
-                continue
-            if re.fullmatch(r"(FT|Finished|Kết thúc)", cur, re.I):
-                status = "FT"
-                idx += 1
-                continue
-            if re.fullmatch(r"(HT|Half)", cur, re.I):
-                status = "HT"
-                idx += 1
-                continue
-            m_ht_line = re.fullmatch(r"HT\s*(\d{1,2}\s*-\s*\d{1,2})", cur, re.I)
-            if m_ht_line:
-                ty_so_ht = m_ht_line.group(1).replace(" ", "")
-                idx += 1
-                continue
-            m_cor_line = re.fullmatch(r"(\d{1,2})\s*-\s*(\d{1,2})", cur)
-            if m_cor_line and len(team_lines) >= 2:
-                if not phat_goc and status != "Chưa đá":
-                    phat_goc = f"{m_cor_line.group(1)}-{m_cor_line.group(2)}"
-                idx += 1
-                continue
-            if re.fullmatch(r"\d{1,3}(?:\+\d+)?'", cur):
-                status = f"Live {cur}"
-                idx += 1
-                continue
-            if (
-                re.fullmatch(r"\d{1,3}(?:\+\d+)?", cur)
-                and idx + 1 < len(sub_lines)
-                and sub_lines[idx + 1] == "'"
-            ):
-                status = f"Live {cur}'"
-                idx += 2
-                continue
-            if len(team_lines) == 0 and re.fullmatch(r"\d{1,3}", cur):
-                status = f"Live {cur}'"
-                idx += 1
-                continue
-            if cur in ("'", "-", "|", "V"):
-                idx += 1
-                continue
-            if _is_num_or_odds_token(cur):
-                trailing_nums.append(cur)
-                idx += 1
-                continue
-            cleaned_team = re.sub(r"\b\d{1,2}:\d{2}(?:\s*[AP]M)?\b", "", cur, flags=re.I)
-            cleaned_team = re.sub(r"\b(FT|HT|Live)\b", "", cleaned_team, flags=re.I).strip(" -|")
-            cleaned_team = _clean_aiscore_team(cleaned_team)
-            if cleaned_team and not _is_num_or_odds_token(cleaned_team):
-                team_lines.append(cleaned_team)
-            idx += 1
+    att_str, _ = _parse_pair_sum(ts.get("Attacks"))
+    da_str, da_sum = _parse_pair_sum(ts.get("Dangerous Attacks"))
+    sot_str, sot_sum = _parse_pair_sum(ts.get("Shots on target") or fsi.get("Shots on target"))
+    soff_str, soff_sum = _parse_pair_sum(ts.get("Shots off target") or fsi.get("Shots off target"))
+    blk_str, blk_sum = _parse_pair_sum(fsi.get("Blocked Shots"))
+    tot_shots_str, tot_shots_sum = _parse_pair_sum(fsi.get("Total Shots"))
 
-        doi_nha = team_lines[0] if len(team_lines) >= 1 else ""
-        doi_khach = team_lines[1] if len(team_lines) >= 2 else ""
-        ty_so_ft = ""
-        odds_vals = trailing_nums
-        if status != "Chưa đá" and len(trailing_nums) >= 2 and all(re.fullmatch(r"\d{1,2}", x) for x in trailing_nums[:2]):
-            ty_so_ft = f"{trailing_nums[0]}-{trailing_nums[1]}"
-            odds_vals = trailing_nums[2:]
-        odds_str = " | ".join(odds_vals[-6:]) if odds_vals else ""
-        tran_dau = f"{doi_nha} vs {doi_khach}".strip() if (doi_nha and doi_khach) else " ".join(team_lines)[:120]
+    if tot_shots_sum is None:
+        parts = [v for v in (sot_sum, soff_sum, blk_sum) if v is not None]
+        if parts:
+            tot_shots_sum = sum(parts)
 
-        row = _make_empty_row(scan_time)
-        row.update({
-            "Giai_Dau": current_league,
-            "Gio_Da": gio_da,
-            "Trang_Thai": status,
-            "Tran_Dau": tran_dau,
-            "Doi_Nha": doi_nha,
-            "Doi_Khach": doi_khach,
-            "Ty_So_FT": ty_so_ft,
-            "Ty_So_HT": ty_so_ht,
-            "Phat_Goc": phat_goc,
-            "Keo_1X2": odds_str if len(odds_vals) == 3 else "",
-            "Keo_Chau_A": odds_str if (len(odds_vals) != 3 and any(x.startswith(("+", "-")) for x in odds_vals)) else "",
-            "Keo_Tai_Xiu": odds_str if (len(odds_vals) != 3 and not any(x.startswith(("+", "-")) for x in odds_vals) and odds_str) else "",
-            "Noi_Dung_Goc": flat_line[:250],
-        })
-        return row
+    poss_pair = fsi.get("Possession") or item.get("possession_tracker") or []
+    poss_str = ""
+    if isinstance(poss_pair, (list, tuple)) and len(poss_pair) >= 2:
+        p0 = str(poss_pair[0]).replace("%", "").strip()
+        p1 = str(poss_pair[1]).replace("%", "").strip()
+        if p0 and p1:
+            poss_str = f"{p0}%-{p1}%"
 
-    after_time = flat_line[time_match.end():].strip()
-    score_match = re.search(r"\b(\d{1,2}\s*[-:]\s*\d{1,2})\b", after_time)
-    ty_so_ft = score_match.group(1).replace(" ", "") if score_match else ""
+    yc_str, _ = _parse_pair_sum(fsi.get("Yellow Cards") or item.get("yellow_cards"))
+    rc_str, _ = _parse_pair_sum(fsi.get("Red Cards") or item.get("red_cards"))
+    off_str, _ = _parse_pair_sum(fsi.get("Offsides"))
 
-    status = "Chưa đá"
-    if re.search(r"\b(FT|Finished|Kết thúc)\b", flat_line, re.I):
-        status = "FT"
-    elif re.search(r"\b(HT|Half)\b", flat_line, re.I):
-        status = "HT"
-    elif re.search(r"\b\d{1,3}(?:\+\d+)?\s*'", flat_line):
-        m_min = re.search(r"\b(\d{1,3}(?:\+\d+)?)\s*'", flat_line)
-        status = f"Live {m_min.group(1)}'"
+    da_per_min = round(da_sum / minute, 2) if (da_sum is not None and minute and minute > 0) else None
+    shots_per_min = round(tot_shots_sum / minute, 2) if (tot_shots_sum is not None and minute and minute > 0) else None
 
-    text_clean = after_time
-    if score_match:
-        text_clean = after_time[:score_match.start()] + " " + after_time[score_match.end():]
-    for pat in (r"\b(FT|HT|Live)\b", r"\b\d{1,3}(?:\+\d+)?\s*'"):
-        text_clean = re.sub(pat, " ", text_clean, flags=re.I)
+    odds_corner = item.get("odds_corner") or []
+    odds_asia = item.get("odds_asia") or []
+    odds_bs = item.get("odds_bs") or []
+    odds_eu = item.get("odds_eu") or []
 
-    odds_tokens = _extract_odds_tokens(text_clean)
-    odds_str = " | ".join(odds_tokens[-6:]) if odds_tokens else ""
+    def _get_row(arr, idx):
+        val = str(arr[idx]).strip() if len(arr) > idx else ""
+        return "" if val in ("", "- | - | -", "- | -") else val
 
-    doi_nha, doi_khach = "", ""
-    if " vs " in text_clean.lower():
-        parts = re.split(r"\s+vs\s+", text_clean, maxsplit=1, flags=re.I)
-        doi_nha = re.sub(r"\s+[-+]?\d.*$", "", parts[0]).strip(" -|")
-        doi_khach = re.sub(r"\s+[-+]?\d.*$", "", parts[1]).strip(" -|")
-    elif score_match:
-        before_score = after_time[:score_match.start()].strip(" -|")
-        after_score = after_time[score_match.end():].strip(" -|")
-        after_score = re.sub(r"\s+[-+]?\d+(?:\.\d+)?(?:\s+[-+]?\d+(?:\.\d+)?)*$", "", after_score).strip(" -|")
-        doi_nha = before_score
-        doi_khach = after_score
+    keo_goc_mo = _get_row(odds_corner, 0)
+    keo_goc_pre = _get_row(odds_corner, 1)
+    keo_goc_live = _get_row(odds_corner, 2)
+    keo_ca_live = _get_row(odds_asia, 2) or _get_row(odds_asia, 1)
+    keo_tx_live = _get_row(odds_bs, 2) or _get_row(odds_bs, 1)
+    keo_1x2_live = _get_row(odds_eu, 2) or _get_row(odds_eu, 1)
 
-    tran_dau = f"{doi_nha} vs {doi_khach}".strip() if (doi_nha and doi_khach) else text_clean[:120].strip()
+    corner_line = _extract_corner_line_from_text(keo_goc_live)
+    proj_90, goi_y_goc = _tinh_goi_y_tai_xiu_goc(
+        minute, tong_goc, da_per_min, shots_per_min, ty_so_ft, corner_line
+    )
 
-    row = _make_empty_row(scan_time)
-    row.update({
-        "Giai_Dau": current_league,
-        "Gio_Da": gio_da,
-        "Trang_Thai": status,
-        "Tran_Dau": tran_dau,
-        "Doi_Nha": doi_nha,
-        "Doi_Khach": doi_khach,
+    events_txt = " | ".join(str(e) for e in (item.get("events") or [])[:6])
+
+    return {
+        "Thoi_Gian_Quet_VN": scan_time,
+        "Giai_Dau": str(item.get("league") or "").strip(),
+        "Tran_Dau": f"{home} vs {away}".strip(),
+        "Phut_Live": status_text,
         "Ty_So_FT": ty_so_ft,
-        "Keo_1X2": odds_str if len(odds_tokens) == 3 else "",
-        "Keo_Chau_A": odds_str if (len(odds_tokens) != 3 and odds_str) else "",
-        "Noi_Dung_Goc": flat_line[:250],
-    })
-    return row
-
-
-def merge_match_rows(existing_rows, new_rows):
-    """Gộp nhiều lượt lấy kèo theo Link_Tran hoặc Tran_Dau."""
-    by_key = {}
-    order = []
-
-    def _row_key(r):
-        link = (r.get("Link_Tran") or "").strip()
-        if link:
-            return re.sub(r"/h2h$", "", link)
-        return f"{r.get('Gio_Da', '')}|{r.get('Tran_Dau', '')}".lower()
-
-    for r in existing_rows:
-        k = _row_key(r)
-        if k not in by_key:
-            by_key[k] = dict(r)
-            order.append(k)
-
-    for nr in new_rows:
-        k = _row_key(nr)
-        if k not in by_key:
-            by_key[k] = dict(nr)
-            order.append(k)
-        else:
-            cur = by_key[k]
-            for col in EXPORT_COLUMNS:
-                val = str(nr.get(col) or "").strip()
-                if val and (not str(cur.get(col) or "").strip() or col in ("Thoi_Gian_Quet_VN", "Trang_Thai", "Ty_So_FT", "Ty_So_HT", "Phat_Goc", "Keo_1X2", "Keo_Chau_A", "Keo_Tai_Xiu", "Keo_Goc")):
-                    cur[col] = val
-
-    return [by_key[k] for k in order]
+        "Ty_So_HT": ty_so_ht,
+        "Phat_Goc_H_A": goc_str,
+        "Tong_Goc": tong_goc if tong_goc is not None else "",
+        "Goc_H1": goc_h1_sum if goc_h1_sum is not None else "",
+        "Goc_H2": goc_h2_val,
+        "Tan_Cong_H_A": att_str,
+        "Tan_Cong_Nguy_Hiem_H_A": da_str,
+        "DA_Moi_Phut": da_per_min if da_per_min is not None else "",
+        "Sut_Trung_Dich_H_A": sot_str,
+        "Sut_Truot_H_A": soff_str,
+        "Sut_Bi_Chan_H_A": blk_str,
+        "Tong_Sut": tot_shots_sum if tot_shots_sum is not None else "",
+        "Sut_Moi_Phut": shots_per_min if shots_per_min is not None else "",
+        "Kiem_Soat_Bong_%": poss_str,
+        "The_Vang_H_A": yc_str,
+        "The_Do_H_A": rc_str,
+        "Viet_Vi_H_A": off_str,
+        "Du_Phong_Goc_90": proj_90 if proj_90 is not None else "",
+        "Keo_Goc_Mo": keo_goc_mo,
+        "Keo_Goc_Truoc_Tran": keo_goc_pre,
+        "Keo_Goc_Live": keo_goc_live,
+        "Keo_Chau_A_Live": keo_ca_live,
+        "Keo_Tai_Xiu_Live": keo_tx_live,
+        "Keo_1X2_Live": keo_1x2_live,
+        "Goi_Y_Tai_Xiu_Goc": goi_y_goc,
+        "Su_Kien_Chinh": events_txt[:250],
+        "Link_Tran": str(item.get("href") or "").strip(),
+    }
 
 
 def normalize_aiscore_payload(raw_content):
-    """Hỗ trợ JSON từ aiscore.com (desktop/mobile) lẫn văn bản copy trực tiếp từ trang web."""
+    """Phân loại & chuẩn hóa dữ liệu AiScore (Live List hoặc Live Detail)."""
     scan_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     if isinstance(raw_content, (dict, list)):
         data = raw_content
     else:
         content = (raw_content or "").strip()
         if not content:
-            return []
+            return "live_list", []
         try:
             data = json.loads(content)
         except json.JSONDecodeError:
-            data = None
+            return "live_list", []
 
-    if data is not None:
-        items = data.get("items", data) if isinstance(data, dict) else data
-        if isinstance(items, list):
-            rows = []
-            seen = set()
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("source_type") == "aiscore_desktop":
-                    parsed = parse_desktop_item_to_row(item, scan_time=scan_time)
-                elif "raw_text" in item:
-                    parsed = parse_raw_line_to_row(
-                        item["raw_text"],
-                        current_league=str(item.get("league", "")),
-                        scan_time=scan_time,
-                    )
-                else:
-                    parsed = _make_empty_row(scan_time)
-                    home = _clean_aiscore_team(item.get("home") or item.get("Doi_Nha"))
-                    away = _clean_aiscore_team(item.get("away") or item.get("Doi_Khach"))
-                    parsed.update({
-                        "Giai_Dau": str(item.get("league") or item.get("Giai_Dau") or ""),
-                        "Gio_Da": str(item.get("time") or item.get("Gio_Da") or ""),
-                        "Trang_Thai": str(item.get("status") or item.get("Trang_Thai") or ""),
-                        "Tran_Dau": str(item.get("Tran_Dau") or (f"{home} vs {away}".strip() if (home or away) else "")),
-                        "Doi_Nha": home,
-                        "Doi_Khach": away,
-                        "Ty_So_FT": str(item.get("score") or item.get("Ty_So_FT") or item.get("Ty_So") or ""),
-                        "Ty_So_HT": str(item.get("Ty_So_HT") or ""),
-                        "Phat_Goc": str(item.get("Phat_Goc") or ""),
-                        "Keo_1X2": str(item.get("Keo_1X2") or item.get("odds") or ""),
-                        "Keo_Chau_A": str(item.get("Keo_Chau_A") or ""),
-                        "Keo_Tai_Xiu": str(item.get("Keo_Tai_Xiu") or ""),
-                        "Keo_Goc": str(item.get("Keo_Goc") or ""),
-                        "Link_Tran": str(item.get("href") or item.get("Link_Tran") or ""),
-                        "Noi_Dung_Goc": json.dumps(item, ensure_ascii=False)[:250],
-                    })
-                if parsed:
-                    dedup_key = parsed.get("Link_Tran") or f"{parsed.get('Gio_Da')}|{parsed.get('Tran_Dau')}|{parsed.get('Noi_Dung_Goc')}"
-                    if dedup_key not in seen:
-                        seen.add(dedup_key)
-                        rows.append(parsed)
-            return rows
+    items = data.get("items", data) if isinstance(data, dict) else data
+    if not isinstance(items, list) or not items:
+        return "live_list", []
 
-    lines = [re.sub(r"[ \t]+", " ", x).strip() for x in content.splitlines() if x.strip()]
+    first_type = items[0].get("source_type") if isinstance(items[0], dict) else ""
+    if first_type == "aiscore_live_detail":
+        rows = [parse_live_detail_item(it, scan_time=scan_time) for it in items if isinstance(it, dict)]
+        return "live_detail", rows
+
     rows = []
     seen = set()
-    current_league = ""
-    nav_skip = re.compile(
-        r"^(Live|All|Favorites|Football|Odds|Menu|Upcoming matches|Today's Upcoming Matches|Finished|Scheduled|Sort by time|Odds markets|More|Login|1|X|2)$",
-        re.I,
-    )
-
-    has_standalone_time = any(re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", ln, re.I) for ln in lines)
-    if has_standalone_time:
-        i = 0
-        country_prefix = ""
-        while i < len(lines):
-            ln = lines[i]
-            if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", ln, re.I):
-                block = [ln]
-                j = i + 1
-                while j < len(lines):
-                    nxt = lines[j]
-                    if re.fullmatch(r"\d{1,2}:\d{2}(?:\s*[AP]M)?", nxt, re.I) or nav_skip.match(nxt) or nxt.endswith(":"):
-                        break
-                    text_in_block = sum(
-                        1 for b in block[1:]
-                        if not _is_num_or_odds_token(b)
-                        and not re.fullmatch(r"(FT|HT|'|[-|V]|\d{1,3}(?:\+\d+)?'?|HT\s*\d{1,2}\s*-\s*\d{1,2}|\d{1,2}\s*-\s*\d{1,2})", b, re.I)
-                    )
-                    if text_in_block >= 2 and not _is_num_or_odds_token(nxt) and not re.fullmatch(r"(-|'|V|\||HT\s*\d{1,2}\s*-\s*\d{1,2}|\d{1,2}\s*-\s*\d{1,2})", nxt, re.I):
-                        break
-                    block.append(nxt)
-                    j += 1
-                parsed = parse_raw_line_to_row("\n".join(block), current_league=current_league, scan_time=scan_time)
-                if parsed and parsed["Noi_Dung_Goc"] not in seen:
-                    seen.add(parsed["Noi_Dung_Goc"])
-                    rows.append(parsed)
-                i = j
-                continue
-            if nav_skip.match(ln) or _is_num_or_odds_token(ln):
-                i += 1
-                continue
-            if ln.endswith(":"):
-                country_prefix = ln.rstrip(":").strip()
-            elif ln.startswith("- ") and current_league:
-                pass
-            elif 3 <= len(ln) <= 80:
-                current_league = f"{country_prefix} - {ln}" if country_prefix else ln
-                country_prefix = ""
-            i += 1
-        return rows
-
-    for clean_line in lines:
-        if not re.search(r"\b\d{1,2}:\d{2}\b", clean_line):
-            if 4 <= len(clean_line) <= 70 and not nav_skip.match(clean_line):
-                current_league = clean_line
+    for it in items:
+        if not isinstance(it, dict):
             continue
-        parsed = parse_raw_line_to_row(clean_line, current_league=current_league, scan_time=scan_time)
-        if parsed and parsed["Noi_Dung_Goc"] not in seen:
-            seen.add(parsed["Noi_Dung_Goc"])
-            rows.append(parsed)
-    return rows
+        row = parse_live_list_item(it, scan_time=scan_time)
+        k = row.get("Link_Tran") or f"{row.get('Phut_Live')}|{row.get('Tran_Dau')}"
+        if k and k not in seen:
+            seen.add(k)
+            rows.append(row)
+    return "live_list", rows
+
+
+def format_detail_summary_text(rows):
+    """Tạo bản tóm tắt gọn cho các trận Live chi tiết để copy nhanh hỏi phân tích Tài/Xỉu Góc."""
+    lines = []
+    for r in rows:
+        lines.append(
+            f"[{r['Giai_Dau']}] {r['Tran_Dau']} | Phút: {r['Phut_Live']} | Tỷ số: {r['Ty_So_FT']} (HT {r['Ty_So_HT'] or '-'}) | "
+            f"Góc: {r['Phat_Goc_H_A']} (Tổng {r['Tong_Goc']}, H1={r['Goc_H1']}, H2={r['Goc_H2']}) | "
+            f"Tấn công: {r['Tan_Cong_H_A']} | Nguy hiểm: {r['Tan_Cong_Nguy_Hiem_H_A']} (DA/p={r['DA_Moi_Phut']}) | "
+            f"Sút trúng/trượt/chặn: {r['Sut_Trung_Dich_H_A']} / {r['Sut_Truot_H_A']} / {r['Sut_Bi_Chan_H_A']} (Tổng {r['Tong_Sut']}) | "
+            f"Bóng: {r['Kiem_Soat_Bong_%']} | Thẻ V/Đ: {r['The_Vang_H_A']} / {r['The_Do_H_A']} | "
+            f"Kèo Góc Live: {r['Keo_Goc_Live'] or '-'} | Dự phóng: {r['Du_Phong_Goc_90']} -> {r['Goi_Y_Tai_Xiu_Goc']}"
+        )
+    return "\n".join(lines)
 
 
 def push_to_google_sheet(webapp_url, sheet_name, mode, rows):
@@ -816,12 +872,12 @@ def build_ui_html():
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Đồng bộ AiScore (1-Click Auto) → Google Sheet</title>
+  <title>AiScore Live &amp; Dự đoán Tài/Xỉu Góc → Google Sheet</title>
   <style>
     :root {{ --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#22c55e; --blue:#38bdf8; --warn:#f59e0b; }}
     * {{ box-sizing:border-box; }}
     body {{ margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); padding:20px; }}
-    .wrap {{ max-width:1280px; margin:0 auto; display:grid; gap:16px; }}
+    .wrap {{ max-width:1360px; margin:0 auto; display:grid; gap:16px; }}
     .card {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }}
     h1 {{ margin:0 0 6px; font-size:20px; }}
     h2 {{ margin:0 0 10px; font-size:15px; color:var(--blue); }}
@@ -831,14 +887,13 @@ def build_ui_html():
       width:100%; background:#0b1220; color:var(--text); border:1px solid var(--border);
       border-radius:8px; padding:10px 12px; font-size:13.5px;
     }}
-    textarea {{ min-height:110px; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; }}
+    textarea {{ min-height:95px; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; }}
     button, .bm-btn {{
       background:var(--accent); color:#052e16; border:none; border-radius:8px; padding:9px 14px;
       font-weight:700; font-size:13.5px; cursor:pointer; text-decoration:none; display:inline-block;
     }}
     button.sec {{ background:#334155; color:var(--text); font-weight:600; }}
     button.blue, .bm-btn {{ background:var(--blue); color:#082f49; }}
-    button.warn {{ background:var(--warn); color:#451a03; }}
     button:disabled {{ opacity:0.5; cursor:not-allowed; }}
     .status {{ padding:10px 12px; border-radius:8px; background:#0b1220; border:1px solid var(--border); font-size:13px; margin-top:10px; white-space:pre-wrap; }}
     .ok {{ border-color:#16a34a; color:#86efac; }}
@@ -846,19 +901,19 @@ def build_ui_html():
     table {{ width:100%; border-collapse:collapse; font-size:12px; margin-top:10px; }}
     th, td {{ border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; white-space:nowrap; }}
     th {{ color:var(--blue); position:sticky; top:0; background:#0b1220; }}
-    .table-box {{ max-height:360px; overflow:auto; border:1px solid var(--border); border-radius:8px; }}
+    .table-box {{ max-height:380px; overflow:auto; border:1px solid var(--border); border-radius:8px; }}
     code {{ background:#0b1220; padding:2px 6px; border-radius:4px; color:#cbd5e1; }}
   </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>Công cụ đồng bộ AiScore (1-Click Tự động cuộn &amp; gom 4 kèo) → Google Sheet</h1>
-    <p>Chỉ cần bấm nút Bookmark <b>1 lần duy nhất</b> trên tab <a href="https://www.aiscore.com/" target="_blank" style="color:var(--blue)">https://www.aiscore.com/</a> — Bookmark sẽ tự cuộn từ đầu đến cuối trang, tự chuyển qua <code>1 X 2</code>, <code>Asian Handicap</code>, <code>Total Goals</code>, <code>Total Corners</code> và đẩy thẳng về Google Sheet!</p>
+    <h1>AiScore Live Collector &amp; Dự đoán Tài/Xỉu Góc → Google Sheet</h1>
+    <p>Chỉ thu thập <b>các trận ĐANG DIỄN RA (Live)</b> và chi tiết diễn biến trận đấu (Góc H1/Cả trận, Attacks, Dangerous Attacks, Sút trúng/trượt/bị chặn, Kiểm soát bóng, Thẻ phạt, Kèo Góc Mở/Live) để soi Tài/Xỉu góc.</p>
   </div>
 
   <div class="card">
-    <h2>Bước 1: Cấu hình WEBAPP_URL (chỉ cần lưu 1 lần)</h2>
+    <h2>Bước 1: Cấu hình WEBAPP_URL</h2>
     <div class="row">
       <div style="flex:1;min-width:260px;"><input id="webappUrl" type="text" placeholder="Dán https://script.google.com/macros/s/.../exec" /></div>
       <button class="sec" onclick="saveUrl()">Lưu WEBAPP_URL</button>
@@ -867,22 +922,24 @@ def build_ui_html():
   </div>
 
   <div class="card">
-    <h2>Bước 2: Kéo nút Bookmark 1-Click (làm 1 lần duy nhất)</h2>
+    <h2>Bước 2: Bookmark 2-trong-1 chuyên cho trận ĐANG DIỄN RA (Live)</h2>
     <div class="row" style="margin-bottom:8px;">
-      <a class="bm-btn" href="{bookmarklet_href}" title="Kéo nút này lên thanh Dấu trang (Bookmark Bar)">📌 Kéo lên Bookmark: Lấy AiScore 1-Click</a>
-      <button class="sec" onclick="copySnippet()">Copy đoạn JS (nếu dùng ở F12 Console)</button>
+      <a class="bm-btn" href="{bookmarklet_href}" title="Kéo nút này lên thanh Dấu trang">📌 Kéo lên Bookmark: AiScore Live Góc</a>
+      <button class="sec" onclick="copySnippet()">Copy đoạn JS (F12 Console)</button>
     </div>
-    <p style="margin:0;">• Nhấn giữ chuột trái vào nút xanh <b>📌 Kéo lên Bookmark: Lấy AiScore 1-Click</b> rồi kéo lên thanh Dấu trang ngay dưới ô địa chỉ.<br/>• Khi đang mở <a href="https://www.aiscore.com/" target="_blank" style="color:var(--blue)">https://www.aiscore.com/</a> (tab <b>All</b> hoặc <b>Live</b>), chỉ cần bấm nút Bookmark đó <b>1 cái</b> và đợi ~6–10 giây để tự cuộn gom đủ 4 loại kèo + đẩy lên Google Sheet.</p>
+    <p style="margin:0;">
+      • <b>Ở trang chủ <code>https://www.aiscore.com/</code>:</b> bấm Bookmark → tự lọc <b>chỉ các trận đang Live</b>, gom đủ 4 kèo (ưu tiên <code>Total Corners</code>) → đẩy lên tab <code>{DEFAULT_LIVE_LIST_SHEET}</code>.<br/>
+      • <b>Ở trang chi tiết 1 trận đang đá (<code>/match-...</code>):</b> bấm chính Bookmark này → tự đọc diễn biến chi tiết (<i>Góc H1/Cả trận, Attacks, Dangerous Attacks, Sút, Bóng, Thẻ, Kèo Góc Mở/Live</i>) + tính <i>Dự phóng góc 90' &amp; Gợi ý Tài/Xỉu góc</i> → đẩy nối tiếp vào tab <code>{DEFAULT_LIVE_DETAIL_SHEET}</code>!
+    </p>
   </div>
 
   <div class="card">
-    <h2>Bước 3: Xem kết quả đã nhận (hoặc nhập thủ công từ Clipboard)</h2>
+    <h2>Bước 3: Kết quả trận Live &amp; Diễn biến soi Góc</h2>
     <div class="row" style="margin-bottom:10px;">
-      <button class="blue" onclick="refreshLatest()">Làm mới bảng vừa nhận</button>
-      <button class="sec" onclick="loadClipboard(false)">Đọc từ Clipboard</button>
-      <button class="warn" id="mergeBtn" onclick="loadClipboard(true)" disabled>+ Gộp thêm từ Clipboard</button>
-      <button class="sec" onclick="parseTextarea()">Phân tích ô bên dưới</button>
-      <div style="width:180px;"><input id="sheetName" type="text" value="AiScore_Mobile_Sync" placeholder="Tên tab Sheet" /></div>
+      <button class="blue" onclick="refreshLatest(true)">Làm mới bảng vừa nhận</button>
+      <button class="sec" onclick="loadClipboard()">Đọc từ Clipboard</button>
+      <button class="sec" onclick="copySummary()">Copy tóm tắt phân tích Góc</button>
+      <div style="width:200px;"><input id="sheetName" type="text" value="{DEFAULT_LIVE_LIST_SHEET}" placeholder="Tên tab Sheet" /></div>
       <div style="width:145px;">
         <select id="sheetMode">
           <option value="replace">Ghi đè (replace)</option>
@@ -891,11 +948,12 @@ def build_ui_html():
       </div>
       <button id="pushBtn" onclick="pushSheet()" disabled>Đẩy lại lên Google Sheet</button>
     </div>
-    <textarea id="rawInput" placeholder="Hoặc dán (Ctrl+V) dữ liệu JSON / text từ aiscore.com vào đây nếu dùng chế độ thủ công..."></textarea>
-    <div id="syncStatus" class="status">Sẵn sàng nhận dữ liệu trực tiếp từ nút Bookmark 1-Click trên aiscore.com...</div>
+    <textarea id="rawInput" placeholder="Hoặc dán (Ctrl+V) dữ liệu JSON vào đây rồi bấm Phân tích..."></textarea>
+    <div style="margin-top:8px;"><button class="sec" onclick="parseTextarea()">Phân tích ô bên trên</button></div>
+    <div id="syncStatus" class="status">Sẵn sàng nhận dữ liệu Live từ nút Bookmark trên aiscore.com...</div>
     <div id="previewBox" class="table-box" style="display:none;margin-top:10px;">
       <table>
-        <thead><tr><th>Giải đấu</th><th>Giờ</th><th>Trạng thái</th><th>Trận đấu</th><th>FT</th><th>HT</th><th>Góc</th><th>1X2</th><th>Châu Á</th><th>Tài/Xỉu</th><th>Kèo Góc</th></tr></thead>
+        <thead id="previewHead"></thead>
         <tbody id="previewBody"></tbody>
       </table>
     </div>
@@ -905,7 +963,11 @@ def build_ui_html():
 <script>
 const SNIPPET = {snippet_json};
 let parsedRows = [];
+let currentKind = 'live_list';
 let lastSeenUpdate = '';
+
+const LIST_COLS = ['Giai_Dau','Phut_Live','Tran_Dau','Ty_So_FT','Ty_So_HT','Phat_Goc_H_A','Tong_Goc_Hien_Tai','Du_Phong_Goc_90','Keo_Goc_Live','Keo_Chau_A_Live','Keo_Tai_Xiu_Live','Link_Tran'];
+const DETAIL_COLS = ['Giai_Dau','Tran_Dau','Phut_Live','Ty_So_FT','Phat_Goc_H_A','Tong_Goc','Goc_H1','Goc_H2','Tan_Cong_H_A','Tan_Cong_Nguy_Hiem_H_A','DA_Moi_Phut','Sut_Trung_Dich_H_A','Sut_Truot_H_A','Tong_Sut','Kiem_Soat_Bong_%','The_Vang_H_A','The_Do_H_A','Du_Phong_Goc_90','Keo_Goc_Mo','Keo_Goc_Live','Goi_Y_Tai_Xiu_Goc'];
 
 async function init() {{
   const r = await fetch('/api/status');
@@ -918,20 +980,22 @@ async function init() {{
     el.className = 'status err';
     el.textContent = 'Chưa lưu WEBAPP_URL. Hãy dán link Google Apps Script ở trên và bấm "Lưu WEBAPP_URL".';
   }}
-  await refreshLatest();
-  setInterval(refreshLatest, 2500);
+  await refreshLatest(false);
+  setInterval(() => refreshLatest(false), 2500);
 }}
 
-async function refreshLatest() {{
+async function refreshLatest(force) {{
   try {{
     const r = await fetch('/api/latest');
     const d = await r.json();
-    if (d.updated_at && d.updated_at !== lastSeenUpdate && d.rows && d.rows.length) {{
+    if (d.rows && d.rows.length && (force || d.updated_at !== lastSeenUpdate)) {{
       lastSeenUpdate = d.updated_at;
-      renderRows(d.rows);
+      currentKind = d.kind || 'live_list';
+      if (d.sheet_name) document.getElementById('sheetName').value = d.sheet_name;
+      renderRows(d.rows, currentKind);
       const st = document.getElementById('syncStatus');
       st.className = 'status ok';
-      st.textContent = `Đã nhận ${{d.rows.length}} trận lúc ${{d.updated_at}}` + (d.last_push ? ` | Google Sheet: ${{d.last_push}}` : '');
+      st.textContent = `Đã nhận ${{d.rows.length}} dòng (${{currentKind === 'live_detail' ? 'Diễn biến chi tiết Live' : 'Danh sách Live'}}) lúc ${{d.updated_at}}` + (d.last_push ? ` | Google Sheet: ${{d.last_push}}` : '');
     }}
   }} catch (e) {{}}
 }}
@@ -952,58 +1016,79 @@ async function saveUrl() {{
 }}
 
 function copySnippet() {{
-  navigator.clipboard.writeText(SNIPPET).then(() => {{
-    alert('Đã copy đoạn JS! Vào aiscore.com -> F12 -> Console -> Ctrl+V -> Enter.');
-  }});
+  navigator.clipboard.writeText(SNIPPET).then(() => alert('Đã copy đoạn JS! Vào aiscore.com -> F12 -> Console -> Ctrl+V -> Enter.'));
 }}
 
-function renderRows(rows) {{
+async function copySummary() {{
+  if (!parsedRows.length) {{ alert('Chưa có dữ liệu trận đấu.'); return; }}
+  const r = await fetch('/api/summary-text', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{kind:currentKind, rows:parsedRows}}) }});
+  const d = await r.json();
+  if (d.text) {{
+    await navigator.clipboard.writeText(d.text);
+    alert('Đã copy bản tóm tắt diễn biến & góc vào Clipboard!');
+  }}
+}}
+
+function renderRows(rows, kind) {{
   parsedRows = rows || [];
+  currentKind = kind || 'live_list';
   const box = document.getElementById('previewBox');
+  const head = document.getElementById('previewHead');
   const body = document.getElementById('previewBody');
   const btn = document.getElementById('pushBtn');
-  const mBtn = document.getElementById('mergeBtn');
+  head.innerHTML = '';
   body.innerHTML = '';
   if (!parsedRows.length) {{
     box.style.display = 'none';
     btn.disabled = true;
-    mBtn.disabled = true;
     return;
   }}
-  const cols = ['Giai_Dau','Gio_Da','Trang_Thai','Tran_Dau','Ty_So_FT','Ty_So_HT','Phat_Goc','Keo_1X2','Keo_Chau_A','Keo_Tai_Xiu','Keo_Goc'];
+  const cols = currentKind === 'live_detail' ? DETAIL_COLS : LIST_COLS;
+  const htr = document.createElement('tr');
+  for (const c of cols) {{
+    const th = document.createElement('th');
+    th.textContent = c;
+    htr.appendChild(th);
+  }}
+  head.appendChild(htr);
+
   for (const row of parsedRows) {{
     const tr = document.createElement('tr');
     for (const k of cols) {{
       const td = document.createElement('td');
-      td.textContent = row[k] || '';
+      if (k === 'Link_Tran' && row[k]) {{
+        const a = document.createElement('a');
+        a.href = row[k];
+        a.target = '_blank';
+        a.textContent = 'Mở trận ↗';
+        a.style.color = '#38bdf8';
+        td.appendChild(a);
+      }} else {{
+        td.textContent = row[k] ?? '';
+      }}
       tr.appendChild(td);
     }}
     body.appendChild(tr);
   }}
   box.style.display = 'block';
   btn.disabled = false;
-  mBtn.disabled = false;
 }}
 
-async function loadClipboard(mergeMode) {{
+async function loadClipboard() {{
   const st = document.getElementById('syncStatus');
   st.className = 'status';
-  st.textContent = mergeMode ? 'Đang đọc & gộp thêm kèo từ Clipboard...' : 'Đang đọc Clipboard...';
-  const r = await fetch('/api/parse-clipboard', {{
-    method:'POST',
-    headers:{{'Content-Type':'application/json'}},
-    body:JSON.stringify({{ existing_rows: mergeMode ? parsedRows : [] }})
-  }});
+  st.textContent = 'Đang đọc Clipboard...';
+  const r = await fetch('/api/parse-clipboard', {{ method:'POST' }});
   const d = await r.json();
   if (d.raw_preview) document.getElementById('rawInput').value = d.raw_preview;
   if (d.ok && d.rows.length) {{
     st.className = 'status ok';
-    st.textContent = (mergeMode ? 'Đã gộp thành ' : 'Đã phân tích ') + d.rows.length + ' trận từ AiScore.';
-    renderRows(d.rows);
+    st.textContent = `Đã phân tích ${{d.rows.length}} dòng (${{d.kind}}) từ Clipboard.`;
+    document.getElementById('sheetName').value = d.kind === 'live_detail' ? '{DEFAULT_LIVE_DETAIL_SHEET}' : '{DEFAULT_LIVE_LIST_SHEET}';
+    renderRows(d.rows, d.kind);
   }} else {{
     st.className = 'status err';
-    st.textContent = d.error || 'Không tìm thấy dòng trận đấu hợp lệ trong Clipboard.';
-    if (!mergeMode) renderRows([]);
+    st.textContent = d.error || 'Không tìm thấy dữ liệu Live hợp lệ trong Clipboard.';
   }}
 }}
 
@@ -1014,12 +1099,12 @@ async function parseTextarea() {{
   const d = await r.json();
   if (d.ok && d.rows.length) {{
     st.className = 'status ok';
-    st.textContent = 'Đã phân tích ' + d.rows.length + ' trận.';
-    renderRows(d.rows);
+    st.textContent = `Đã phân tích ${{d.rows.length}} dòng (${{d.kind}}).`;
+    document.getElementById('sheetName').value = d.kind === 'live_detail' ? '{DEFAULT_LIVE_DETAIL_SHEET}' : '{DEFAULT_LIVE_LIST_SHEET}';
+    renderRows(d.rows, d.kind);
   }} else {{
     st.className = 'status err';
-    st.textContent = d.error || 'Không tìm thấy dòng trận đấu hợp lệ.';
-    renderRows([]);
+    st.textContent = d.error || 'Không tìm thấy dữ liệu Live hợp lệ.';
   }}
 }}
 
@@ -1027,12 +1112,12 @@ async function pushSheet() {{
   if (!parsedRows.length) return;
   const st = document.getElementById('syncStatus');
   st.className = 'status';
-  st.textContent = 'Đang đẩy ' + parsedRows.length + ' trận lên Google Sheet...';
+  st.textContent = 'Đang đẩy lên Google Sheet...';
   const r = await fetch('/api/push', {{
     method:'POST',
     headers:{{'Content-Type':'application/json'}},
     body:JSON.stringify({{
-      sheet_name: document.getElementById('sheetName').value.trim() || 'AiScore_Mobile_Sync',
+      sheet_name: document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_LIST_SHEET}',
       mode: document.getElementById('sheetMode').value,
       rows: parsedRows
     }})
@@ -1040,7 +1125,7 @@ async function pushSheet() {{
   const d = await r.json();
   if (d.ok) {{
     st.className = 'status ok';
-    st.textContent = 'Đồng bộ thành công lên Google Sheet (' + d.sheet_name + '): ' + d.response;
+    st.textContent = 'Đồng bộ thành công (' + d.sheet_name + '): ' + d.response;
   }} else {{
     st.className = 'status err';
     st.textContent = 'Lỗi đồng bộ: ' + (d.error || 'Không rõ lỗi');
@@ -1115,12 +1200,13 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
 
             if self.path == "/api/ingest":
                 data = self._read_json()
-                rows = normalize_aiscore_payload(data)
+                kind, rows = normalize_aiscore_payload(data)
                 if not rows:
-                    self._send_json(400, {"ok": False, "error": "Không tìm thấy trận đấu hợp lệ trong dữ liệu gửi lên."})
+                    self._send_json(400, {"ok": False, "error": "Không tìm thấy trận Live hợp lệ."})
                     return
-                sheet_name = str(data.get("sheet_name") or DEFAULT_SHEET_NAME).strip()
-                mode = "append" if data.get("mode") == "append" else "replace"
+                default_sheet = DEFAULT_LIVE_DETAIL_SHEET if kind == "live_detail" else DEFAULT_LIVE_LIST_SHEET
+                sheet_name = str(data.get("sheet_name") or default_sheet).strip()
+                mode = "append" if (data.get("mode") == "append" or kind == "live_detail") else "replace"
                 auto_push = bool(data.get("auto_push", True))
                 url = resolve_webapp_url()
                 pushed = False
@@ -1128,11 +1214,14 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 if auto_push and url:
                     resp_text = push_to_google_sheet(url, sheet_name, mode, rows)
                     pushed = True
+                LATEST_STATE["kind"] = kind
                 LATEST_STATE["rows"] = rows
+                LATEST_STATE["sheet_name"] = sheet_name
                 LATEST_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 LATEST_STATE["last_push"] = resp_text
                 self._send_json(200, {
                     "ok": True,
+                    "kind": kind,
                     "count": len(rows),
                     "pushed": pushed,
                     "sheet_name": sheet_name,
@@ -1141,22 +1230,31 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 return
 
             if self.path == "/api/parse-clipboard":
-                data = self._read_json()
-                existing_rows = data.get("existing_rows") or []
                 raw = read_clipboard_text()
-                rows = normalize_aiscore_payload(raw)
-                if existing_rows and rows:
-                    rows = merge_match_rows(existing_rows, rows)
-                self._send_json(200, {"ok": bool(rows), "rows": rows, "raw_preview": raw[:8000]})
+                kind, rows = normalize_aiscore_payload(raw)
+                self._send_json(200, {"ok": bool(rows), "kind": kind, "rows": rows, "raw_preview": raw[:8000]})
                 return
 
             if self.path == "/api/parse":
                 data = self._read_json()
-                existing_rows = data.get("existing_rows") or []
-                rows = normalize_aiscore_payload(data.get("raw_content", ""))
-                if existing_rows and rows:
-                    rows = merge_match_rows(existing_rows, rows)
-                self._send_json(200, {"ok": bool(rows), "rows": rows})
+                kind, rows = normalize_aiscore_payload(data.get("raw_content", ""))
+                self._send_json(200, {"ok": bool(rows), "kind": kind, "rows": rows})
+                return
+
+            if self.path == "/api/summary-text":
+                data = self._read_json()
+                rows = data.get("rows") or []
+                kind = data.get("kind") or "live_list"
+                if kind == "live_detail":
+                    txt = format_detail_summary_text(rows)
+                else:
+                    txt = "\n".join(
+                        f"[{r.get('Giai_Dau','')}] {r.get('Tran_Dau','')} | {r.get('Phut_Live','')} | FT:{r.get('Ty_So_FT','')} | "
+                        f"Góc:{r.get('Phat_Goc_H_A','')} (Tổng {r.get('Tong_Goc_Hien_Tai','')}, Dự phóng:{r.get('Du_Phong_Goc_90','')}) | "
+                        f"Kèo Góc:{r.get('Keo_Goc_Live','')}"
+                        for r in rows
+                    )
+                self._send_json(200, {"ok": True, "text": txt})
                 return
 
             if self.path == "/api/push":
@@ -1166,10 +1264,11 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": "Chưa lưu WEBAPP_URL ở Bước 1."})
                     return
                 rows = data.get("rows") or []
-                sheet_name = str(data.get("sheet_name") or DEFAULT_SHEET_NAME).strip()
+                sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_LIST_SHEET).strip()
                 mode = "append" if data.get("mode") == "append" else "replace"
                 resp_text = push_to_google_sheet(url, sheet_name, mode, rows)
                 LATEST_STATE["rows"] = rows
+                LATEST_STATE["sheet_name"] = sheet_name
                 LATEST_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 LATEST_STATE["last_push"] = resp_text
                 self._send_json(200, {"ok": True, "sheet_name": sheet_name, "response": resp_text})
@@ -1189,54 +1288,33 @@ def start_ui_server(port=8765, open_browser=True):
         if open_browser:
             webbrowser.open(url)
         return
-    print(f">>> Giao diện đồng bộ AiScore đang chạy tại: {url}")
+    print(f">>> Giao diện AiScore Live & Góc đang chạy tại: {url}")
     print(">>> Nhấn Ctrl+C trong cửa sổ này để tắt khi dùng xong.")
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n>>> Đã tắt công cụ đồng bộ AiScore.")
+        print("\n>>> Đã tắt công cụ.")
     finally:
         server.server_close()
 
 
-def watch_clipboard_loop(webapp_url, sheet_name, mode):
-    print(f">>> Đang theo dõi Clipboard (tab đích: {sheet_name}). Copy ở aiscore.com để tự động đẩy...")
-    last_raw = ""
-    while True:
-        try:
-            raw = read_clipboard_text()
-            if raw and raw != last_raw:
-                last_raw = raw
-                rows = normalize_aiscore_payload(raw)
-                if rows:
-                    resp = push_to_google_sheet(webapp_url, sheet_name, mode, rows)
-                    print(f"[{datetime.now().strftime('%H:%M:%S')}] Đã đẩy {len(rows)} trận -> {resp}")
-        except KeyboardInterrupt:
-            print("\n>>> Đã dừng theo dõi Clipboard.")
-            break
-        except Exception as ex:
-            print(f"[Cảnh báo] {ex}")
-        time.sleep(2.0)
-
-
 def main():
     parser = argparse.ArgumentParser(
-        description="Đồng bộ dữ liệu từ aiscore.com (desktop & mobile) lên Google Sheet qua WEBAPP_URL."
+        description="Thu thập các trận AiScore ĐANG DIỄN RA (Live) & diễn biến soi Tài/Xỉu Góc lên Google Sheet."
     )
-    parser.add_argument("--ui", action="store_true", help="Mở giao diện web cục bộ (1-click) trên trình duyệt.")
+    parser.add_argument("--ui", action="store_true", help="Mở giao diện web cục bộ trên trình duyệt.")
     parser.add_argument("--port", type=int, default=8765, help="Cổng chạy giao diện --ui (mặc định: 8765).")
     parser.add_argument("--no-browser", action="store_true", help="Không tự mở trình duyệt khi chạy --ui.")
-    parser.add_argument("--watch", action="store_true", help="Tự động theo dõi Clipboard và đẩy ngay khi copy từ aiscore.com.")
-    parser.add_argument("--from-clipboard", action="store_true", help="Đọc dữ liệu đã copy từ aiscore.com trong Clipboard.")
-    parser.add_argument("--from-file", type=str, default="", help="Đọc dữ liệu từ file .json hoặc .txt đã lưu.")
-    parser.add_argument("--print-snippet", action="store_true", help="In đoạn JS snippet để dán vào Console trên aiscore.com.")
+    parser.add_argument("--from-clipboard", action="store_true", help="Đọc dữ liệu JSON từ Clipboard.")
+    parser.add_argument("--from-file", type=str, default="", help="Đọc dữ liệu JSON từ file.")
+    parser.add_argument("--print-snippet", action="store_true", help="In đoạn JS snippet.")
     parser.add_argument("--webapp-url", type=str, default="", help="Google Apps Script WEBAPP_URL.")
-    parser.add_argument("--save-url", action="store_true", help="Lưu --webapp-url vào webapp_url.txt để dùng cho các lần sau.")
-    parser.add_argument("--sheet", type=str, default=DEFAULT_SHEET_NAME, help=f"Tên tab Google Sheet đích (mặc định: {DEFAULT_SHEET_NAME}).")
-    parser.add_argument("--mode", choices=["replace", "append"], default="replace", help="Chế độ ghi Google Sheet.")
-    parser.add_argument("--dry-run", action="store_true", help="Chỉ hiển thị kết quả phân tích, không gửi lên Google Sheet.")
+    parser.add_argument("--save-url", action="store_true", help="Lưu --webapp-url vào webapp_url.txt.")
+    parser.add_argument("--sheet", type=str, default="", help="Tên tab Google Sheet đích.")
+    parser.add_argument("--mode", choices=["replace", "append"], default="", help="Chế độ ghi Google Sheet.")
+    parser.add_argument("--dry-run", action="store_true", help="Chỉ hiển thị kết quả phân tích.")
     args = parser.parse_args()
 
     if args.save_url and args.webapp_url.strip():
@@ -1247,24 +1325,9 @@ def main():
         start_ui_server(port=args.port, open_browser=not args.no_browser)
         return
 
-    if args.watch:
-        webapp_url = resolve_webapp_url(args.webapp_url)
-        if not webapp_url:
-            print("Chưa có WEBAPP_URL. Chạy --webapp-url \"...\" --save-url hoặc mở Dong_Bo_AiScore.bat để lưu.")
-            sys.exit(1)
-        watch_clipboard_loop(webapp_url, args.sheet, args.mode)
-        return
-
     if args.print_snippet or (not args.from_clipboard and not args.from_file):
-        print("=== ĐOẠN JS COPY DỮ LIỆU TỪ https://www.aiscore.com/ ===")
-        print("1) Mở https://www.aiscore.com/ trên Chrome/Edge.")
-        print("2) Vào tab Console (F12), dán đoạn mã dưới đây và nhấn Enter:")
-        print()
         print(AISCORE_CONSOLE_SNIPPET)
-        print()
-        print("3) Hoặc mở giao diện bấm nút trực quan: python local_aiscore_sync.py --ui")
-        if not args.from_clipboard and not args.from_file:
-            return
+        return
 
     if args.from_file:
         with open(args.from_file, "r", encoding="utf-8") as f:
@@ -1272,23 +1335,25 @@ def main():
     else:
         raw_content = read_clipboard_text()
 
-    rows = normalize_aiscore_payload(raw_content)
+    kind, rows = normalize_aiscore_payload(raw_content)
     if not rows:
-        print("Không tìm thấy dòng trận đấu hợp lệ nào từ dữ liệu đầu vào.")
+        print("Không tìm thấy dữ liệu trận Live hợp lệ.")
         sys.exit(1)
 
-    print(f">>> Đã phân tích {len(rows)} trận từ AiScore.")
+    print(f">>> Đã phân tích {len(rows)} dòng ({kind}).")
     if args.dry_run:
         print(json.dumps(rows[:5], ensure_ascii=False, indent=2))
         return
 
     webapp_url = resolve_webapp_url(args.webapp_url)
     if not webapp_url:
-        print("Chưa có WEBAPP_URL. Truyền qua --webapp-url \"https://script.google.com/...\" --save-url hoặc đặt biến môi trường WEBAPP_URL.")
+        print("Chưa có WEBAPP_URL.")
         sys.exit(1)
 
-    resp_text = push_to_google_sheet(webapp_url, args.sheet, args.mode, rows)
-    print(f"Đồng bộ Google Sheet ({args.sheet}): {resp_text}")
+    sheet_name = args.sheet or (DEFAULT_LIVE_DETAIL_SHEET if kind == "live_detail" else DEFAULT_LIVE_LIST_SHEET)
+    mode = args.mode or ("append" if kind == "live_detail" else "replace")
+    resp_text = push_to_google_sheet(webapp_url, sheet_name, mode, rows)
+    print(f"Đồng bộ Google Sheet ({sheet_name}): {resp_text}")
 
 
 if __name__ == "__main__":
