@@ -1,4 +1,5 @@
 webapp_url.txt
+live_cache.json
 .env
 __pycache__/
 *.pyc
