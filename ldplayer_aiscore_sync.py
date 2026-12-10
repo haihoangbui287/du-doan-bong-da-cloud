@@ -217,34 +217,32 @@ def check_ldplayer_status():
     }
 
 
-def parse_xml_texts(xml_str):
-    """Bóc tách danh sách text/content-desc có thứ tự từ trên xuống dưới từ XML Android."""
-    if not xml_str:
-        return []
-    try:
-        root = ET.fromstring(xml_str)
-    except ET.ParseError:
-        return []
+SYSTEM_UI_NOISE_PATTERNS = (
+    "thông báo của hệ thống android",
+    "định cấu hình bàn phím",
+    "tín hiệu wi-fi",
+    "tín hiệu điện thoại",
+    "đang sạc pin",
+    "đèn flash không khả dụng",
+)
 
-    seen = []
-    for node in root.iter():
-        txt = (node.attrib.get("text") or "").strip()
-        desc = (node.attrib.get("content-desc") or "").strip()
-        val = txt or desc
-        if val:
-            cleaned = re.sub(r"\s+", " ", val).strip()
-            if cleaned:
-                seen.append(cleaned)
-    # Khử trùng lặp liền kề nhưng giữ thứ tự đọc tự nhiên
-    out = []
-    for item in seen:
-        if not out or out[-1] != item:
-            out.append(item)
-    return out
+AISCORE_PKG = "com.onesports.score"
 
 
-def parse_favorites_from_xml(xml_str):
-    """Tìm các cặp trận đấu đang hiển thị trong danh sách Yêu thích từ XML."""
+def _norm_num(s):
+    """Chuẩn hóa số thập phân dấu phẩy kiểu tiếng Việt ('+0,5/1' -> '+0.5/1', '5,50' -> '5.50')."""
+    return re.sub(r"(?<=\d),(?=\d)", ".", str(s or "").strip())
+
+
+def _is_system_noise_text(txt):
+    low = str(txt or "").strip().lower()
+    if not low:
+        return True
+    return any(p in low for p in SYSTEM_UI_NOISE_PATTERNS)
+
+
+def parse_xml_nodes(xml_str, include_system=False):
+    """Phân tích XML Android thành danh sách node có resource-id, text, bounds (loại sạch thanh trạng thái)."""
     if not xml_str:
         return []
     try:
@@ -254,66 +252,178 @@ def parse_favorites_from_xml(xml_str):
 
     nodes = []
     for node in root.iter():
-        txt = re.sub(r"\s+", " ", (node.attrib.get("text") or node.attrib.get("content-desc") or "")).strip()
+        pkg = (node.attrib.get("package") or "").strip()
+        if not include_system and pkg == "com.android.systemui":
+            continue
         b_str = node.attrib.get("bounds") or ""
         m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b_str)
-        if not txt or not m:
+        x1 = y1 = x2 = y2 = 0
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            if not include_system and y2 <= 55 and pkg != AISCORE_PKG:
+                continue
+        txt = re.sub(r"\s+", " ", (node.attrib.get("text") or "")).strip()
+        desc = re.sub(r"\s+", " ", (node.attrib.get("content-desc") or "")).strip()
+        val = txt or desc
+        if not include_system and val and _is_system_noise_text(val):
             continue
-        x1, y1, x2, y2 = map(int, m.groups())
-        nodes.append({"text": txt, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "cx": (x1 + x2) // 2, "cy": (y1 + y2) // 2})
+        nodes.append({
+            "pkg": pkg,
+            "rid": (node.attrib.get("resource-id") or "").strip(),
+            "cls": (node.attrib.get("class") or "").split(".")[-1],
+            "text": txt,
+            "desc": desc,
+            "val": val,
+            "selected": (node.attrib.get("selected") or "").lower() == "true",
+            "checked": (node.attrib.get("checked") or "").lower() == "true",
+            "clickable": (node.attrib.get("clickable") or "").lower() == "true",
+            "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+            "cx": (x1 + x2) // 2, "cy": (y1 + y2) // 2,
+        })
+    return nodes
 
-    # Lọc vùng nội dung chính (tránh thanh status bar trên cùng & navigation bar dưới cùng)
+
+def parse_xml_texts(xml_str):
+    """Bóc tách danh sách text từ XML Android, loại sạch System UI và chỉ khử trùng cha-con (giữ nguyên giá trị lặp anh em)."""
+    if not xml_str:
+        return []
+    try:
+        root = ET.fromstring(xml_str)
+    except ET.ParseError:
+        return []
+
+    def _node_val(el):
+        txt = re.sub(r"\s+", " ", (el.attrib.get("text") or "")).strip()
+        desc = re.sub(r"\s+", " ", (el.attrib.get("content-desc") or "")).strip()
+        return txt or desc
+
+    def _walk(el, out):
+        pkg = (el.attrib.get("package") or "").strip()
+        if pkg == "com.android.systemui":
+            return
+        b_str = el.attrib.get("bounds") or ""
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b_str)
+        if m:
+            y2 = int(m.group(4))
+            if y2 <= 55 and pkg != AISCORE_PKG:
+                return
+        val = _node_val(el)
+        children = list(el)
+        if val and not _is_system_noise_text(val):
+            # Nếu một node con cháu đã mang đúng cùng giá trị text/desc (container accessibility), bỏ qua node cha
+            has_same_descendant = any(_node_val(c) == val for c in el.iter() if c is not el)
+            if not has_same_descendant:
+                out.append(val)
+        for ch in children:
+            _walk(ch, out)
+
+    result = []
+    _walk(root, result)
+    return result
+
+
+def parse_favorites_from_xml(xml_str):
+    """Tìm các cặp trận đấu đang hiển thị trong danh sách Yêu thích (Thích) từ XML."""
+    nodes = [n for n in parse_xml_nodes(xml_str, include_system=False) if n["val"] and (n["x2"] > 0 or n["y2"] > 0)]
     if not nodes:
         return []
+
+    # Đường chính xác nhất: đọc trực tiếp qua resource-id của app AiScore
+    home_nodes = [n for n in nodes if n["rid"].endswith(":id/home_name")]
+    away_nodes = [n for n in nodes if n["rid"].endswith(":id/away_name")]
+    if home_nodes and away_nodes:
+        time_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_time")]
+        status_nodes = [n for n in nodes if n["rid"].endswith(":id/view_match_status")]
+        league_nodes = [n for n in nodes if n["rid"].endswith(":id/tournament_name")]
+        odd_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_odd")]
+        home_nodes.sort(key=lambda x: x["y1"])
+        away_nodes.sort(key=lambda x: x["y1"])
+        matches = []
+        used_away = set()
+        for h in home_nodes:
+            best_ai = None
+            best_dy = 9999
+            for idx, a in enumerate(away_nodes):
+                if idx in used_away:
+                    continue
+                dy = a["cy"] - h["cy"]
+                if 10 <= dy <= 115 and dy < best_dy:
+                    best_dy = dy
+                    best_ai = idx
+            if best_ai is None:
+                continue
+            used_away.add(best_ai)
+            a = away_nodes[best_ai]
+            # Tìm giờ đá & trạng thái cùng hàng
+            t_cand = [t["val"] for t in time_nodes if abs(t["cy"] - h["cy"]) <= 45]
+            s_cand = [s["val"] for s in status_nodes if abs(s["cy"] - a["cy"]) <= 45]
+            time_str = t_cand[0] if t_cand else (s_cand[0] if s_cand else "")
+            if t_cand and s_cand and s_cand[0] not in t_cand[0]:
+                time_str = f"{t_cand[0]} ({s_cand[0]})"
+            # Tìm tên giải đấu nằm gần nhất phía trên trận đấu
+            lg_above = [lg for lg in league_nodes if lg["cy"] < h["cy"]]
+            league_str = max(lg_above, key=lambda x: x["cy"])["val"] if lg_above else ""
+            odd_cand = [o["val"] for o in odd_nodes if abs(o["cy"] - (h["cy"] + a["cy"]) // 2) <= 65]
+            matches.append({
+                "time_status": time_str,
+                "league": league_str,
+                "home": h["val"],
+                "away": a["val"],
+                "tran_dau": f"{h['val']} vs {a['val']}",
+                "preview_odd": odd_cand[0] if odd_cand else "",
+                "tap_x": (h["cx"] + a["cx"]) // 2,
+                "tap_y": (h["cy"] + a["cy"]) // 2,
+            })
+        if matches:
+            return matches
+
+    # Dự phòng heuristic theo tọa độ (nếu XML không có resource-id)
     max_y = max(max(n["y2"] for n in nodes), 1280)
     body_nodes = [n for n in nodes if int(max_y * 0.10) <= n["cy"] <= int(max_y * 0.90)]
 
     ignore_words = {
-        "Yêu thích", "Favorites", "Theo dõi", "Trực tiếp", "Tất cả", "Live", "Tỷ lệ",
+        "Yêu thích", "Thích", "THÍCH", "Favorites", "Theo dõi", "Trực tiếp", "Tất cả", "Live", "Tỷ lệ",
         "Kết thúc", "Hủy", "Hoãn", "Hiệp 1", "Hiệp 2", "HT", "FT", "VS", "vs",
     }
     time_re = re.compile(r"^(?:\d{1,2}:\d{2}|\d{1,3}\s*['+]?|HT|FT|Chưa đá)$", re.I)
 
-    # Gom các dòng theo hàng dọc gần nhau (mỗi trận thường có giờ/trạng thái ở cột trái & 2 tên đội ở giữa)
     matches = []
     used_idx = set()
     for i, n in enumerate(body_nodes):
         if i in used_idx:
             continue
-        if not time_re.match(n["text"]):
+        if not time_re.match(n["val"]):
             continue
-        # Tìm các text thuộc cùng thẻ trận đấu (cách nhau <= 150px theo chiều dọc, nằm bên phải hoặc ngay dưới)
         group = [
             (j, m)
             for j, m in enumerate(body_nodes)
             if j != i
             and j not in used_idx
             and -40 <= (m["cy"] - n["cy"]) <= 135
-            and m["text"] not in ignore_words
-            and not time_re.match(m["text"])
-            and not re.match(r"^\d{1,2}$", m["text"])
-            and len(m["text"]) >= 2
+            and m["val"] not in ignore_words
+            and not time_re.match(m["val"])
+            and not re.match(r"^\d{1,2}$", m["val"])
+            and len(m["val"]) >= 2
         ]
-        # Loại trùng text trong nhóm theo tọa độ Y tăng dần
         group.sort(key=lambda pair: (pair[1]["y1"], pair[1]["x1"]))
         teams = []
         for j, m in group:
-            if not re.search(r"[A-Za-zÀ-ỹ]", m["text"]):
+            if not re.search(r"[A-Za-zÀ-ỹ]", m["val"]):
                 continue
-            if any(k in m["text"] for k in ("Trận đấu", "Giải đấu", "Tất cả")):
+            if any(k in m["val"] for k in ("Trận đấu", "Giải đấu", "Tất cả")):
                 continue
             teams.append((j, m))
 
         if len(teams) >= 2:
-            # Ưu tiên lấy 2 chuỗi tên đội nằm gần cùng X hoặc cạnh nhau
             home_j, home_n = teams[0]
             away_j, away_n = teams[1]
             used_idx.update([i, home_j, away_j])
             matches.append({
-                "time_status": n["text"],
-                "home": home_n["text"],
-                "away": away_n["text"],
-                "tran_dau": f"{home_n['text']} vs {away_n['text']}",
+                "time_status": n["val"],
+                "league": "",
+                "home": home_n["val"],
+                "away": away_n["val"],
+                "tran_dau": f"{home_n['val']} vs {away_n['val']}",
                 "tap_x": (home_n["cx"] + away_n["cx"]) // 2,
                 "tap_y": (home_n["cy"] + away_n["cy"]) // 2,
             })
@@ -333,8 +443,8 @@ def _join_unique(chunks, limit=500):
 
 
 def parse_split_line(token):
-    """Chuyển chuỗi kèo ('+0/0.5', '-0.5/1', '2.5/3', '3') thành danh sách 1 hoặc 2 mốc số."""
-    s = str(token or "").strip()
+    """Chuyển chuỗi kèo ('+0/0,5', '-0.5/1', '2,5/3', '3') thành danh sách 1 hoặc 2 mốc số."""
+    s = _norm_num(token)
     m = re.match(r"^([+-]?\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?$", s)
     if not m:
         return []
@@ -398,51 +508,74 @@ def grade_over_under(tot_goals, ou_token):
 
 
 def _is_odds_view_active(xml_str):
-    texts = parse_xml_texts(xml_str)
+    """Kiểm tra nút '1x2 | %' đang BẬT (selected=True hoặc XML đã hiển thị các cột kèo H2H)."""
+    nodes = parse_xml_nodes(xml_str, include_system=False)
+    for n in nodes:
+        if n["rid"].endswith(":id/view_odds"):
+            return n["selected"]
+        if ":id/tv_h2h_odds_" in n["rid"] and n["val"]:
+            return True
+    texts = [_norm_num(n["val"]) for n in nodes if n["val"]]
     joined = " | ".join(texts)
     has_ou = bool(re.search(r"\b[OU]\s+\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?\b", joined))
     has_hdp = bool(re.search(r"(?:^|\|\s*)[+-]\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?(?:\s*\||$)", joined))
     return has_ou or has_hdp
 
 
-def summarize_odds_outcomes_from_xml(xml_str, target_team=""):
-    """Bóc tách kèo Châu Á & Tài Xỉu từ màn hình 1x2|% và chấm Thắng/Thua kèo từng trận."""
-    if not xml_str:
-        return "", ""
-    try:
-        root = ET.fromstring(xml_str)
-    except ET.ParseError:
-        return "", ""
-
-    nodes = []
-    for node in root.iter():
-        txt = re.sub(r"\s+", " ", (node.attrib.get("text") or node.attrib.get("content-desc") or "")).strip()
-        b_str = node.attrib.get("bounds") or ""
-        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b_str)
-        if not txt or not m:
-            continue
-        x1, y1, x2, y2 = map(int, m.groups())
-        nodes.append({"text": txt, "x1": x1, "y1": y1, "cx": (x1 + x2) // 2, "cy": (y1 + y2) // 2})
-
+def _extract_h2h_match_rows_from_xml(xml_str):
+    """Bóc tách danh sách trận lịch sử kèm tỷ số + kèo (nếu bật 1x2|%) từ XML H2H/Đội nhà/Đội khách."""
+    nodes = [n for n in parse_xml_nodes(xml_str, include_system=False) if n["val"] and (n["x2"] > 0 or n["y2"] > 0)]
     if not nodes:
-        return "", ""
+        return []
 
-    # Tìm các cặp (O <line>, U <line>) làm mốc neo cho từng dòng trận đấu đã có kết quả
+    # Đường chính xác nhất: dùng resource-id của AiScore (tv_home_name, tv_home_score, tv_h2h_odds_*)
+    h_name_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_home_name")]
+    if h_name_nodes:
+        rows = []
+        a_name_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_away_name")]
+        h_score_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_home_score")]
+        a_score_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_away_score")]
+        ah_h_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_h2h_odds_asia_handicap_home")]
+        ah_a_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_h2h_odds_asia_handicap_away")]
+        ou_h_nodes = [n for n in nodes if n["rid"].endswith(":id/tv_h2h_odds_bs_handicap_home")]
+
+        def _nearest(pool, target_cy, dy_min=-25, dy_max=25):
+            cands = [x for x in pool if dy_min <= (x["cy"] - target_cy) <= dy_max]
+            if not cands:
+                return None
+            return min(cands, key=lambda x: abs(x["cy"] - target_cy))
+
+        for hn in sorted(h_name_nodes, key=lambda x: x["y1"]):
+            an = _nearest(a_name_nodes, hn["cy"], dy_min=15, dy_max=95)
+            if not an:
+                continue
+            hs_n = _nearest(h_score_nodes, hn["cy"], dy_min=-25, dy_max=25)
+            as_n = _nearest(a_score_nodes, an["cy"], dy_min=-25, dy_max=25)
+            hs = int(hs_n["val"]) if (hs_n and hs_n["val"].isdigit()) else None
+            as_ = int(as_n["val"]) if (as_n and as_n["val"].isdigit()) else None
+            ah_h = _nearest(ah_h_nodes, hn["cy"], dy_min=-25, dy_max=25)
+            ah_a = _nearest(ah_a_nodes, an["cy"], dy_min=-25, dy_max=25)
+            ou_h = _nearest(ou_h_nodes, hn["cy"], dy_min=-25, dy_max=25)
+            rows.append({
+                "home": hn["val"],
+                "away": an["val"],
+                "hs": hs,
+                "as": as_,
+                "line_h": _norm_num(ah_h["val"]) if ah_h else "",
+                "line_a": _norm_num(ah_a["val"]) if ah_a else "",
+                "ou_line": re.sub(r"^[OUou]\s*", "", _norm_num(ou_h["val"])) if ou_h else "",
+            })
+        return rows
+
+    # Dự phòng theo tọa độ (cho XML không có resource-id, hỗ trợ cả dấu phẩy & dấu chấm)
     ou_re = re.compile(r"^([OU])\s+(\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)$")
     hdp_re = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?$")
     score_re = re.compile(r"^\d{1,2}$")
-    tgt_low = (target_team or "").strip().lower()
-
-    ah_details = []
-    ou_details = []
-    ah_points = 0.0
-    ah_total = 0
-    ou_over_points = 0.0
-    ou_total = 0
+    rows = []
     seen_y = []
-
     for n in nodes:
-        m_ou = ou_re.match(n["text"])
+        norm_txt = _norm_num(n["val"])
+        m_ou = ou_re.match(norm_txt)
         if not m_ou or m_ou.group(1) != "O":
             continue
         cy = n["cy"]
@@ -451,53 +584,79 @@ def summarize_odds_outcomes_from_xml(xml_str, target_team=""):
         seen_y.append(cy)
 
         row_nodes = [x for x in nodes if -25 <= (x["cy"] - cy) <= 95]
-        # Chia 2 hàng con: hàng trên (gần cy) và hàng dưới (gần cy+45)
         mid_y = cy + 28
         top_nodes = sorted([x for x in row_nodes if x["cy"] <= mid_y], key=lambda x: x["x1"])
         bot_nodes = sorted([x for x in row_nodes if x["cy"] > mid_y], key=lambda x: x["x1"])
 
-        top_teams = [x["text"] for x in top_nodes if re.search(r"[A-Za-zÀ-ỹ]", x["text"]) and not ou_re.match(x["text"])]
-        bot_teams = [x["text"] for x in bot_nodes if re.search(r"[A-Za-zÀ-ỹ]", x["text"]) and not ou_re.match(x["text"])]
-        top_score_nodes = [x for x in top_nodes if score_re.match(x["text"]) and x["cx"] < n["cx"] * 0.65]
-        bot_score_nodes = [x for x in bot_nodes if score_re.match(x["text"]) and x["cx"] < n["cx"] * 0.65]
-
+        top_teams = [x["val"] for x in top_nodes if re.search(r"[A-Za-zÀ-ỹ]", x["val"]) and not ou_re.match(_norm_num(x["val"]))]
+        bot_teams = [x["val"] for x in bot_nodes if re.search(r"[A-Za-zÀ-ỹ]", x["val"]) and not ou_re.match(_norm_num(x["val"]))]
+        top_score_nodes = [x for x in top_nodes if score_re.match(x["val"]) and x["cx"] < n["cx"] * 0.65]
+        bot_score_nodes = [x for x in bot_nodes if score_re.match(x["val"]) and x["cx"] < n["cx"] * 0.65]
         if not top_score_nodes or not bot_score_nodes:
             continue
-        hs, as_ = int(top_score_nodes[-1]["text"]), int(bot_score_nodes[-1]["text"])
+        hs, as_ = int(top_score_nodes[-1]["val"]), int(bot_score_nodes[-1]["val"])
         score_max_cx = max(top_score_nodes[-1]["cx"], bot_score_nodes[-1]["cx"])
-        h_name = top_teams[0] if top_teams else "Home"
-        a_name = bot_teams[0] if bot_teams else "Away"
-
-        # Kèo Châu Á nằm giữa cột tỷ số và cột O/U (strictly right of score column)
         hdp_cands_top = [
-            x["text"] for x in top_nodes
-            if ("+" in x["text"] or "-" in x["text"] or x["text"] == "0")
-            and hdp_re.match(x["text"])
+            _norm_num(x["val"]) for x in top_nodes
+            if ("+" in x["val"] or "-" in x["val"] or x["val"] == "0")
+            and hdp_re.match(_norm_num(x["val"]))
             and score_max_cx + 25 < x["cx"] < n["x1"]
         ]
         hdp_cands_bot = [
-            x["text"] for x in bot_nodes
-            if ("+" in x["text"] or "-" in x["text"] or x["text"] == "0")
-            and hdp_re.match(x["text"])
+            _norm_num(x["val"]) for x in bot_nodes
+            if ("+" in x["val"] or "-" in x["val"] or x["val"] == "0")
+            and hdp_re.match(_norm_num(x["val"]))
             and score_max_cx + 25 < x["cx"] < n["x1"]
         ]
+        rows.append({
+            "home": top_teams[0] if top_teams else "Home",
+            "away": bot_teams[0] if bot_teams else "Away",
+            "hs": hs,
+            "as": as_,
+            "line_h": hdp_cands_top[0] if hdp_cands_top else "",
+            "line_a": hdp_cands_bot[0] if hdp_cands_bot else "",
+            "ou_line": m_ou.group(2),
+        })
+    return rows
 
-        ou_line = m_ou.group(2)
-        ou_res = grade_over_under(hs + as_, ou_line)
-        if ou_res:
-            ou_total += 1
-            if ou_res == "O":
-                ou_over_points += 1.0
-            elif ou_res == "O1/2":
-                ou_over_points += 0.5
-            elif ou_res == "P":
-                ou_over_points += 0.5
-            ou_details.append(f"{ou_res} {ou_line} ({hs}-{as_})")
 
-        if hdp_cands_top or hdp_cands_bot:
-            line_h = hdp_cands_top[0] if hdp_cands_top else ""
-            line_a = hdp_cands_bot[0] if hdp_cands_bot else ""
-            is_target_away = bool(tgt_low and (tgt_low in a_name.lower() or a_name.lower() in tgt_low) and tgt_low not in h_name.lower())
+def summarize_odds_outcomes_from_xml(xml_str, target_team=""):
+    """Bóc tách kèo Châu Á & Tài Xỉu từ màn hình 1x2|% và chấm Thắng/Thua kèo từng trận."""
+    match_rows = _extract_h2h_match_rows_from_xml(xml_str)
+    if not match_rows:
+        return "", ""
+
+    tgt_low = (target_team or "").strip().lower()
+    ah_details = []
+    ou_details = []
+    ah_points = 0.0
+    ah_total = 0
+    ou_over_points = 0.0
+    ou_total = 0
+
+    for mr in match_rows:
+        hs, as_ = mr["hs"], mr["as"]
+        if hs is None or as_ is None:
+            continue
+        h_name, a_name = mr["home"], mr["away"]
+        ou_line = mr["ou_line"]
+        if ou_line:
+            ou_res = grade_over_under(hs + as_, ou_line)
+            if ou_res:
+                ou_total += 1
+                if ou_res == "O":
+                    ou_over_points += 1.0
+                elif ou_res in ("O1/2", "P"):
+                    ou_over_points += 0.5
+                ou_details.append(f"{ou_res} {ou_line} ({hs}-{as_})")
+
+        line_h, line_a = mr["line_h"], mr["line_a"]
+        if line_h or line_a:
+            is_target_away = bool(
+                tgt_low
+                and (tgt_low in a_name.lower() or a_name.lower() in tgt_low)
+                and tgt_low not in h_name.lower()
+            )
             if is_target_away and line_a:
                 res_ah = grade_asian_handicap(as_, hs, line_a)
                 disp_line = line_a
@@ -511,9 +670,7 @@ def summarize_odds_outcomes_from_xml(xml_str, target_team=""):
                 ah_total += 1
                 if res_ah == "W":
                     ah_points += 1.0
-                elif res_ah == "W1/2":
-                    ah_points += 0.5
-                elif res_ah == "P":
+                elif res_ah in ("W1/2", "P"):
                     ah_points += 0.5
                 ah_details.append(f"{res_ah} {disp_line} ({hs}-{as_})")
 
@@ -528,35 +685,517 @@ def summarize_odds_outcomes_from_xml(xml_str, target_team=""):
     return ah_summary, ou_summary
 
 
-def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths):
-    """Trích xuất dự phòng hoàn toàn miễn phí từ XML hierarchy (không cần Gemini API key)."""
-    now_vn = datetime.now().strftime("%Y-%m-%d %H:%M")
+# ---------------------------------------------------------------------------
+# Structured per-section XML parsers (clean, noise-free football extraction)
+# ---------------------------------------------------------------------------
 
-    def stage_txt(prefix, limit=450):
-        texts = []
-        for k, xml_s in xml_by_stage.items():
-            if k.startswith(prefix):
-                texts.extend(parse_xml_texts(xml_s))
-        return _join_unique(texts, limit=limit)
+def _split_bookmaker_blocks(tokens):
+    blocks = []
+    cur = None
+    for t in tokens:
+        if t == "Not selected":
+            if cur:
+                blocks.append(cur)
+            cur = []
+        elif t == "Odds details":
+            if cur is not None:
+                blocks.append(cur)
+                cur = None
+        elif cur is not None:
+            if t != "Tham gia ngay":
+                cur.append(t)
+    if cur:
+        blocks.append(cur)
+    return blocks
 
-    all_top = parse_xml_texts(xml_by_stage.get("01_ty_le_1x2", "") or xml_by_stage.get("04_tong_quan_top", ""))
-    league = ""
-    for t in all_top[:6]:
-        if len(t) > 6 and not re.match(r"^\d{2}:\d{2}", t) and t not in (match_meta.get("home"), match_meta.get("away")):
-            league = t
+
+def _parse_league_from_texts(texts, match_meta=None):
+    if match_meta and match_meta.get("league"):
+        return str(match_meta["league"]).strip()
+    for i, t in enumerate(texts):
+        if t == "Diễn biến trận đấu" and i + 1 < len(texts):
+            cand = texts[i + 1]
+            if cand not in ("Tổng quan", "Trò chuyện", "Tỷ lệ cá cược", "Đội hình", "H2H"):
+                return cand
+    # Fallback: tìm chuỗi giải đấu có dấu '-' hoặc từ khóa Giải/League/Cup trước tab 'Tổng quan'
+    stop_idx = texts.index("Tổng quan") if "Tổng quan" in texts else min(len(texts), 20)
+    for t in texts[:stop_idx]:
+        if len(t) >= 8 and any(k in t.lower() for k in ("giải", "league", "cup", "championship", "liga", "serie", "bundesliga", "vòng", "bảng")):
+            if not _is_system_noise_text(t):
+                return t
+    return ""
+
+
+def _dedupe_odds_entries(entries, limit=3):
+    full = [e for e in entries if "→ Live:" in e]
+    if full:
+        return " | ".join(full[:limit])
+    return " | ".join(entries[:limit])
+
+
+def _parse_1x2_from_texts(texts):
+    blocks = _split_bookmaker_blocks(texts)
+    odd_re = re.compile(r"^\d+[.,]\d{2}$")
+    seen = []
+    for blk in blocks:
+        odds = [_norm_num(x) for x in blk if odd_re.match(x)]
+        if len(odds) >= 6:
+            entry = f"Mở: {odds[0]}/{odds[1]}/{odds[2]} → Live: {odds[3]}/{odds[4]}/{odds[5]}"
+        elif len(odds) >= 3:
+            entry = f"Mở: {odds[0]}/{odds[1]}/{odds[2]}"
+        else:
+            continue
+        if entry not in seen:
+            seen.append(entry)
+    return _dedupe_odds_entries(seen, limit=3)
+
+
+def _parse_ah_from_texts(texts):
+    blocks = _split_bookmaker_blocks(texts)
+    odd_re = re.compile(r"^\d+[.,]\d{2}$")
+    hdp_re = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?$")
+    seen = []
+    for blk in blocks:
+        pairs = []
+        for i, raw in enumerate(blk):
+            norm = _norm_num(raw)
+            is_hdp = (
+                not odd_re.match(raw)
+                and hdp_re.match(norm)
+                and ("+" in norm or "-" in norm or "/" in norm or norm == "0")
+            )
+            if not is_hdp:
+                continue
+            odd_val = ""
+            if i + 1 < len(blk) and odd_re.match(blk[i + 1]):
+                odd_val = _norm_num(blk[i + 1])
+            elif i - 1 >= 0 and odd_re.match(blk[i - 1]):
+                odd_val = _norm_num(blk[i - 1])
+            pairs.append((norm, odd_val))
+        if len(pairs) >= 4:
+            oh, oa, lh, la = pairs[0], pairs[1], pairs[2], pairs[3]
+            entry = f"Mở: {oh[0]} ({oh[1]}/{oa[1]}) → Live: {lh[0]} ({lh[1]}/{la[1]})"
+        elif len(pairs) >= 2:
+            oh, oa = pairs[0], pairs[1]
+            entry = f"Mở: {oh[0]} ({oh[1]}/{oa[1]})"
+        else:
+            continue
+        if entry not in seen:
+            seen.append(entry)
+    return _dedupe_odds_entries(seen, limit=3)
+
+
+def _parse_ou_from_texts(texts):
+    blocks = _split_bookmaker_blocks(texts)
+    odd_re = re.compile(r"^\d+[.,]\d{2}$")
+    line_re = re.compile(r"^\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?$")
+    seen = []
+    for blk in blocks:
+        triples = []
+        i = 0
+        while i + 2 < len(blk):
+            ln = _norm_num(blk[i])
+            o1, o2 = blk[i + 1], blk[i + 2]
+            if line_re.match(ln) and not odd_re.match(blk[i]) and odd_re.match(o1) and odd_re.match(o2):
+                triples.append((ln, _norm_num(o1), _norm_num(o2)))
+                i += 3
+            else:
+                i += 1
+        if len(triples) >= 2:
+            op, lv = triples[0], triples[1]
+            entry = f"Mở: {op[0]} (T:{op[1]}/X:{op[2]}) → Live: {lv[0]} (T:{lv[1]}/X:{lv[2]})"
+        elif len(triples) == 1:
+            op = triples[0]
+            entry = f"Mở: {op[0]} (T:{op[1]}/X:{op[2]})"
+        else:
+            continue
+        if entry not in seen:
+            seen.append(entry)
+    return _dedupe_odds_entries(seen, limit=3)
+
+
+def _slice_between(texts, start_markers, end_markers):
+    start_idx = -1
+    for i, t in enumerate(texts):
+        if any(m.lower() in t.lower() for m in start_markers):
+            start_idx = i + 1
             break
+    if start_idx < 0:
+        return []
+    end_idx = len(texts)
+    for j in range(start_idx, len(texts)):
+        if any(m.lower() == texts[j].lower() or (len(m) >= 6 and m.lower() in texts[j].lower()) for m in end_markers):
+            end_idx = j
+            break
+    return texts[start_idx:end_idx]
 
-    injuries_raw = stage_txt("05_tong_quan_chan_thuong", 500) or stage_txt("06_doi_hinh", 500)
-    xu_huong_full = stage_txt("07_h2h_xu_huong", 650)
-    goc_match = re.findall(r"(?:Dưới|Trên)\s*[\d.]+\s*phạt góc[^|]*", xu_huong_full, re.I)
-    the_match = re.findall(r"(?:Dưới|Trên)\s*[\d.]+\s*thẻ[^|]*", xu_huong_full, re.I)
 
+def _parse_overview_sections(texts_top, texts_bot):
+    """Bóc tách Thành tích 5T, BXH Mini, Chấn thương & treo giò, Sân & Thời tiết từ tab Tổng quan."""
+    combined = texts_top if len(texts_top) >= len(texts_bot) else texts_bot
+    # 1. Thành tích 5T
+    tt_src = texts_top if "Thành tích" in texts_top else texts_bot
+    tt_slice = _slice_between(tt_src, ["Thành tích"], ["Bảng xếp hạng", "Chấn thương", "Thông tin trận đấu"])
+    if not tt_slice and texts_bot:
+        # Chế độ nhanh chỉ chụp 05_tong_quan_chan_thuong (không chụp 04_tong_quan_top)
+        if "BT" in texts_bot and "Số điểm thua" in texts_bot:
+            idx_bt = texts_bot.index("BT")
+            tt_slice = texts_bot[max(0, idx_bt - 10):]
+            if "Bảng xếp hạng" in tt_slice:
+                tt_slice = tt_slice[:tt_slice.index("Bảng xếp hạng")]
+    tt_parts = []
+    form_letters = [x for x in tt_slice if x in ("W", "D", "L")]
+    if len(form_letters) >= 6:
+        mid = len(form_letters) // 2
+        tt_parts.append(f"Form: {''.join(form_letters[:mid])} vs {''.join(form_letters[mid:])}")
+    i = 0
+    while i < len(tt_slice):
+        tok = tt_slice[i]
+        if tok == "BT" and i + 2 < len(tt_slice):
+            v1, v2 = tt_slice[i + 1], tt_slice[i + 2]
+            if v1.isdigit() and v2.isdigit():
+                tt_parts.append(f"BT 5T: {v1} vs {v2}")
+                i += 3
+                continue
+            if "%" in v1 and "%" in v2:
+                tt_parts.append(f"Tỷ lệ ghi bàn: {v1} vs {v2}")
+                i += 3
+                continue
+        elif tok == "Số điểm thua" and i + 2 < len(tt_slice):
+            tt_parts.append(f"SBT 5T: {tt_slice[i+1]} vs {tt_slice[i+2]}")
+            i += 3
+            continue
+        elif tok == "VS":
+            vs_vals = [x for x in tt_slice[i + 1:i + 4] if "%" in x]
+            if vs_vals:
+                tt_parts.append(f"H2H 5T: {' / '.join(vs_vals)}")
+            break
+        i += 1
+    thanh_tich = " | ".join(tt_parts)
+
+    # 2. BXH Mini
+    bxh_src = texts_bot if "Bảng xếp hạng" in texts_bot else combined
+    bxh_slice = _slice_between(bxh_src, ["PTS"], ["Chấn thương", "Thông tin trận đấu", "BT", "Phạt đền"])
+    bxh_mini = _format_standings_tokens(bxh_slice, max_teams=4)
+
+    # 3. Chấn thương & treo giò
+    inj_slice = _slice_between(
+        texts_bot,
+        ["Chấn thương & treo giò", "Chấn thương hoặc treo giò"],
+        ["Thông tin trận đấu", "BT", "Phạt đền"],
+    )
+    chan_thuong = _format_injuries_tokens(inj_slice)
+
+    # 4. Sân & Thời tiết
+    venue_slice = _slice_between(
+        texts_bot,
+        ["Thông tin trận đấu"],
+        ["BT", "Phạt đền", "Đá hỏng phạt đền"],
+    )
+    venue_clean = [x for x in venue_slice if x not in ("-", "Thêm", "Odds details")]
+    if not venue_clean:
+        venue_clean = [
+            x for x in texts_bot
+            if any(k in x.lower() for k in ("stadium", "stadion", "arena", "sân vận động", "°c"))
+        ]
+    san_thoi_tiet = " | ".join(venue_clean[:6])
+    return thanh_tich, bxh_mini, chan_thuong, san_thoi_tiet
+
+
+def _format_injuries_tokens(tokens):
+    skip = {"Cầu thủ", "Lý do", "Ngày trở lại", "-", "Thêm", "Odds details"}
+    cleaned = [t for t in tokens if t not in skip and not re.match(r"^#\d+$", t)]
+    if not cleaned:
+        return ""
+    pairs = []
+    i = 0
+    while i < len(cleaned):
+        name = cleaned[i]
+        reason = cleaned[i + 1] if i + 1 < len(cleaned) else ""
+        if reason:
+            pairs.append(f"{name} ({reason})")
+            i += 2
+        else:
+            # Nếu token cuối bị cắt màn hình trùng lý do ở trên thì bỏ qua
+            if name not in ("Off the roster", "Chấn thương", "Treo giò"):
+                pairs.append(name)
+            i += 1
+    return " | ".join(pairs[:10])
+
+
+def _parse_trends_from_texts(texts_list):
+    """Bóc tách Xu hướng 10 trận (T-H-B, BT, SBT, Cầm bóng, Sút, Tài 2.5, BTTS, Góc, Thẻ)."""
+    best_slice = []
+    for texts in texts_list:
+        sl = _slice_between(
+            texts,
+            ["Xu hướng"],
+            ["Dấu chấm hiển thị", "Lịch sử đối kháng"],
+        )
+        if len(sl) > len(best_slice):
+            best_slice = sl
+    if not best_slice:
+        # Dự phòng khi danh sách text ngắn (hoặc đã cuộn qua tiêu đề 'Xu hướng')
+        joined_all = " | ".join(_norm_num(t) for texts in texts_list for t in texts)
+        goc_fb = re.findall(r"(?:Dưới|Trên)\s*[\d.]+\s*phạt góc[^|]*", joined_all, re.I)
+        the_fb = re.findall(r"(?:Dưới|Trên)\s*[\d.]+\s*thẻ[^|]*", joined_all, re.I)
+        return "", " | ".join(goc_fb[:2]), " | ".join(the_fb[:2])
+
+    metric_prefixes = (
+        "T-H-B", "Bàn thắng ghi", "Bàn thua", "Kiểm soát bóng", "Sút (trận)",
+        "Chuỗi thắng", "Chuỗi bất bại", "Trên ", "Dưới ", "Cả hai đội ghi bàn",
+    )
+
+    def _is_metric_label(tok):
+        return any(tok.startswith(p) for p in metric_prefixes)
+
+    skip = {"10 trận gần nhất", "Unchecked", "Checked", "Giải đấu này"}
+    filtered = [t for t in best_slice if t not in skip]
+
+    summary_parts = []
+    goc_parts = []
+    the_parts = []
+    i = 0
+    while i < len(filtered):
+        tok = filtered[i]
+        if _is_metric_label(tok):
+            vals = []
+            j = i + 1
+            while j < len(filtered) and not _is_metric_label(filtered[j]) and len(vals) < 2:
+                vals.append(_norm_num(filtered[j]))
+                j += 1
+            val_str = " vs ".join(vals) if vals else "-"
+            norm_lbl = _norm_num(tok)
+            if "phạt góc" in norm_lbl.lower():
+                goc_parts.append(f"{norm_lbl}: {val_str}")
+            elif "thẻ" in norm_lbl.lower():
+                the_parts.append(f"{norm_lbl}: {val_str}")
+            else:
+                short_lbl = norm_lbl.replace("Kiểm soát bóng (trận)", "Cầm bóng").replace("Bàn thắng ghi", "BT").replace("Bàn thua", "SBT").replace("Cả hai đội ghi bàn", "BTTS")
+                summary_parts.append(f"{short_lbl}: {val_str}")
+            i = j
+        else:
+            i += 1
+    return " | ".join(summary_parts), " | ".join(goc_parts), " | ".join(the_parts)
+
+
+def _parse_rest_days_from_xml(xml_str, fallback_texts, team_label):
+    nodes = parse_xml_nodes(xml_str, include_system=False) if xml_str else []
+    left_t = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_left_time") and n["val"]), "")
+    right_t = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_right_time") and n["val"]), "")
+    left_d = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_left_title_bottom") and n["val"]), "")
+    right_d = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_right_title_bottom") and n["val"]), "")
+    if left_t or right_t:
+        p1 = f"trước {left_t}" + (f" ({left_d})" if left_d else "") if left_t else ""
+        p2 = f"kế tiếp {right_t}" + (f" ({right_d})" if right_d else "") if right_t else ""
+        joined = " / ".join([p for p in (p1, p2) if p])
+        return f"{team_label}: {joined}" if team_label else joined
+
+    # Fallback theo text slice
+    sl = _slice_between(fallback_texts, ["Trận trước"], ["Gần đây"])
+    day_matches = [t for t in sl if re.search(r"\d+\s*(?:ngày|giờ)", t)]
+    if day_matches:
+        if len(day_matches) >= 2:
+            return f"{team_label}: trước {day_matches[0]} / kế tiếp {day_matches[1]}"
+        return f"{team_label}: {day_matches[0]}"
+    return ""
+
+
+def _parse_recent_section_summary(xml_str, fallback_texts, header_markers):
+    """Tóm tắt khối 'Lịch sử đối kháng' hoặc 'Gần đây' (W/D/L, TB bàn/trận và tỷ số các trận)."""
+    nodes = parse_xml_nodes(xml_str, include_system=False) if xml_str else []
+    parts = []
+    w_v = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_item_h2h_title_home_value") and n["val"]), "")
+    d_v = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_item_h2h_title_draw_value") and n["val"]), "")
+    l_v = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_item_h2h_title_away_value") and n["val"]), "")
+    pg_v = next((n["val"] for n in nodes if n["rid"].endswith(":id/tv_item_h2h_title_per_goal") and n["val"]), "")
+    if w_v or d_v or l_v:
+        parts.append(f"T:{w_v or 'x0'} H:{d_v or 'x0'} B:{l_v or 'x0'}")
+    if pg_v:
+        parts.append(_norm_num(pg_v))
+
+    match_rows = _extract_h2h_match_rows_from_xml(xml_str) if xml_str else []
+    for mr in match_rows[:5]:
+        if mr["hs"] is not None and mr["as"] is not None:
+            extra = []
+            if mr["line_h"]:
+                extra.append(f"AH:{mr['line_h']}")
+            if mr["ou_line"]:
+                extra.append(f"OU:{mr['ou_line']}")
+            suf = f" [{', '.join(extra)}]" if extra else ""
+            parts.append(f"{mr['home']} {mr['hs']}-{mr['as']} {mr['away']}{suf}")
+
+    if parts:
+        return " | ".join(parts)
+
+    # Fallback từ text list (khi parse offline raw_xml_texts.json)
+    sl = _slice_between(fallback_texts, header_markers, ["Knockout Phase"])
+    if not sl:
+        return ""
+    x_counts = [t for t in sl[:10] if re.match(r"^x\d+$", t)]
+    per_goal = [t for t in sl[:12] if "/trận" in t]
+    out = []
+    if x_counts:
+        out.append("T-H-B: " + "/".join(x_counts[:3]))
+    if per_goal:
+        out.append(_norm_num(per_goal[0]))
+    # Đọc các dòng trận đã kết thúc (có chữ 'Hết giờ')
+    for idx, t in enumerate(sl):
+        if t == "Hết giờ" and idx >= 2 and idx + 2 < len(sl):
+            chunk = " ".join(sl[max(0, idx - 3):min(len(sl), idx + 4)])
+            out.append(chunk)
+    return " | ".join(out[:6])
+
+
+def _format_standings_tokens(tokens, focus_teams=None, max_teams=8):
+    """Định dạng danh sách token sau dòng header '# Đội P T H B BT ± PTS' thành chuỗi BXH gọn đẹp."""
+    if not tokens:
+        return ""
+    rows = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        if tokens[i].isdigit() and 1 <= int(tokens[i]) <= 40 and i + 1 < n and re.search(r"[A-Za-zÀ-ỹ]", tokens[i + 1]):
+            rank = tokens[i]
+            team = tokens[i + 1]
+            j = i + 2
+            stats = []
+            while j < n and len(stats) < 7:
+                tok = tokens[j]
+                is_next_team = (
+                    tok.isdigit()
+                    and 1 <= int(tok) <= 40
+                    and j + 1 < n
+                    and re.search(r"[A-Za-zÀ-ỹ]", tokens[j + 1])
+                    and "points deducted" not in tokens[j + 1].lower()
+                    and len(stats) >= 4
+                    and (int(tok) == int(rank) + 1 or len(stats) >= 6)
+                )
+                if is_next_team:
+                    break
+                if re.match(r"^[+-]?\d+(?:-\d+)?$", tok):
+                    stats.append(tok)
+                    j += 1
+                else:
+                    break
+            if len(stats) >= 4:
+                rows.append((rank, team, stats))
+                i = j
+                continue
+        i += 1
+
+    if not rows:
+        return ""
+
+    focus_low = [t.lower() for t in (focus_teams or []) if t]
+    selected = []
+    used = set()
+    # Ưu tiên đưa 2 đội đang thi đấu lên đầu
+    for idx, r in enumerate(rows):
+        t_low = r[1].lower()
+        if any(f in t_low or t_low in f for f in focus_low):
+            selected.append(r)
+            used.add(idx)
+    for idx, r in enumerate(rows):
+        if len(selected) >= max_teams:
+            break
+        if idx not in used:
+            selected.append(r)
+            used.add(idx)
+
+    formatted = []
+    for rank, team, st in selected:
+        if len(st) >= 7:
+            formatted.append(f"#{rank} {team} ({st[0]}T {st[1]}-{st[2]}-{st[3]} BT:{st[4]} HS:{st[5]} {st[6]}đ)")
+        else:
+            formatted.append(f"#{rank} {team} ({' '.join(st[:-1])} {st[-1]}đ)")
+    return " | ".join(formatted)
+
+
+def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_stage=None):
+    """Trích xuất có cấu trúc, hoàn toàn sạch nhiễu từ XML Android (không cần Gemini API key)."""
+    now_vn = datetime.now().strftime("%Y-%m-%d %H:%M")
+    home = match_meta.get("home", "")
+    away = match_meta.get("away", "")
+
+    def get_texts(stage_key):
+        if texts_by_stage and stage_key in texts_by_stage:
+            return [t for t in texts_by_stage[stage_key] if not _is_system_noise_text(t)]
+        return parse_xml_texts(xml_by_stage.get(stage_key, ""))
+
+    t01 = get_texts("01_ty_le_1x2")
+    t02 = get_texts("02_keo_chau_a")
+    t03 = get_texts("03_tong_ban_thang")
+    t04 = get_texts("04_tong_quan_top")
+    t05 = get_texts("05_tong_quan_chan_thuong")
+    t06 = get_texts("06_doi_hinh")
+    t07 = get_texts("07_h2h_xu_huong")
+    t07b = get_texts("07b_h2h_xu_huong_duoi")
+    t08 = get_texts("08_h2h_lich_su_1x2")
+    t09 = get_texts("09_h2h_lich_su_keo")
+    t10 = get_texts("10_doi_nha_lich_ngay")
+    t11 = get_texts("11_doi_nha_gan_day_keo")
+    t12 = get_texts("12_doi_nha_san_nha_giai_keo")
+    t13 = get_texts("13_doi_khach_lich_ngay")
+    t14 = get_texts("14_doi_khach_gan_day_keo")
+    t15 = get_texts("15_doi_khach_san_khach_giai_keo")
+    t16 = get_texts("16_bang_xep_hang") or get_texts("14_bang_xep_hang")
+
+    league = _parse_league_from_texts(t01 or t02 or t04, match_meta=match_meta)
+    ty_le_1x2 = _parse_1x2_from_texts(t01)
+    keo_chau_a = _parse_ah_from_texts(t02)
+    keo_tai_xiu = _parse_ou_from_texts(t03)
+
+    thanh_tich_5t, bxh_mini, chan_thuong, san_thoi_tiet = _parse_overview_sections(t04, t05)
+    if not chan_thuong and t06:
+        inj_06 = _slice_between(t06, ["Chấn thương & treo giò", "Chấn thương hoặc treo giò"], ["BT", "Phạt đền"])
+        chan_thuong = _format_injuries_tokens(inj_06)
+    if not chan_thuong:
+        chan_thuong = "Không có thông tin chấn thương"
+
+    # Giai đoạn ghi bàn
+    gd_slice = _slice_between(t07 or t07b, ["Giai đoạn ghi điểm"], ["Xu hướng"])
+    season_str = next((x.strip("()") for x in gd_slice if re.search(r"20\d{2}", x)), "")
+    giai_doan_ghi_ban = f"Biểu đồ giai đoạn ghi bàn ({season_str})" if season_str else ("Đã chụp biểu đồ giai đoạn ghi bàn" if (t07 or t07b) else "")
+
+    # Xu hướng 10 trận + Góc + Thẻ (lấy từ chặng có đầy đủ dữ liệu nhất: 07b/08/09/07)
+    xu_huong_10t, xu_huong_goc, xu_huong_the = _parse_trends_from_texts([t07b, t08, t09, t07])
+
+    # H2H & Thắng/Thua kèo Châu Á + Tài Xỉu
     h2h_xml = xml_by_stage.get("09_h2h_lich_su_keo", "") or xml_by_stage.get("08_h2h_lich_su_1x2", "")
     home_keo_xml = xml_by_stage.get("11_doi_nha_gan_day_keo", "") or xml_by_stage.get("12_doi_nha_san_nha_giai_keo", "")
+    home_filter_xml = xml_by_stage.get("12_doi_nha_san_nha_giai_keo", "") or home_keo_xml
     away_keo_xml = xml_by_stage.get("14_doi_khach_gan_day_keo", "") or xml_by_stage.get("15_doi_khach_san_khach_giai_keo", "")
-    h2h_ah, h2h_ou = summarize_odds_outcomes_from_xml(h2h_xml, match_meta.get("home", ""))
-    home_ah, home_ou = summarize_odds_outcomes_from_xml(home_keo_xml, match_meta.get("home", ""))
-    away_ah, away_ou = summarize_odds_outcomes_from_xml(away_keo_xml, match_meta.get("away", ""))
+    away_filter_xml = xml_by_stage.get("15_doi_khach_san_khach_giai_keo", "") or away_keo_xml
+
+    h2h_ah, h2h_ou = summarize_odds_outcomes_from_xml(h2h_xml, home)
+    home_ah, home_ou = summarize_odds_outcomes_from_xml(home_keo_xml, home)
+    if not home_ah and home_filter_xml != home_keo_xml:
+        home_ah, home_ou = summarize_odds_outcomes_from_xml(home_filter_xml, home)
+    away_ah, away_ou = summarize_odds_outcomes_from_xml(away_keo_xml, away)
+    if not away_ah and away_filter_xml != away_keo_xml:
+        away_ah, away_ou = summarize_odds_outcomes_from_xml(away_filter_xml, away)
+
+    h2h_summary = _parse_recent_section_summary(h2h_xml, t09 or t08, ["Lịch sử đối kháng"])
+    home_recent_summary = _parse_recent_section_summary(home_filter_xml, t12 or t11 or t10, ["Gần đây"])
+    away_recent_summary = _parse_recent_section_summary(away_filter_xml, t15 or t14 or t13, ["Gần đây"])
+
+    # Mật độ ngày nghỉ (hoạt động cả chế độ Nhanh lẫn Đầy đủ)
+    rest_home = _parse_rest_days_from_xml(
+        xml_by_stage.get("10_doi_nha_lich_ngay", "") or xml_by_stage.get("11_doi_nha_gan_day_keo", ""),
+        t10 or t11,
+        home or "Đội nhà",
+    )
+    rest_away = _parse_rest_days_from_xml(
+        xml_by_stage.get("13_doi_khach_lich_ngay", "") or xml_by_stage.get("14_doi_khach_gan_day_keo", ""),
+        t13 or t14,
+        away or "Đội khách",
+    )
+    mat_do_nghi = " | ".join([x for x in (rest_home, rest_away) if x])
+
+    # Bảng xếp hạng đầy đủ
+    bxh_slice = _slice_between(t16, ["PTS"], ["Knockout Phase"])
+    du_lieu_bxh = _format_standings_tokens(bxh_slice, focus_teams=[home, away], max_teams=8)
 
     row = {k: "" for k in LDPLAYER_COLUMNS}
     row.update({
@@ -564,34 +1203,30 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths):
         "Giai_Dau": league,
         "Tran_Dau": match_meta.get("tran_dau", ""),
         "Gio_Da": match_meta.get("time_status", ""),
-        "Ty_Le_1X2": stage_txt("01_ty_le_1x2", 380),
-        "Keo_Chau_A": stage_txt("02_keo_chau_a", 380),
-        "Keo_Tai_Xiu": stage_txt("03_tong_ban_thang", 380),
-        "Thanh_Tich_5T": stage_txt("04_tong_quan_top", 380),
-        "BXH_Mini": stage_txt("04_tong_quan_top", 250),
-        "Chan_Thuong_Treo_Gio": injuries_raw,
-        "San_Thoi_Tiet": stage_txt("05_tong_quan_chan_thuong", 220),
-        "Giai_Doan_Ghi_Ban": stage_txt("07_h2h_xu_huong", 300),
-        "Xu_Huong_10T_Tong_Hop": xu_huong_full,
-        "Xu_Huong_Goc_10T": " | ".join(goc_match) if goc_match else "",
-        "Xu_Huong_The_10T": " | ".join(the_match) if the_match else "",
-        "H2H_Doi_Khang": stage_txt("09_h2h_lich_su_keo", 450) or stage_txt("08_h2h_lich_su_1x2", 450),
+        "Ty_Le_1X2": ty_le_1x2,
+        "Keo_Chau_A": keo_chau_a,
+        "Keo_Tai_Xiu": keo_tai_xiu,
+        "Thanh_Tich_5T": thanh_tich_5t,
+        "BXH_Mini": bxh_mini,
+        "Chan_Thuong_Treo_Gio": chan_thuong,
+        "San_Thoi_Tiet": san_thoi_tiet,
+        "Giai_Doan_Ghi_Ban": giai_doan_ghi_ban,
+        "Xu_Huong_10T_Tong_Hop": xu_huong_10t,
+        "Xu_Huong_Goc_10T": xu_huong_goc,
+        "Xu_Huong_The_10T": xu_huong_the,
+        "H2H_Doi_Khang": h2h_summary,
         "Thang_Thua_Keo_H2H": h2h_ah,
         "Thang_Thua_Tai_Xiu_H2H": h2h_ou,
-        "Mat_Do_Nghi_Nha_Khach": _join_unique(
-            parse_xml_texts(xml_by_stage.get("10_doi_nha_lich_ngay", ""))[:18]
-            + parse_xml_texts(xml_by_stage.get("13_doi_khach_lich_ngay", ""))[:18],
-            380,
-        ),
-        "Phong_Do_San_Nha_Giai": stage_txt("12_doi_nha_san_nha_giai_keo", 450) or stage_txt("11_doi_nha_gan_day_keo", 450),
+        "Mat_Do_Nghi_Nha_Khach": mat_do_nghi,
+        "Phong_Do_San_Nha_Giai": home_recent_summary,
         "Thang_Thua_Keo_Nha": home_ah,
         "Thang_Thua_Tai_Xiu_Nha": home_ou,
-        "Phong_Do_San_Khach_Giai": stage_txt("15_doi_khach_san_khach_giai_keo", 450) or stage_txt("14_doi_khach_gan_day_keo", 450),
+        "Phong_Do_San_Khach_Giai": away_recent_summary,
         "Thang_Thua_Keo_Khach": away_ah,
         "Thang_Thua_Tai_Xiu_Khach": away_ou,
-        "Du_Lieu_BXH": stage_txt("16_bang_xep_hang", 480) or stage_txt("14_bang_xep_hang", 480),
-        "Tom_Tat_Nhan_Dinh_AI": "Chưa bật GEMINI_API_KEY — đã lưu đầy đủ XML + bộ ảnh để AI phân tích.",
-        "Nguon_Trich_Xuat": "Android XML (uiautomator2)",
+        "Du_Lieu_BXH": du_lieu_bxh,
+        "Tom_Tat_Nhan_Dinh_AI": "Đã bóc tách chuẩn từ XML AiScore (thêm GEMINI_API_KEY nếu muốn AI Vision đọc thêm biểu đồ).",
+        "Nguon_Trich_Xuat": "Android XML (AiScore Structured)",
         "So_Anh_Da_Chup": len(screenshot_paths),
         "Thu_Muc_Anh": os.path.dirname(screenshot_paths[0]) if screenshot_paths else "",
     })
@@ -704,9 +1339,9 @@ class LDPlayerAiScoreCollector:
             labels = [labels]
         for lbl in labels:
             for selector in (
-                {"text": lbl},
-                {"textContains": lbl},
-                {"descriptionContains": lbl},
+                {"packageName": AISCORE_PKG, "text": lbl},
+                {"packageName": AISCORE_PKG, "textContains": lbl},
+                {"packageName": AISCORE_PKG, "descriptionContains": lbl},
             ):
                 el = self.d(**selector)
                 if el.exists(timeout=timeout):
@@ -715,9 +1350,30 @@ class LDPlayerAiScoreCollector:
                     return True
         return False
 
+    def _tap_h2h_subtab(self, label, wait_after=0.45):
+        """Chuyển sub-tab bên trong H2H (Bình chọn / H2H / Đội nhà / Đội khách) chính xác qua tab_layout."""
+        if not label:
+            return False
+        tab_bar = self.d(resourceId=f"{AISCORE_PKG}:id/tab_layout")
+        if tab_bar.exists(timeout=0.9):
+            for sel in ({"text": label}, {"textContains": label[:10]}):
+                child = tab_bar.child(**sel)
+                if child.exists(timeout=0.5):
+                    child.click()
+                    time.sleep(wait_after)
+                    return True
+        return self._tap_text([label, label[:10]], timeout=0.6, wait_after=wait_after)
+
     def _check_checkbox_if_needed(self, label):
-        el = self.d(textContains=label)
+        rid = ""
+        if label in ("Sân nhà", "Sân khách"):
+            rid = f"{AISCORE_PKG}:id/cb_item_h2h_team"
+        elif label == "Giải đấu này":
+            rid = f"{AISCORE_PKG}:id/cb_item_h2h_comp"
+        el = self.d(resourceId=rid) if rid else self.d(packageName=AISCORE_PKG, textContains=label)
         if not el.exists(timeout=0.7):
+            el = self.d(packageName=AISCORE_PKG, textContains=label)
+        if not el.exists(timeout=0.6):
             return False
         info = el.info
         if not info.get("checked", False):
@@ -726,20 +1382,26 @@ class LDPlayerAiScoreCollector:
         return True
 
     def _ensure_odds_toggle(self, want_on=True, cached_xml=None):
-        """Đảm bảo nút '1x2 | %' đang ở đúng trạng thái BẬT (hiện kèo Châu Á + Tài Xỉu) hoặc TẮT."""
-        cur_xml = cached_xml if cached_xml is not None else self.d.dump_hierarchy(compressed=True)
-        if _is_odds_view_active(cur_xml) == want_on:
+        """Đảm bảo nút '1x2 | %' (com.onesports.score:id/view_odds) ở đúng trạng thái BẬT/TẮT."""
+        btn = self.d(resourceId=f"{AISCORE_PKG}:id/view_odds")
+        if not btn.exists(timeout=0.6):
+            # Nếu chưa thấy nút view_odds trên màn hình, cuộn nhẹ xuống 1 lần để lộ ra
+            self._swipe_down(0.32)
+            btn = self.d(resourceId=f"{AISCORE_PKG}:id/view_odds")
+        if not btn.exists(timeout=0.7):
+            return False
+        is_on = bool(btn.info.get("selected", False))
+        if is_on == want_on:
             return True
-        if self._tap_text(["1x2 | %", "1x2", "%"], timeout=0.7, wait_after=0.35):
-            after_xml = self.d.dump_hierarchy(compressed=True)
-            if _is_odds_view_active(after_xml) == want_on:
-                return True
-        if self._tap_text(["%"], timeout=0.6, wait_after=0.35):
-            return _is_odds_view_active(self.d.dump_hierarchy(compressed=True)) == want_on
-        return False
+        btn.click()
+        time.sleep(0.55)
+        try:
+            return bool(btn.info.get("selected", False)) == want_on
+        except Exception:
+            return True
 
     def _capture(self, out_dir, stage_name, xml_map, img_paths):
-        xml_str = self.d.dump_hierarchy(compressed=True)
+        xml_str = self.d.dump_hierarchy(compressed=False)
         xml_map[stage_name] = xml_str
         img_path = os.path.join(out_dir, f"{stage_name}.png")
         self.d.screenshot(img_path)
@@ -751,13 +1413,46 @@ class LDPlayerAiScoreCollector:
         cx = int(self.width * 0.5)
         y1 = int(self.height * 0.78)
         y2 = int(self.height * (0.78 - ratio))
-        self.d.swipe(cx, y1, cx, max(120, y2), duration=0.22)
+        self.d.swipe(cx, y1, cx, max(160, y2), duration=0.22)
+        time.sleep(0.35)
+
+    def _swipe_tabs_horizontal(self, direction="left"):
+        """Vuốt chính xác dọc theo thanh tab trên cùng (dù header đang mở rộng hay thu gọn)."""
+        tab_y = int(self.height * 0.255)
+        tab_el = self.d(resourceId=f"{AISCORE_PKG}:id/tv_tab_fixed_title")
+        if tab_el.exists(timeout=0.5):
+            try:
+                b = tab_el.info.get("bounds") or {}
+                top, bot = int(b.get("top", 0)), int(b.get("bottom", 0))
+                if bot > top:
+                    tab_y = (top + bot) // 2
+            except Exception:
+                pass
+        if direction == "left":
+            self.d.swipe(int(self.width * 0.88), tab_y, int(self.width * 0.14), tab_y, duration=0.22)
+        else:
+            self.d.swipe(int(self.width * 0.14), tab_y, int(self.width * 0.88), tab_y, duration=0.22)
         time.sleep(0.35)
 
     def _swipe_tabs_left(self):
-        y = int(self.height * 0.255)
-        self.d.swipe(int(self.width * 0.85), y, int(self.width * 0.20), y, duration=0.22)
-        time.sleep(0.35)
+        self._swipe_tabs_horizontal("left")
+
+    def _tap_top_tab(self, labels, wait_after=0.45):
+        """Bấm chính xác vào tab trên thanh tv_tab_fixed_title (tự vuốt ngang thanh tab nếu bị khuất)."""
+        if isinstance(labels, str):
+            labels = [labels]
+        for attempt in range(3):
+            for lbl in labels:
+                el = self.d(resourceId=f"{AISCORE_PKG}:id/tv_tab_fixed_title", text=lbl)
+                if el.exists(timeout=0.45):
+                    el.click()
+                    time.sleep(wait_after)
+                    return True
+            if attempt == 0:
+                self._swipe_tabs_horizontal("left")
+            elif attempt == 1:
+                self._swipe_tabs_horizontal("right")
+        return self._tap_text(labels, timeout=0.6, wait_after=wait_after)
 
     def _ensure_aiscore_favorites(self):
         cur = self.d.app_current() or {}
@@ -767,13 +1462,13 @@ class LDPlayerAiScoreCollector:
             if adb_path:
                 res = _run_quiet([adb_path, "shell", "pm", "list", "packages"])
                 for line in res.stdout.splitlines():
-                    if "aiscore" in line.lower():
+                    if "aiscore" in line.lower() or "onesports.score" in line.lower():
                         pkg_name = line.split(":", 1)[-1].strip()
                         self.d.app_start(pkg_name)
                         time.sleep(2.5)
                         break
 
-        self._tap_text(["Theo dõi", "Yêu thích", "Favorites", "Following"], timeout=1.5, wait_after=0.5)
+        self._tap_text(["Thích", "Theo dõi", "Yêu thích", "Favorites", "Following"], timeout=1.5, wait_after=0.5)
 
     def collect_favorites(
         self,
@@ -820,7 +1515,7 @@ class LDPlayerAiScoreCollector:
             while captured_count < max_matches and scroll_attempts < 6:
                 if self.stop_check():
                     break
-                fav_xml = self.d.dump_hierarchy(compressed=True)
+                fav_xml = self.d.dump_hierarchy(compressed=False)
                 visible_matches = parse_favorites_from_xml(fav_xml)
                 progressed = False
 
@@ -870,7 +1565,7 @@ class LDPlayerAiScoreCollector:
         away = match_meta.get("away", "")
 
         # Chặng 1: Tỷ lệ cá cược (1X2 / Kèo châu Á / Tổng bàn thắng)
-        if self._tap_text(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], timeout=1.0):
+        if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"]):
             self._tap_text(["1 X 2", "1X2"], timeout=0.6)
             self._capture(match_dir, "01_ty_le_1x2", xml_map, img_paths)
             if self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=0.8):
@@ -879,20 +1574,26 @@ class LDPlayerAiScoreCollector:
                 self._capture(match_dir, "03_tong_ban_thang", xml_map, img_paths)
 
         # Chặng 2: Tổng quan (Chấn thương & Sân/Thời tiết; chế độ Đầy đủ chụp thêm top)
-        if self._tap_text(["Tổng quan", "Overview"], timeout=1.0):
+        if self._tap_top_tab(["Tổng quan", "Overview"]):
             if not fast_mode:
                 self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
             self._swipe_down(0.58)
             self._capture(match_dir, "05_tong_quan_chan_thuong", xml_map, img_paths)
 
         # Chặng 3: Đội hình (chế độ Đầy đủ hoặc nếu cần kiểm tra ra sân)
-        if not fast_mode and self._tap_text(["Đội hình", "Lineups"], timeout=1.0):
+        if not fast_mode and self._tap_top_tab(["Đội hình", "Lineups"]):
             self._capture(match_dir, "06_doi_hinh", xml_map, img_paths)
 
-        # Chặng 4: H2H -> H2H (Xu hướng 10T + Lịch sử đối kháng kèo 1x2|%)
-        if self._tap_text(["H2H"], timeout=1.0):
-            self._capture(match_dir, "07_h2h_xu_huong", xml_map, img_paths)
-            self._swipe_down(0.60)
+        # Chặng 4: H2H -> H2H (Xu hướng 10T + Góc/Thẻ + Lịch sử đối kháng kèo 1x2|%)
+        if self._tap_top_tab(["H2H"]):
+            # Chờ dữ liệu H2H tải xong trước khi vuốt
+            self.d(packageName=AISCORE_PKG, text="Xu hướng").exists(timeout=1.6)
+            if not fast_mode:
+                self._capture(match_dir, "07_h2h_xu_huong", xml_map, img_paths)
+            # Vuốt vừa đủ để lộ trọn khối Xu hướng 10T (Trên 2.5, BTTS, Thẻ, Phạt góc)
+            self._swipe_down(0.52)
+            self._capture(match_dir, "07b_h2h_xu_huong_duoi", xml_map, img_paths)
+            self._swipe_down(0.45)
             if not fast_mode:
                 x8 = self._capture(match_dir, "08_h2h_lich_su_1x2", xml_map, img_paths)
                 self._ensure_odds_toggle(want_on=True, cached_xml=x8)
@@ -900,30 +1601,24 @@ class LDPlayerAiScoreCollector:
                 self._ensure_odds_toggle(want_on=True)
             self._capture(match_dir, "09_h2h_lich_su_keo", xml_map, img_paths)
 
-            # Chặng 5: H2H -> Đội nhà (Kèo 1x2|% toàn bộ 6 trận + Sân nhà + Giải đấu này)
-            if home and self._tap_text([home, home[:8]], timeout=0.9):
+            # Chặng 5: H2H -> Đội nhà (Mật độ ngày nghỉ + Kèo 1x2|% 6 trận + Sân nhà + Giải đấu này)
+            if home and self._tap_h2h_subtab(home):
                 if not fast_mode:
-                    x10 = self._capture(match_dir, "10_doi_nha_lich_ngay", xml_map, img_paths)
-                    self._swipe_down(0.28)
-                    self._ensure_odds_toggle(want_on=True, cached_xml=x10)
-                else:
-                    self._swipe_down(0.26)
-                    self._ensure_odds_toggle(want_on=True)
+                    self._capture(match_dir, "10_doi_nha_lich_ngay", xml_map, img_paths)
+                self._swipe_down(0.32)
+                self._ensure_odds_toggle(want_on=True)
                 self._capture(match_dir, "11_doi_nha_gan_day_keo", xml_map, img_paths)
                 self._check_checkbox_if_needed("Sân nhà")
                 self._check_checkbox_if_needed("Giải đấu này")
                 self._ensure_odds_toggle(want_on=True)
                 self._capture(match_dir, "12_doi_nha_san_nha_giai_keo", xml_map, img_paths)
 
-            # Chặng 6: H2H -> Đội khách (Kèo 1x2|% toàn bộ 6 trận + Sân khách + Giải đấu này)
-            if away and self._tap_text([away, away[:8]], timeout=0.9):
+            # Chặng 6: H2H -> Đội khách (Mật độ ngày nghỉ + Kèo 1x2|% 6 trận + Sân khách + Giải đấu này)
+            if away and self._tap_h2h_subtab(away):
                 if not fast_mode:
-                    x13 = self._capture(match_dir, "13_doi_khach_lich_ngay", xml_map, img_paths)
-                    self._swipe_down(0.28)
-                    self._ensure_odds_toggle(want_on=True, cached_xml=x13)
-                else:
-                    self._swipe_down(0.26)
-                    self._ensure_odds_toggle(want_on=True)
+                    self._capture(match_dir, "13_doi_khach_lich_ngay", xml_map, img_paths)
+                self._swipe_down(0.32)
+                self._ensure_odds_toggle(want_on=True)
                 self._capture(match_dir, "14_doi_khach_gan_day_keo", xml_map, img_paths)
                 self._check_checkbox_if_needed("Sân khách")
                 self._check_checkbox_if_needed("Giải đấu này")
@@ -931,10 +1626,8 @@ class LDPlayerAiScoreCollector:
                 self._capture(match_dir, "15_doi_khach_san_khach_giai_keo", xml_map, img_paths)
 
         # Chặng 7: Bảng xếp hạng
-        if not self._tap_text(["Bảng xếp hạng", "BXH", "Standings"], timeout=0.8):
-            self._swipe_tabs_left()
-            self._tap_text(["Bảng xếp hạng", "BXH", "Standings"], timeout=0.9)
-        self._capture(match_dir, "16_bang_xep_hang", xml_map, img_paths)
+        if self._tap_top_tab(["Bảng xếp hạng", "BXH", "Standings"]):
+            self._capture(match_dir, "16_bang_xep_hang", xml_map, img_paths)
 
         with open(os.path.join(match_dir, "raw_xml_texts.json"), "w", encoding="utf-8") as f:
             json.dump(
