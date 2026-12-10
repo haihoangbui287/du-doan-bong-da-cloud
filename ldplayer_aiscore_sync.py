@@ -13,13 +13,16 @@ Kết hợp đọc cây XML Android (uiautomator2) + chụp ảnh màn hình + t
 (google.genai), rồi đồng bộ vào khối [SECTION:AISCORE_LDPLAYER] trong sheet Fair_Odds_Python.
 """
 
+import argparse
 import json
 import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import requests
 
@@ -27,6 +30,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CAPTURES_DIR = os.path.join(BASE_DIR, "ldplayer_captures")
 GEMINI_KEY_FILE = os.path.join(BASE_DIR, "gemini_api_key.txt")
 LDPLAYER_CACHE_FILE = os.path.join(BASE_DIR, "ldplayer_cache.json")
+WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 
 DEFAULT_SHEET_NAME = "Fair_Odds_Python"
 LDPLAYER_SECTION_ID = "AISCORE_LDPLAYER"
@@ -82,6 +86,23 @@ def resolve_gemini_api_key(explicit_key=""):
     if os.path.exists(GEMINI_KEY_FILE):
         try:
             with open(GEMINI_KEY_FILE, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return ""
+
+
+def resolve_webapp_url(cli_url=""):
+    if cli_url and cli_url.strip():
+        return cli_url.strip()
+    env_url = os.environ.get("WEBAPP_URL", "").strip()
+    if env_url:
+        return env_url
+    if os.path.exists(WEBAPP_FILE):
+        try:
+            with open(WEBAPP_FILE, "r", encoding="utf-8") as f:
                 val = f.read().strip()
                 if val:
                     return val
@@ -678,7 +699,7 @@ class LDPlayerAiScoreCollector:
         self.height = int(info.get("displayHeight") or 1280)
         return serial
 
-    def _tap_text(self, labels, timeout=1.5):
+    def _tap_text(self, labels, timeout=1.0, wait_after=0.35):
         if isinstance(labels, str):
             labels = [labels]
         for lbl in labels:
@@ -690,61 +711,58 @@ class LDPlayerAiScoreCollector:
                 el = self.d(**selector)
                 if el.exists(timeout=timeout):
                     el.click()
-                    time.sleep(0.8)
+                    time.sleep(wait_after)
                     return True
         return False
 
     def _check_checkbox_if_needed(self, label):
         el = self.d(textContains=label)
-        if not el.exists(timeout=1.0):
+        if not el.exists(timeout=0.7):
             return False
         info = el.info
         if not info.get("checked", False):
             el.click()
-            time.sleep(0.9)
+            time.sleep(0.45)
         return True
 
-    def _ensure_odds_toggle(self, want_on=True):
+    def _ensure_odds_toggle(self, want_on=True, cached_xml=None):
         """Đảm bảo nút '1x2 | %' đang ở đúng trạng thái BẬT (hiện kèo Châu Á + Tài Xỉu) hoặc TẮT."""
-        cur_xml = self.d.dump_hierarchy(compressed=False)
+        cur_xml = cached_xml if cached_xml is not None else self.d.dump_hierarchy(compressed=True)
         if _is_odds_view_active(cur_xml) == want_on:
             return True
-        if self._tap_text(["1x2 | %", "1x2", "%"], timeout=0.9):
-            time.sleep(0.5)
-            after_xml = self.d.dump_hierarchy(compressed=False)
+        if self._tap_text(["1x2 | %", "1x2", "%"], timeout=0.7, wait_after=0.35):
+            after_xml = self.d.dump_hierarchy(compressed=True)
             if _is_odds_view_active(after_xml) == want_on:
                 return True
-        # Nếu toggle gồm 2 phần tách biệt '1x2' và '%', thử bấm phần '%'
-        if self._tap_text(["%"], timeout=0.7):
-            time.sleep(0.5)
-            return _is_odds_view_active(self.d.dump_hierarchy(compressed=False)) == want_on
+        if self._tap_text(["%"], timeout=0.6, wait_after=0.35):
+            return _is_odds_view_active(self.d.dump_hierarchy(compressed=True)) == want_on
         return False
 
     def _capture(self, out_dir, stage_name, xml_map, img_paths):
-        xml_str = self.d.dump_hierarchy(compressed=False)
+        xml_str = self.d.dump_hierarchy(compressed=True)
         xml_map[stage_name] = xml_str
         img_path = os.path.join(out_dir, f"{stage_name}.png")
         self.d.screenshot(img_path)
         img_paths.append(img_path)
-        time.sleep(0.35)
+        time.sleep(0.10)
+        return xml_str
 
     def _swipe_down(self, ratio=0.52):
         cx = int(self.width * 0.5)
         y1 = int(self.height * 0.78)
         y2 = int(self.height * (0.78 - ratio))
-        self.d.swipe(cx, y1, cx, max(120, y2), duration=0.35)
-        time.sleep(0.8)
+        self.d.swipe(cx, y1, cx, max(120, y2), duration=0.22)
+        time.sleep(0.35)
 
     def _swipe_tabs_left(self):
         y = int(self.height * 0.255)
-        self.d.swipe(int(self.width * 0.85), y, int(self.width * 0.20), y, duration=0.3)
-        time.sleep(0.6)
+        self.d.swipe(int(self.width * 0.85), y, int(self.width * 0.20), y, duration=0.22)
+        time.sleep(0.35)
 
     def _ensure_aiscore_favorites(self):
         cur = self.d.app_current() or {}
         pkg = cur.get("package", "")
         if "score" not in pkg.lower():
-            # Tìm package AiScore đã cài
             adb_path, _ = find_ldplayer_tools()
             if adb_path:
                 res = _run_quiet([adb_path, "shell", "pm", "list", "packages"])
@@ -752,123 +770,160 @@ class LDPlayerAiScoreCollector:
                     if "aiscore" in line.lower():
                         pkg_name = line.split(":", 1)[-1].strip()
                         self.d.app_start(pkg_name)
-                        time.sleep(3.5)
+                        time.sleep(2.5)
                         break
 
-        self._tap_text(["Theo dõi", "Yêu thích", "Favorites", "Following"], timeout=2.0)
-        time.sleep(1.0)
+        self._tap_text(["Theo dõi", "Yêu thích", "Favorites", "Following"], timeout=1.5, wait_after=0.5)
 
-    def collect_favorites(self, max_matches=10, gemini_api_key=""):
+    def collect_favorites(
+        self,
+        max_matches=10,
+        gemini_api_key="",
+        fast_mode=True,
+        on_match_done=None,
+    ):
         self.connect()
         self._ensure_aiscore_favorites()
 
         seen_keys = set()
         rows_out = []
+        state_lock = threading.Lock()
         os.makedirs(CAPTURES_DIR, exist_ok=True)
         scroll_attempts = 0
+        captured_count = 0
+        has_gemini = bool(resolve_gemini_api_key(gemini_api_key))
 
-        while len(rows_out) < max_matches and scroll_attempts < 6:
-            if self.stop_check():
-                break
-            fav_xml = self.d.dump_hierarchy(compressed=False)
-            visible_matches = parse_favorites_from_xml(fav_xml)
-            progressed = False
-
-            for m in visible_matches:
-                if self.stop_check() or len(rows_out) >= max_matches:
-                    break
-                key = m["tran_dau"].lower()
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                progressed = True
-
-                self.log_cb(f"Đang mở trận Yêu thích ({len(rows_out) + 1}/{max_matches}): {m['tran_dau']}")
-                self.d.click(m["tap_x"], m["tap_y"])
-                time.sleep(1.8)
-
-                safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", m["tran_dau"])[:50].strip("_")
-                folder_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe_slug}"
-                match_dir = os.path.join(CAPTURES_DIR, folder_name)
-                os.makedirs(match_dir, exist_ok=True)
-
-                xml_map, img_paths = self._walk_match_7_stages(m, match_dir)
-                self.d.press("back")
-                time.sleep(1.2)
-
-                if resolve_gemini_api_key(gemini_api_key):
-                    try:
-                        self.log_cb(f"Đang đọc {len(img_paths)} ảnh bằng Gemini Vision: {m['tran_dau']}")
-                        row = extract_with_gemini_vision(img_paths, match_meta=m, api_key=gemini_api_key)
-                    except Exception as ex:
-                        self.log_cb(f"Gemini Vision lỗi ({ex}), chuyển sang đọc XML cho {m['tran_dau']}")
-                        row = extract_from_xml_dumps(m, xml_map, img_paths)
-                        row["Tom_Tat_Nhan_Dinh_AI"] = f"Lỗi Gemini Vision: {ex}"
-                else:
+        def _process_match(m, xml_map, img_paths):
+            if has_gemini:
+                try:
+                    self.log_cb(f"Đang đọc {len(img_paths)} ảnh (Gemini Vision): {m['tran_dau']}")
+                    row = extract_with_gemini_vision(img_paths, match_meta=m, api_key=gemini_api_key)
+                except Exception as ex:
+                    self.log_cb(f"Gemini Vision lỗi ({ex}), dùng XML cho {m['tran_dau']}")
                     row = extract_from_xml_dumps(m, xml_map, img_paths)
-
-                rows_out.append(row)
-
-            if not progressed:
-                scroll_attempts += 1
+                    row["Tom_Tat_Nhan_Dinh_AI"] = f"Lỗi Gemini Vision: {ex}"
             else:
-                scroll_attempts = 0
-            self._swipe_down(0.55)
+                row = extract_from_xml_dumps(m, xml_map, img_paths)
+
+            with state_lock:
+                rows_out.append(row)
+                snapshot = list(rows_out)
+            if on_match_done:
+                try:
+                    on_match_done(row, snapshot)
+                except Exception as cb_ex:
+                    self.log_cb(f"Cảnh báo đồng bộ sau trận {m['tran_dau']}: {cb_ex}")
+            return row
+
+        futures = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            while captured_count < max_matches and scroll_attempts < 6:
+                if self.stop_check():
+                    break
+                fav_xml = self.d.dump_hierarchy(compressed=True)
+                visible_matches = parse_favorites_from_xml(fav_xml)
+                progressed = False
+
+                for m in visible_matches:
+                    if self.stop_check() or captured_count >= max_matches:
+                        break
+                    key = m["tran_dau"].lower()
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    progressed = True
+                    captured_count += 1
+
+                    mode_lbl = "Nhanh" if fast_mode else "Đầy đủ"
+                    self.log_cb(f"[{mode_lbl}] Đang chụp trận ({captured_count}/{max_matches}): {m['tran_dau']}")
+                    self.d.click(m["tap_x"], m["tap_y"])
+                    time.sleep(1.1)
+
+                    safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", m["tran_dau"])[:50].strip("_")
+                    folder_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe_slug}"
+                    match_dir = os.path.join(CAPTURES_DIR, folder_name)
+                    os.makedirs(match_dir, exist_ok=True)
+
+                    xml_map, img_paths = self._walk_match_7_stages(m, match_dir, fast_mode=fast_mode)
+                    self.d.press("back")
+                    time.sleep(0.6)
+
+                    # Xử lý AI/XML & tự đẩy Google Sheet song song ngay khi LDPlayer chuyển sang trận tiếp theo
+                    futures.append(pool.submit(_process_match, m, xml_map, img_paths))
+
+                if not progressed:
+                    scroll_attempts += 1
+                else:
+                    scroll_attempts = 0
+                if captured_count < max_matches and not self.stop_check():
+                    self._swipe_down(0.55)
+
+            for fut in futures:
+                fut.result()
 
         return rows_out
 
-    def _walk_match_7_stages(self, match_meta, match_dir):
+    def _walk_match_7_stages(self, match_meta, match_dir, fast_mode=True):
         xml_map = {}
         img_paths = []
         home = match_meta.get("home", "")
         away = match_meta.get("away", "")
 
         # Chặng 1: Tỷ lệ cá cược (1X2 / Kèo châu Á / Tổng bàn thắng)
-        if self._tap_text(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], timeout=1.5):
-            self._tap_text(["1 X 2", "1X2"], timeout=0.8)
+        if self._tap_text(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], timeout=1.0):
+            self._tap_text(["1 X 2", "1X2"], timeout=0.6)
             self._capture(match_dir, "01_ty_le_1x2", xml_map, img_paths)
-            if self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=1.0):
+            if self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=0.8):
                 self._capture(match_dir, "02_keo_chau_a", xml_map, img_paths)
-            if self._tap_text(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], timeout=1.0):
+            if self._tap_text(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], timeout=0.8):
                 self._capture(match_dir, "03_tong_ban_thang", xml_map, img_paths)
 
-        # Chặng 2: Tổng quan (Thành tích + BXH mini + Chấn thương & treo giò + Sân/Thời tiết)
-        if self._tap_text(["Tổng quan", "Overview"], timeout=1.5):
-            self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
+        # Chặng 2: Tổng quan (Chấn thương & Sân/Thời tiết; chế độ Đầy đủ chụp thêm top)
+        if self._tap_text(["Tổng quan", "Overview"], timeout=1.0):
+            if not fast_mode:
+                self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
             self._swipe_down(0.58)
             self._capture(match_dir, "05_tong_quan_chan_thuong", xml_map, img_paths)
 
-        # Chặng 3: Đội hình
-        if self._tap_text(["Đội hình", "Lineups"], timeout=1.5):
+        # Chặng 3: Đội hình (chế độ Đầy đủ hoặc nếu cần kiểm tra ra sân)
+        if not fast_mode and self._tap_text(["Đội hình", "Lineups"], timeout=1.0):
             self._capture(match_dir, "06_doi_hinh", xml_map, img_paths)
 
-        # Chặng 4: H2H -> H2H (Xu hướng 10T + Lịch sử đối kháng ngày giờ & 1x2|%)
-        if self._tap_text(["H2H"], timeout=1.5):
+        # Chặng 4: H2H -> H2H (Xu hướng 10T + Lịch sử đối kháng kèo 1x2|%)
+        if self._tap_text(["H2H"], timeout=1.0):
             self._capture(match_dir, "07_h2h_xu_huong", xml_map, img_paths)
             self._swipe_down(0.60)
-            self._ensure_odds_toggle(want_on=False)
-            self._capture(match_dir, "08_h2h_lich_su_1x2", xml_map, img_paths)
-            self._ensure_odds_toggle(want_on=True)
+            if not fast_mode:
+                x8 = self._capture(match_dir, "08_h2h_lich_su_1x2", xml_map, img_paths)
+                self._ensure_odds_toggle(want_on=True, cached_xml=x8)
+            else:
+                self._ensure_odds_toggle(want_on=True)
             self._capture(match_dir, "09_h2h_lich_su_keo", xml_map, img_paths)
 
-            # Chặng 5: H2H -> Đội nhà (Ngày đá + Kèo 1x2|% toàn bộ 6 trận + Sân nhà + Giải đấu này)
-            if home and self._tap_text([home, home[:8]], timeout=1.2):
-                self._ensure_odds_toggle(want_on=False)
-                self._capture(match_dir, "10_doi_nha_lich_ngay", xml_map, img_paths)
-                self._swipe_down(0.28)
-                self._ensure_odds_toggle(want_on=True)
+            # Chặng 5: H2H -> Đội nhà (Kèo 1x2|% toàn bộ 6 trận + Sân nhà + Giải đấu này)
+            if home and self._tap_text([home, home[:8]], timeout=0.9):
+                if not fast_mode:
+                    x10 = self._capture(match_dir, "10_doi_nha_lich_ngay", xml_map, img_paths)
+                    self._swipe_down(0.28)
+                    self._ensure_odds_toggle(want_on=True, cached_xml=x10)
+                else:
+                    self._swipe_down(0.26)
+                    self._ensure_odds_toggle(want_on=True)
                 self._capture(match_dir, "11_doi_nha_gan_day_keo", xml_map, img_paths)
                 self._check_checkbox_if_needed("Sân nhà")
                 self._check_checkbox_if_needed("Giải đấu này")
                 self._ensure_odds_toggle(want_on=True)
                 self._capture(match_dir, "12_doi_nha_san_nha_giai_keo", xml_map, img_paths)
 
-            # Chặng 6: H2H -> Đội khách (Ngày đá + Kèo 1x2|% toàn bộ 6 trận + Sân khách + Giải đấu này)
-            if away and self._tap_text([away, away[:8]], timeout=1.2):
-                self._ensure_odds_toggle(want_on=False)
-                self._capture(match_dir, "13_doi_khach_lich_ngay", xml_map, img_paths)
-                self._swipe_down(0.28)
-                self._ensure_odds_toggle(want_on=True)
+            # Chặng 6: H2H -> Đội khách (Kèo 1x2|% toàn bộ 6 trận + Sân khách + Giải đấu này)
+            if away and self._tap_text([away, away[:8]], timeout=0.9):
+                if not fast_mode:
+                    x13 = self._capture(match_dir, "13_doi_khach_lich_ngay", xml_map, img_paths)
+                    self._swipe_down(0.28)
+                    self._ensure_odds_toggle(want_on=True, cached_xml=x13)
+                else:
+                    self._swipe_down(0.26)
+                    self._ensure_odds_toggle(want_on=True)
                 self._capture(match_dir, "14_doi_khach_gan_day_keo", xml_map, img_paths)
                 self._check_checkbox_if_needed("Sân khách")
                 self._check_checkbox_if_needed("Giải đấu này")
@@ -876,9 +931,9 @@ class LDPlayerAiScoreCollector:
                 self._capture(match_dir, "15_doi_khach_san_khach_giai_keo", xml_map, img_paths)
 
         # Chặng 7: Bảng xếp hạng
-        if not self._tap_text(["Bảng xếp hạng", "BXH", "Standings"], timeout=1.0):
+        if not self._tap_text(["Bảng xếp hạng", "BXH", "Standings"], timeout=0.8):
             self._swipe_tabs_left()
-            self._tap_text(["Bảng xếp hạng", "BXH", "Standings"], timeout=1.2)
+            self._tap_text(["Bảng xếp hạng", "BXH", "Standings"], timeout=0.9)
         self._capture(match_dir, "16_bang_xep_hang", xml_map, img_paths)
 
         with open(os.path.join(match_dir, "raw_xml_texts.json"), "w", encoding="utf-8") as f:
@@ -951,3 +1006,48 @@ def format_ldplayer_ai_prompt(rows):
             f"- AI Vision tóm tắt: {r.get('Tom_Tat_Nhan_Dinh_AI','')}\n"
         )
     return "\n".join(blocks)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Thu thập tự động mục Yêu thích AiScore trên LDPlayer9 và đẩy thẳng lên Google Sheet.")
+    parser.add_argument("--auto", action="store_true", help="Tự quét toàn bộ trận Yêu thích, bóc tách và đẩy thẳng lên Google Sheet.")
+    parser.add_argument("--full", action="store_true", help="Chế độ Đầy đủ 16 ảnh/trận (mặc định là Nhanh ~6-9s/trận).")
+    parser.add_argument("--max", type=int, default=12, help="Số trận Yêu thích tối đa (mặc định: 12).")
+    parser.add_argument("--sheet", type=str, default=DEFAULT_SHEET_NAME, help="Tên tab Google Sheet đích.")
+    parser.add_argument("--webapp-url", type=str, default="", help="Google Apps Script WEBAPP_URL.")
+    args = parser.parse_args()
+
+    if not args.auto:
+        print(json.dumps(check_ldplayer_status(), ensure_ascii=False, indent=2))
+        return
+
+    webapp_url = resolve_webapp_url(args.webapp_url)
+    push_lock = threading.Lock()
+    state = load_ldplayer_cache()
+
+    def _on_match(row, rows_so_far):
+        print(f">>> Đã xong trận: {row.get('Tran_Dau')} ({len(rows_so_far)} trận)")
+        with push_lock:
+            state["rows"] = rows_so_far
+            state["sheet_name"] = args.sheet
+            state["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if webapp_url:
+                try:
+                    resp = push_ldplayer_rows_to_sheet(webapp_url, args.sheet, rows_so_far)
+                    state["last_push"] = resp
+                    print(f">>> Tự động đẩy Google Sheet ({args.sheet}): {resp}")
+                except Exception as ex:
+                    print(f">>> Cảnh báo đẩy Google Sheet: {ex}")
+            save_ldplayer_cache(state)
+
+    collector = LDPlayerAiScoreCollector(log_cb=lambda m: print(f"[LDPlayer] {m}"))
+    rows = collector.collect_favorites(
+        max_matches=args.max,
+        fast_mode=not args.full,
+        on_match_done=_on_match,
+    )
+    print(f"\n>>> HOÀN TẤT! Đã thu thập {len(rows)} trận Yêu thích và đồng bộ vào {args.sheet}.")
+
+
+if __name__ == "__main__":
+    main()

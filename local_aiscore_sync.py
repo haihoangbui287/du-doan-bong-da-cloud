@@ -1931,7 +1931,14 @@ def build_ui_html():
     <p>Mở app AiScore trên LDPlayer9 → đánh sao ★ các trận bạn muốn soi ở mục <b>Yêu thích</b> → bấm <b>Thu thập Yêu Thích LDPlayer</b>. Hệ thống tự đi qua <i>Tỷ lệ cá cược (1X2/Châu Á/Tổng bàn) → Tổng quan (Thành tích/Chấn thương/Sân) → Đội hình → H2H (Xu hướng 10T, Góc/Thẻ, Kèo %) → Đội nhà (Sân nhà + Giải đấu này) → Đội khách (Sân khách + Giải đấu này) → BXH</i>, chụp bộ ảnh + bóc tách dữ liệu đẩy xuống khối <code>AISCORE_LDPLAYER</code> trong sheet <code>{DEFAULT_LIVE_SHEET}</code>.</p>
     <div class="row" style="margin-bottom:10px;">
       <button class="blue" onclick="checkLdplayerStatus()">🔍 Kiểm tra LDPlayer ADB</button>
-      <div style="width:120px;"><input id="ldMaxMatches" type="number" min="1" max="25" value="8" title="Số trận Yêu thích tối đa mỗi lượt" /></div>
+      <div style="width:100px;"><input id="ldMaxMatches" type="number" min="1" max="25" value="8" title="Số trận Yêu thích tối đa mỗi lượt" /></div>
+      <select id="ldSpeedMode" style="background:#0b1220;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px 10px;font-size:13px;">
+        <option value="fast">⚡ Chế độ Nhanh (~6-9s/trận — Kèo, Chấn thương, Góc/Thẻ, Thắng/Thua kèo)</option>
+        <option value="full">📸 Đầy đủ 16 ảnh như video (~14s/trận)</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
+        <input id="ldAutoPush" type="checkbox" checked /> Tự đẩy Google Sheet ngay sau mỗi trận
+      </label>
       <button id="ldCollectBtn" onclick="startLdplayerCollect()">📱 Thu thập Mục Yêu Thích LDPlayer</button>
       <button class="danger" id="ldStopBtn" onclick="stopLdplayerCollect()" disabled>⏹️ Dừng quét</button>
       <button id="ldPushBtn" class="warn" onclick="pushLdplayerSheet()" disabled>Đẩy Yêu thích lên {DEFAULT_LIVE_SHEET}</button>
@@ -2411,10 +2418,12 @@ async function saveGeminiKey() {{
 async function startLdplayerCollect() {{
   const maxM = parseInt(document.getElementById('ldMaxMatches').value || '8', 10);
   const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
+  const fastMode = document.getElementById('ldSpeedMode').value !== 'full';
+  const autoPush = document.getElementById('ldAutoPush').checked;
   const r = await fetch('/api/ldplayer/collect', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ max_matches: maxM, sheet_name: sheet, auto_push: true }})
+    body: JSON.stringify({{ max_matches: maxM, sheet_name: sheet, auto_push: autoPush, fast_mode: fastMode }})
   }});
   const d = await r.json();
   if (!d.ok) {{
@@ -2493,7 +2502,23 @@ LDPLAYER_JOB = {"running": False, "stop": False, "progress": "", "error": ""}
 LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
 
 
-def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push):
+def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True):
+    push_lock = threading.Lock()
+    target_sheet = sheet_name or DEFAULT_LIVE_SHEET
+    url = resolve_webapp_url()
+
+    def _on_match_done(row, rows_so_far):
+        with push_lock:
+            LDPLAYER_STATE["rows"] = rows_so_far
+            LDPLAYER_STATE["sheet_name"] = target_sheet
+            LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if auto_push and url and rows_so_far:
+                try:
+                    LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, rows_so_far)
+                except Exception as push_ex:
+                    LDPLAYER_JOB["progress"] = f"Đã gom {len(rows_so_far)} trận (lỗi đẩy Sheet: {push_ex})"
+            ldp.save_ldplayer_cache(LDPLAYER_STATE)
+
     try:
         LDPLAYER_JOB["error"] = ""
         LDPLAYER_JOB["progress"] = "Đang kết nối LDPlayer9 ADB..."
@@ -2501,7 +2526,11 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push):
             log_cb=lambda msg: LDPLAYER_JOB.__setitem__("progress", msg),
             stop_check=lambda: bool(LDPLAYER_JOB.get("stop")),
         )
-        rows = collector.collect_favorites(max_matches=max_matches)
+        rows = collector.collect_favorites(
+            max_matches=max_matches,
+            fast_mode=fast_mode,
+            on_match_done=_on_match_done,
+        )
         if not rows:
             LDPLAYER_JOB["error"] = (
                 "Không tìm thấy trận nào trong mục Yêu thích trên màn hình AiScore "
@@ -2509,16 +2538,15 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push):
             )
             return
 
-        LDPLAYER_STATE["rows"] = rows
-        LDPLAYER_STATE["sheet_name"] = sheet_name or DEFAULT_LIVE_SHEET
-        LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        url = resolve_webapp_url()
-        if auto_push and url:
-            LDPLAYER_JOB["progress"] = f"Đang đẩy {len(rows)} trận Yêu thích vào {LDPLAYER_STATE['sheet_name']}..."
-            LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, LDPLAYER_STATE["sheet_name"], rows)
-        ldp.save_ldplayer_cache(LDPLAYER_STATE)
-        LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận Yêu thích."
+        with push_lock:
+            LDPLAYER_STATE["rows"] = rows
+            LDPLAYER_STATE["sheet_name"] = target_sheet
+            LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if auto_push and url:
+                LDPLAYER_JOB["progress"] = f"Đang chốt đẩy {len(rows)} trận Yêu thích vào {target_sheet}..."
+                LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, rows)
+            ldp.save_ldplayer_cache(LDPLAYER_STATE)
+        LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận Yêu thích (đã đồng bộ {target_sheet})."
     except Exception as ex:
         LDPLAYER_JOB["error"] = str(ex)
     finally:
@@ -2717,13 +2745,14 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 max_m = max(1, min(25, int(data.get("max_matches") or 8)))
                 sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
                 auto_push = bool(data.get("auto_push", True))
+                fast_mode = bool(data.get("fast_mode", True))
                 LDPLAYER_JOB["running"] = True
                 LDPLAYER_JOB["stop"] = False
                 LDPLAYER_JOB["error"] = ""
                 LDPLAYER_JOB["progress"] = "Đang khởi tạo..."
                 threading.Thread(
                     target=_run_ldplayer_collect_job,
-                    args=(max_m, sheet_name, auto_push),
+                    args=(max_m, sheet_name, auto_push, fast_mode),
                     daemon=True,
                 ).start()
                 self._send_json(200, {"ok": True})
