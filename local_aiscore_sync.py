@@ -2303,6 +2303,9 @@ let ldRows = [];
 const LD_COLS = [
   'Tran_Dau','Giai_Dau','Gio_Da','Ty_Le_1X2','Keo_Chau_A','Keo_Tai_Xiu',
   'Thanh_Tich_5T','Chan_Thuong_Treo_Gio','Xu_Huong_Goc_10T','Xu_Huong_The_10T',
+  'Thang_Thua_Keo_Nha','Thang_Thua_Tai_Xiu_Nha',
+  'Thang_Thua_Keo_Khach','Thang_Thua_Tai_Xiu_Khach',
+  'Thang_Thua_Keo_H2H','Thang_Thua_Tai_Xiu_H2H',
   'Mat_Do_Nghi_Nha_Khach','Phong_Do_San_Nha_Giai','Phong_Do_San_Khach_Giai',
   'Tom_Tat_Nhan_Dinh_AI','Nguon_Trich_Xuat','So_Anh_Da_Chup','Thu_Muc_Anh'
 ];
