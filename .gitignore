@@ -1,5 +1,8 @@
 webapp_url.txt
 live_cache.json
+ldplayer_cache.json
+gemini_api_key.txt
+ldplayer_captures/
 .env
 __pycache__/
 *.pyc

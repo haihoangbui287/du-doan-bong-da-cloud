@@ -18,6 +18,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
 import requests
+import ldplayer_aiscore_sync as ldp
 
 DEFAULT_LIVE_SHEET = "Fair_Odds_Python"
 AISCORE_SECTION_ID = "AISCORE_LIVE"
@@ -1752,13 +1753,13 @@ def build_ui_html():
     :root {{ --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#22c55e; --blue:#38bdf8; --warn:#f59e0b; --danger:#ef4444; }}
     * {{ box-sizing:border-box; }}
     body {{ margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); padding:20px; }}
-    .wrap {{ max-width:1400px; margin:0 auto; display:grid; gap:16px; }}
-    .card {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }}
+    .wrap {{ max-width:1400px; width:100%; margin:0 auto; display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }}
+    .card {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; min-width:0; max-width:100%; }}
     h1 {{ margin:0 0 6px; font-size:20px; }}
     h2 {{ margin:0 0 10px; font-size:15px; color:var(--blue); }}
     p, li {{ color:var(--muted); font-size:13.5px; line-height:1.5; }}
     .row {{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }}
-    input[type=text], textarea {{
+    input[type=text], input[type=number], textarea {{
       width:100%; background:#0b1220; color:var(--text); border:1px solid var(--border);
       border-radius:8px; padding:10px 12px; font-size:13.5px;
     }}
@@ -1778,7 +1779,7 @@ def build_ui_html():
     table {{ width:100%; border-collapse:collapse; font-size:12px; margin-top:10px; }}
     th, td {{ border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; white-space:nowrap; }}
     th {{ color:var(--blue); position:sticky; top:0; background:#0b1220; }}
-    .table-box {{ max-height:420px; overflow:auto; border:1px solid var(--border); border-radius:8px; }}
+    .table-box {{ max-height:420px; max-width:100%; overflow:auto; border:1px solid var(--border); border-radius:8px; }}
     code {{ background:#0b1220; padding:2px 6px; border-radius:4px; color:#cbd5e1; }}
     .calc-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; margin-top:10px; }}
     .field label {{ display:block; font-size:11.5px; color:var(--muted); margin-bottom:4px; font-weight:600; }}
@@ -1924,6 +1925,35 @@ def build_ui_html():
       <pre id="calcReport" class="report"></pre>
     </div>
   </div>
+
+  <div class="card">
+    <h2>Bước 5: Thu thập Trận Yêu Thích từ LDPlayer9 (Tự đi qua 7 tab như video mẫu → {DEFAULT_LIVE_SHEET})</h2>
+    <p>Mở app AiScore trên LDPlayer9 → đánh sao ★ các trận bạn muốn soi ở mục <b>Yêu thích</b> → bấm <b>Thu thập Yêu Thích LDPlayer</b>. Hệ thống tự đi qua <i>Tỷ lệ cá cược (1X2/Châu Á/Tổng bàn) → Tổng quan (Thành tích/Chấn thương/Sân) → Đội hình → H2H (Xu hướng 10T, Góc/Thẻ, Kèo %) → Đội nhà (Sân nhà + Giải đấu này) → Đội khách (Sân khách + Giải đấu này) → BXH</i>, chụp bộ ảnh + bóc tách dữ liệu đẩy xuống khối <code>AISCORE_LDPLAYER</code> trong sheet <code>{DEFAULT_LIVE_SHEET}</code>.</p>
+    <div class="row" style="margin-bottom:10px;">
+      <button class="blue" onclick="checkLdplayerStatus()">🔍 Kiểm tra LDPlayer ADB</button>
+      <div style="width:120px;"><input id="ldMaxMatches" type="number" min="1" max="25" value="8" title="Số trận Yêu thích tối đa mỗi lượt" /></div>
+      <button id="ldCollectBtn" onclick="startLdplayerCollect()">📱 Thu thập Mục Yêu Thích LDPlayer</button>
+      <button class="danger" id="ldStopBtn" onclick="stopLdplayerCollect()" disabled>⏹️ Dừng quét</button>
+      <button id="ldPushBtn" class="warn" onclick="pushLdplayerSheet()" disabled>Đẩy Yêu thích lên {DEFAULT_LIVE_SHEET}</button>
+      <button class="sec" onclick="copyLdplayerPrompt()">📋 Copy Dữ Kiện Hỏi AI</button>
+    </div>
+    <div class="row" style="margin-bottom:8px;">
+      <div style="flex:1;min-width:240px;"><input id="geminiKey" type="text" placeholder="Tùy chọn: Dán GEMINI_API_KEY để đọc trực tiếp toàn bộ ảnh chụp bằng AI Vision..." /></div>
+      <button class="sec" onclick="saveGeminiKey()">Lưu Gemini Key</button>
+    </div>
+    <div class="row" style="margin-bottom:8px;">
+      <div style="flex:1;min-width:240px;"><input id="ldFolder" type="text" value="{ldp.DEFAULT_SHARED_PICTURES}" placeholder="Hoặc đường dẫn thư mục ảnh AiScore đã chụp sẵn..." /></div>
+      <input id="ldFolderMatch" type="text" style="width:220px;" placeholder="Tên trận (tùy chọn)" />
+      <button class="sec" onclick="analyzeLdplayerFolder()">🖼️ Đọc Ảnh Thư Mục Này</button>
+    </div>
+    <div id="ldStatus" class="status">Đang kiểm tra trạng thái LDPlayer9...</div>
+    <div id="ldPreviewBox" class="table-box" style="display:none;margin-top:10px;">
+      <table>
+        <thead id="ldPreviewHead"></thead>
+        <tbody id="ldPreviewBody"></tbody>
+      </table>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -1953,7 +1983,9 @@ async function init() {{
     el.textContent = 'Chưa lưu WEBAPP_URL.';
   }}
   await refreshLatest(false);
+  await checkLdplayerStatus();
   setInterval(() => refreshLatest(false), 2000);
+  setInterval(() => pollLdplayerJob(), 2500);
 }}
 
 async function refreshLatest(force) {{
@@ -2267,6 +2299,185 @@ async function clearCache() {{
   await refreshLatest(true);
 }}
 
+let ldRows = [];
+const LD_COLS = [
+  'Tran_Dau','Giai_Dau','Gio_Da','Ty_Le_1X2','Keo_Chau_A','Keo_Tai_Xiu',
+  'Thanh_Tich_5T','Chan_Thuong_Treo_Gio','Xu_Huong_Goc_10T','Xu_Huong_The_10T',
+  'Mat_Do_Nghi_Nha_Khach','Phong_Do_San_Nha_Giai','Phong_Do_San_Khach_Giai',
+  'Tom_Tat_Nhan_Dinh_AI','Nguon_Trich_Xuat','So_Anh_Da_Chup','Thu_Muc_Anh'
+];
+
+function renderLdRows(rows) {{
+  ldRows = rows || [];
+  const box = document.getElementById('ldPreviewBox');
+  const head = document.getElementById('ldPreviewHead');
+  const body = document.getElementById('ldPreviewBody');
+  const pushB = document.getElementById('ldPushBtn');
+  head.innerHTML = '';
+  body.innerHTML = '';
+  if (!ldRows.length) {{
+    box.style.display = 'none';
+    pushB.disabled = true;
+    return;
+  }}
+  const htr = document.createElement('tr');
+  for (const c of LD_COLS) {{
+    const th = document.createElement('th');
+    th.textContent = c;
+    htr.appendChild(th);
+  }}
+  head.appendChild(htr);
+  for (const row of ldRows) {{
+    const tr = document.createElement('tr');
+    for (const k of LD_COLS) {{
+      const td = document.createElement('td');
+      td.textContent = row[k] ?? '';
+      td.style.maxWidth = '320px';
+      td.style.overflow = 'hidden';
+      td.style.textOverflow = 'ellipsis';
+      td.title = String(row[k] ?? '');
+      tr.appendChild(td);
+    }}
+    body.appendChild(tr);
+  }}
+  box.style.display = 'block';
+  pushB.disabled = false;
+}}
+
+async function checkLdplayerStatus() {{
+  try {{
+    const r = await fetch('/api/ldplayer/status');
+    const d = await r.json();
+    updateLdplayerUi(d);
+  }} catch (e) {{}}
+}}
+
+async function pollLdplayerJob() {{
+  try {{
+    const r = await fetch('/api/ldplayer/status?fast=1');
+    const d = await r.json();
+    updateLdplayerUi(d);
+  }} catch (e) {{}}
+}}
+
+function updateLdplayerUi(d) {{
+  const st = document.getElementById('ldStatus');
+  const cBtn = document.getElementById('ldCollectBtn');
+  const sBtn = document.getElementById('ldStopBtn');
+  const job = d.job || {{}};
+  if (d.rows) renderLdRows(d.rows);
+
+  cBtn.disabled = !!job.running;
+  sBtn.disabled = !job.running;
+
+  const gemText = d.has_gemini_key ? `Gemini Key: Đã lưu (${{d.masked_gemini_key}})` : 'Gemini Key: Chưa nhập (chạy chế độ XML miễn phí)';
+  if (job.running) {{
+    st.className = 'status';
+    st.textContent = `⏳ Đang thu thập LDPlayer... ${{job.progress || ''}} | ${{gemText}}`;
+  }} else if (job.error) {{
+    st.className = 'status err';
+    st.textContent = `⚠️ ${{job.error}} | ${{gemText}}`;
+  }} else if (d.connected === false && d.hint) {{
+    st.className = 'status err';
+    st.textContent = `⚠️ ${{d.hint}} | ${{gemText}}`;
+  }} else {{
+    st.className = 'status ok';
+    const devStr = (d.devices || []).join(', ') || 'Sẵn sàng';
+    const cntStr = (d.rows && d.rows.length) ? ` | Đã gom ${{d.rows.length}} trận lúc ${{d.updated_at || ''}}` : '';
+    const pushStr = d.last_push ? ` | Sheet: ${{d.last_push}}` : '';
+    st.textContent = `✅ LDPlayer ADB: ${{devStr}} | ${{gemText}}${{cntStr}}${{pushStr}}`;
+  }}
+}}
+
+async function saveGeminiKey() {{
+  const key = document.getElementById('geminiKey').value.trim();
+  const r = await fetch('/api/ldplayer/save-gemini-key', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ gemini_api_key: key }})
+  }});
+  const d = await r.json();
+  if (d.ok) {{
+    document.getElementById('geminiKey').value = '';
+    await checkLdplayerStatus();
+  }} else {{
+    alert(d.error || 'Lỗi lưu Gemini Key');
+  }}
+}}
+
+async function startLdplayerCollect() {{
+  const maxM = parseInt(document.getElementById('ldMaxMatches').value || '8', 10);
+  const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
+  const r = await fetch('/api/ldplayer/collect', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ max_matches: maxM, sheet_name: sheet, auto_push: true }})
+  }});
+  const d = await r.json();
+  if (!d.ok) {{
+    alert(d.error || 'Không thể bắt đầu thu thập LDPlayer');
+  }}
+  await pollLdplayerJob();
+}}
+
+async function stopLdplayerCollect() {{
+  await fetch('/api/ldplayer/stop', {{ method: 'POST' }});
+  await pollLdplayerJob();
+}}
+
+async function analyzeLdplayerFolder() {{
+  const folder = document.getElementById('ldFolder').value.trim();
+  const matchName = document.getElementById('ldFolderMatch').value.trim();
+  const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
+  const st = document.getElementById('ldStatus');
+  st.className = 'status';
+  st.textContent = '⏳ Đang phân tích ảnh trong thư mục bằng Gemini Vision...';
+  const r = await fetch('/api/ldplayer/analyze-folder', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ folder_path: folder, match_name: matchName, sheet_name: sheet, auto_push: true }})
+  }});
+  const d = await r.json();
+  if (d.ok) {{
+    renderLdRows(d.rows || []);
+    st.className = 'status ok';
+    st.textContent = `✅ Đã đọc xong thư mục ảnh (${{(d.rows || []).length}} trận)!` + (d.response ? ` | Sheet: ${{d.response}}` : '');
+  }} else {{
+    st.className = 'status err';
+    st.textContent = '⚠️ ' + (d.error || 'Không đọc được thư mục ảnh');
+  }}
+}}
+
+async function pushLdplayerSheet() {{
+  if (!ldRows.length) return;
+  const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
+  const r = await fetch('/api/ldplayer/push', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ sheet_name: sheet, rows: ldRows }})
+  }});
+  const d = await r.json();
+  if (d.ok) {{
+    await checkLdplayerStatus();
+  }} else {{
+    alert(d.error || 'Lỗi đẩy Google Sheet');
+  }}
+}}
+
+async function copyLdplayerPrompt() {{
+  if (!ldRows.length) {{ alert('Chưa có dữ liệu trận Yêu thích từ LDPlayer.'); return; }}
+  const r = await fetch('/api/ldplayer/prompt-text', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ rows: ldRows }})
+  }});
+  const d = await r.json();
+  if (d.text) {{
+    await navigator.clipboard.writeText(d.text);
+    alert('Đã copy toàn bộ dữ kiện 7 tab từ LDPlayer để dán hỏi AI phân tích!');
+  }}
+}}
+
 init();
 </script>
 </body>
@@ -2274,6 +2485,42 @@ init();
 
 
 LATEST_STATE = _load_live_cache()
+LDPLAYER_STATE = ldp.load_ldplayer_cache()
+LDPLAYER_JOB = {"running": False, "stop": False, "progress": "", "error": ""}
+LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
+
+
+def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push):
+    try:
+        LDPLAYER_JOB["error"] = ""
+        LDPLAYER_JOB["progress"] = "Đang kết nối LDPlayer9 ADB..."
+        collector = ldp.LDPlayerAiScoreCollector(
+            log_cb=lambda msg: LDPLAYER_JOB.__setitem__("progress", msg),
+            stop_check=lambda: bool(LDPLAYER_JOB.get("stop")),
+        )
+        rows = collector.collect_favorites(max_matches=max_matches)
+        if not rows:
+            LDPLAYER_JOB["error"] = (
+                "Không tìm thấy trận nào trong mục Yêu thích trên màn hình AiScore "
+                "(hãy chắc chắn bạn đã mở app AiScore trên LDPlayer và đánh sao ★ các trận cần thu thập)."
+            )
+            return
+
+        LDPLAYER_STATE["rows"] = rows
+        LDPLAYER_STATE["sheet_name"] = sheet_name or DEFAULT_LIVE_SHEET
+        LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        url = resolve_webapp_url()
+        if auto_push and url:
+            LDPLAYER_JOB["progress"] = f"Đang đẩy {len(rows)} trận Yêu thích vào {LDPLAYER_STATE['sheet_name']}..."
+            LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, LDPLAYER_STATE["sheet_name"], rows)
+        ldp.save_ldplayer_cache(LDPLAYER_STATE)
+        LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận Yêu thích."
+    except Exception as ex:
+        LDPLAYER_JOB["error"] = str(ex)
+    finally:
+        LDPLAYER_JOB["running"] = False
+        LDPLAYER_JOB["stop"] = False
 
 
 class AiScoreUIHandler(BaseHTTPRequestHandler):
@@ -2307,12 +2554,29 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        global LDPLAYER_LAST_ADB
         if self.path == "/api/status":
             url = resolve_webapp_url()
             self._send_json(200, {"has_webapp_url": bool(url), "masked_url": mask_url(url)})
             return
         if self.path == "/api/latest":
             self._send_json(200, LATEST_STATE)
+            return
+        if self.path.startswith("/api/ldplayer/status"):
+            if "fast=1" not in self.path:
+                LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
+            else:
+                LDPLAYER_LAST_ADB["has_gemini_key"] = bool(ldp.resolve_gemini_api_key())
+                LDPLAYER_LAST_ADB["masked_gemini_key"] = ldp.mask_secret(ldp.resolve_gemini_api_key())
+            payload = dict(LDPLAYER_LAST_ADB)
+            payload.update({
+                "job": dict(LDPLAYER_JOB),
+                "rows": LDPLAYER_STATE.get("rows", []),
+                "updated_at": LDPLAYER_STATE.get("updated_at", ""),
+                "last_push": LDPLAYER_STATE.get("last_push", ""),
+                "sheet_name": LDPLAYER_STATE.get("sheet_name", DEFAULT_LIVE_SHEET),
+            })
+            self._send_json(200, payload)
             return
         if self.path in ("/", "/index.html"):
             html = build_ui_html().encode("utf-8")
@@ -2430,6 +2694,85 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 LATEST_STATE["last_push"] = ""
                 _save_live_cache(LATEST_STATE)
                 self._send_json(200, {"ok": True})
+                return
+
+            if self.path == "/api/ldplayer/save-gemini-key":
+                data = self._read_json()
+                key = str(data.get("gemini_api_key", "")).strip()
+                if not key:
+                    self._send_json(400, {"ok": False, "error": "Vui lòng nhập GEMINI_API_KEY."})
+                    return
+                ldp.save_gemini_api_key(key)
+                self._send_json(200, {"ok": True, "masked_gemini_key": ldp.mask_secret(key)})
+                return
+
+            if self.path == "/api/ldplayer/collect":
+                if LDPLAYER_JOB.get("running"):
+                    self._send_json(400, {"ok": False, "error": "Đang chạy thu thập LDPlayer."})
+                    return
+                data = self._read_json()
+                max_m = max(1, min(25, int(data.get("max_matches") or 8)))
+                sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
+                auto_push = bool(data.get("auto_push", True))
+                LDPLAYER_JOB["running"] = True
+                LDPLAYER_JOB["stop"] = False
+                LDPLAYER_JOB["error"] = ""
+                LDPLAYER_JOB["progress"] = "Đang khởi tạo..."
+                threading.Thread(
+                    target=_run_ldplayer_collect_job,
+                    args=(max_m, sheet_name, auto_push),
+                    daemon=True,
+                ).start()
+                self._send_json(200, {"ok": True})
+                return
+
+            if self.path == "/api/ldplayer/stop":
+                LDPLAYER_JOB["stop"] = True
+                self._send_json(200, {"ok": True})
+                return
+
+            if self.path == "/api/ldplayer/analyze-folder":
+                data = self._read_json()
+                folder_path = str(data.get("folder_path") or "").strip()
+                match_name = str(data.get("match_name") or "").strip()
+                sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
+                auto_push = bool(data.get("auto_push", True))
+                row = ldp.analyze_screenshot_folder(folder_path, match_name=match_name)
+                rows = list(LDPLAYER_STATE.get("rows") or [])
+                rows = [r for r in rows if r.get("Tran_Dau") != row.get("Tran_Dau")] + [row]
+                LDPLAYER_STATE["rows"] = rows
+                LDPLAYER_STATE["sheet_name"] = sheet_name
+                LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                resp_text = ""
+                url = resolve_webapp_url()
+                if auto_push and url:
+                    resp_text = ldp.push_ldplayer_rows_to_sheet(url, sheet_name, rows)
+                    LDPLAYER_STATE["last_push"] = resp_text
+                ldp.save_ldplayer_cache(LDPLAYER_STATE)
+                self._send_json(200, {"ok": True, "rows": rows, "response": resp_text})
+                return
+
+            if self.path == "/api/ldplayer/push":
+                data = self._read_json()
+                url = resolve_webapp_url()
+                if not url:
+                    self._send_json(400, {"ok": False, "error": "Chưa lưu WEBAPP_URL ở Bước 1."})
+                    return
+                rows = data.get("rows") or LDPLAYER_STATE.get("rows") or []
+                sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
+                resp_text = ldp.push_ldplayer_rows_to_sheet(url, sheet_name, rows)
+                LDPLAYER_STATE["rows"] = rows
+                LDPLAYER_STATE["sheet_name"] = sheet_name
+                LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                LDPLAYER_STATE["last_push"] = resp_text
+                ldp.save_ldplayer_cache(LDPLAYER_STATE)
+                self._send_json(200, {"ok": True, "sheet_name": sheet_name, "response": resp_text})
+                return
+
+            if self.path == "/api/ldplayer/prompt-text":
+                data = self._read_json()
+                rows = data.get("rows") or LDPLAYER_STATE.get("rows") or []
+                self._send_json(200, {"ok": True, "text": ldp.format_ldplayer_ai_prompt(rows)})
                 return
 
             self.send_error(404)
