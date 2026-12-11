@@ -2168,7 +2168,7 @@ def analyze_screenshot_folder(folder_path, match_name="", api_key=""):
 
 def push_ldplayer_rows_to_sheet(webapp_url, sheet_name, rows):
     if not webapp_url:
-        raise RuntimeError("Chưa lưu WEBAPP_URL ở Bước 1.")
+        raise RuntimeError("Chưa lưu WEBAPP_URL ở mục Cấu hình WEBAPP_URL.")
     payload = {
         "sheet_name": sheet_name or DEFAULT_SHEET_NAME,
         "mode": "replace_section",

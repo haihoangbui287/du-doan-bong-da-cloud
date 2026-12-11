@@ -1841,25 +1841,25 @@ def build_ui_html():
     </div>
   </div>
 
-  <div class="stepper" role="tablist" aria-label="Các bước thực hiện">
+  <div class="stepper" role="tablist" aria-label="Các mục chức năng">
     <button type="button" class="step-tab" id="stepBtn1" onclick="switchStep(1)">
-      <div class="step-top"><span class="step-num">Bước 1</span><span class="step-pill" id="stepPill1">...</span></div>
+      <div class="step-top"><span class="step-num">Google Sheet</span><span class="step-pill" id="stepPill1">...</span></div>
       <div class="step-name">Cấu hình WEBAPP_URL</div>
     </button>
     <button type="button" class="step-tab" id="stepBtn2" onclick="switchStep(2)">
-      <div class="step-top"><span class="step-num">Bước 2</span><span class="step-pill">Web Chrome</span></div>
+      <div class="step-top"><span class="step-num">Trình duyệt</span><span class="step-pill">Web Chrome</span></div>
       <div class="step-name">Bookmark aiscore.com</div>
     </button>
     <button type="button" class="step-tab" id="stepBtn3" onclick="switchStep(3)">
-      <div class="step-top"><span class="step-num">Bước 3</span><span class="step-pill" id="stepPill3">0 trận</span></div>
+      <div class="step-top"><span class="step-num">Live &amp; Góc</span><span class="step-pill" id="stepPill3">0 trận</span></div>
       <div class="step-name">Bảng Live &amp; Góc v2.0</div>
     </button>
     <button type="button" class="step-tab" id="stepBtn4" onclick="switchStep(4)">
-      <div class="step-top"><span class="step-num">Bước 4</span><span class="step-pill">Poisson</span></div>
+      <div class="step-top"><span class="step-num">Định lượng</span><span class="step-pill">Poisson</span></div>
       <div class="step-name">Máy Tính Góc In-Play</div>
     </button>
     <button type="button" class="step-tab" id="stepBtn5" onclick="switchStep(5)">
-      <div class="step-top"><span class="step-num">Bước 5</span><span class="step-pill" id="stepPill5">ADB</span></div>
+      <div class="step-top"><span class="step-num">App LDPlayer9</span><span class="step-pill" id="stepPill5">ADB</span></div>
       <div class="step-name">Thu thập LDPlayer9</div>
     </button>
   </div>
@@ -1867,39 +1867,28 @@ def build_ui_html():
   <div id="globalJobBanner" class="global-job"></div>
 
   <div class="card step-panel" id="stepPanel1">
-    <h2>Bước 1: Cấu hình WEBAPP_URL</h2>
+    <h2>Cấu hình WEBAPP_URL</h2>
     <div class="row">
       <div style="flex:1;min-width:260px;"><input id="webappUrl" type="text" placeholder="Dán https://script.google.com/macros/s/.../exec" /></div>
       <button class="sec" onclick="saveUrl()">Lưu WEBAPP_URL</button>
     </div>
     <div id="urlStatus" class="status">Đang kiểm tra cấu hình...</div>
-    <div class="step-footer">
-      <span style="color:var(--muted);font-size:12.5px;">Nhập 1 lần duy nhất cho Google Sheet <code>{DEFAULT_LIVE_SHEET}</code>.</span>
-      <div class="row">
-        <button class="blue" onclick="switchStep(2)">Tiếp: Bước 2 (Bookmark Web) →</button>
-        <button onclick="switchStep(5)">Sang thẳng Bước 5 (LDPlayer9) →</button>
-      </div>
-    </div>
   </div>
 
   <div class="card step-panel" id="stepPanel2">
-    <h2>Bước 2: Kéo nút Bookmark (Chỉ lấy trận ĐANG DIỄN RA trên trình duyệt)</h2>
+    <h2>Kéo nút Bookmark (Chỉ lấy trận ĐANG DIỄN RA trên trình duyệt)</h2>
     <div class="row" style="margin-bottom:8px;">
       <a class="bm-btn" href="{bookmarklet_href}" title="Kéo nút này lên thanh Dấu trang">📌 Kéo lên Bookmark: AiScore Live Góc</a>
       <button class="sec" onclick="copySnippet()">Copy đoạn JS (F12 Console)</button>
     </div>
     <p style="margin:0;">
       1) Mở <code>https://www.aiscore.com/</code> → bấm Bookmark <b>1 lần duy nhất</b>: tự lọc trận đang đá, rồi <b>tự động vào từng trận Live</b> lấy tỷ lệ cầm bóng, tấn công nguy hiểm, sút, sút bị chặn, góc H1/H2, kèo góc và đẩy vào <code>{DEFAULT_LIVE_SHEET}</code>.<br/>
-      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> ở Bước 3).
+      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> ở mục Bảng Live &amp; Góc v2.0).
     </p>
-    <div class="step-footer">
-      <button class="sec" onclick="switchStep(1)">← Bước 1</button>
-      <button class="blue" onclick="switchStep(3)">Tiếp: Bước 3 (Bảng Live) →</button>
-    </div>
   </div>
 
   <div class="card step-panel" id="stepPanel3">
-    <h2>Bước 3: Bảng Live hợp nhất &amp; Tính sẵn Phân tích Góc v2.0</h2>
+    <h2>Bảng Live hợp nhất &amp; Tính sẵn Phân tích Góc v2.0</h2>
     <div class="row" style="margin-bottom:10px;">
       <button class="blue" onclick="refreshLatest(true)">Làm mới bảng</button>
       <button onclick="startLdplayerCollect(false, 'live')">📱 Quét Trực Tiếp trên LDPlayer9</button>
@@ -1919,18 +1908,11 @@ def build_ui_html():
         <tbody id="previewBody"></tbody>
       </table>
     </div>
-    <div class="step-footer">
-      <button class="sec" onclick="switchStep(2)">← Bước 2</button>
-      <div class="row">
-        <button class="blue" onclick="switchStep(4)">Tiếp: Bước 4 (Máy tính Góc) →</button>
-        <button class="sec" onclick="switchStep(5)">Bước 5 (LDPlayer9) →</button>
-      </div>
-    </div>
   </div>
 
   <div class="card step-panel" id="stepPanel4">
     <div id="calcCard">
-    <h2>Bước 4: Máy Tính Định Lượng Góc In-Play v2.0 (Bấm &quot;🧮 Tính góc&quot; ở Bước 3 hoặc nhập tay)</h2>
+    <h2>Máy Tính Định Lượng Góc In-Play v2.0 (Bấm &quot;🧮 Tính góc&quot; ở Bảng Live hoặc nhập tay)</h2>
     <div class="calc-grid">
       <div class="field"><label>Tên trận đấu</label><input id="c_match" type="text" placeholder="VD: Arsenal vs Chelsea" /></div>
       <div class="field"><label>Phút (T)</label><input id="c_min" type="number" min="1" max="100" placeholder="28 hoặc 77" /></div>
@@ -2000,14 +1982,10 @@ def build_ui_html():
       <pre id="calcReport" class="report"></pre>
     </div>
     </div>
-    <div class="step-footer">
-      <button class="sec" onclick="switchStep(3)">← Bước 3 (Bảng Live)</button>
-      <button class="blue" onclick="switchStep(5)">Tiếp: Bước 5 (Thu thập LDPlayer9) →</button>
-    </div>
   </div>
 
   <div class="card step-panel" id="stepPanel5">
-    <h2>Bước 5: Thu thập Trận Đang Diễn Ra &amp; Yêu Thích từ LDPlayer9 → {DEFAULT_LIVE_SHEET}</h2>
+    <h2>Thu thập Trận Đang Diễn Ra &amp; Yêu Thích từ LDPlayer9 → {DEFAULT_LIVE_SHEET}</h2>
     <p>Mở app AiScore trên LDPlayer9 → chọn quét <b>Trực tiếp (Đang diễn ra)</b> để lấy <i>Phút, Tỷ số, Tấn công, Tấn công nguy hiểm, Cầm bóng, Phạt góc H1/H2, Sút, Thẻ, Sự kiện, Kèo góc</i> đẩy vào khối <code>AISCORE_LIVE</code> &amp; Máy tính Góc v2.0; hoặc chọn <b>Yêu thích</b> để quét trọn 7 tab chuyên sâu (tự động kẹp diễn biến Live nếu trận đang đá) vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
     <div class="row" style="margin-bottom:10px;">
       <button class="blue" onclick="checkLdplayerStatus()">🔍 Kiểm tra LDPlayer ADB</button>
@@ -2045,10 +2023,6 @@ def build_ui_html():
         <thead id="ldPreviewHead"></thead>
         <tbody id="ldPreviewBody"></tbody>
       </table>
-    </div>
-    <div class="step-footer">
-      <button class="sec" onclick="switchStep(4)">← Bước 4 (Máy tính Góc)</button>
-      <button class="blue" onclick="switchStep(3)">Xem Bảng Live (Bước 3) →</button>
     </div>
   </div>
 </div>
@@ -2925,7 +2899,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 url = resolve_webapp_url()
                 if not url:
-                    self._send_json(400, {"ok": False, "error": "Chưa lưu WEBAPP_URL ở Bước 1."})
+                    self._send_json(400, {"ok": False, "error": "Chưa lưu WEBAPP_URL ở mục Cấu hình WEBAPP_URL."})
                     return
                 rows = data.get("rows") or LATEST_STATE.get("rows") or []
                 sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
@@ -3009,7 +2983,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 url = resolve_webapp_url()
                 if not url:
-                    self._send_json(400, {"ok": False, "error": "Chưa lưu WEBAPP_URL ở Bước 1."})
+                    self._send_json(400, {"ok": False, "error": "Chưa lưu WEBAPP_URL ở mục Cấu hình WEBAPP_URL."})
                     return
                 rows = data.get("rows") or LDPLAYER_STATE.get("rows") or []
                 sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
