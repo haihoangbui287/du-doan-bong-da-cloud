@@ -1802,37 +1802,103 @@ def build_ui_html():
     .f-VETO {{ border-left-color:#ef4444; color:#fecaca; }}
     .f-WARN {{ border-left-color:#f59e0b; color:#fde68a; }}
     pre.report {{ background:#0b1220; border:1px solid var(--border); border-radius:8px; padding:12px; font:12.5px/1.5 ui-monospace,Consolas,monospace; white-space:pre-wrap; color:#cbd5e1; margin-top:10px; }}
+    .stepper {{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; }}
+    @media (max-width:980px) {{ .stepper {{ grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); }} }}
+    .step-tab {{
+      display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left;
+      background:#0b1220; color:var(--text); border:1px solid var(--border); border-radius:10px;
+      padding:11px 13px; cursor:pointer; transition:all .15s ease; width:100%; font-weight:600;
+    }}
+    .step-tab:hover {{ border-color:var(--blue); background:#111c33; }}
+    .step-tab.active {{
+      background:linear-gradient(135deg,#0f2942,#122b26);
+      border-color:var(--blue); box-shadow:0 0 0 1px var(--blue) inset;
+    }}
+    .step-top {{ display:flex; align-items:center; justify-content:space-between; width:100%; gap:6px; }}
+    .step-num {{ font-size:11px; font-weight:800; color:var(--blue); text-transform:uppercase; letter-spacing:.4px; }}
+    .step-tab.active .step-num {{ color:var(--accent); }}
+    .step-pill {{ font-size:10.5px; padding:2px 7px; border-radius:999px; background:#1e293b; color:var(--muted); font-weight:700; white-space:nowrap; }}
+    .step-pill.ok {{ background:#14532d; color:#86efac; }}
+    .step-pill.warn {{ background:#451a03; color:#fcd34d; }}
+    .step-name {{ font-size:13.5px; font-weight:700; color:#f8fafc; line-height:1.25; }}
+    .step-panel {{ display:none; }}
+    .step-panel.active {{ display:block; }}
+    .step-footer {{ display:flex; justify-content:space-between; align-items:center; margin-top:14px; padding-top:12px; border-top:1px solid var(--border); gap:10px; flex-wrap:wrap; }}
+    .global-job {{ display:none; padding:9px 13px; border-radius:9px; background:#0c4a6e; border:1px solid var(--blue); color:#e0f2fe; font-size:13px; font-weight:600; }}
   </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="card">
-    <h1>AiScore Live &amp; Máy Tính Phân Tích Tài/Xỉu Góc v2.0 (H1 &amp; H2 Poisson)</h1>
-    <p>Chỉ lấy trận đang diễn ra, tính sẵn <b>H1 (25'-30')</b>, <b>H2 (75'-80')</b>, <b>Poisson ex-Push %</b> &amp; <b>5 Bộ lọc Sắt</b> rồi gộp thẳng vào khối <code>AISCORE_LIVE</code> trong 1 sheet duy nhất: <code>{DEFAULT_LIVE_SHEET}</code>.</p>
+  <div class="card" style="padding:14px 18px;">
+    <div class="row" style="justify-content:space-between;align-items:center;">
+      <div>
+        <h1 style="margin-bottom:3px;">AiScore Live &amp; Máy Tính Phân Tích Tài/Xỉu Góc v2.0</h1>
+        <p style="margin:0;">H1 (25'-30'), H2 (75'-80'), Poisson ex-Push % &amp; LDPlayer9 → Đồng bộ 1 sheet duy nhất: <code>{DEFAULT_LIVE_SHEET}</code></p>
+      </div>
+      <div class="row" style="gap:8px;">
+        <span class="badge b-gold" id="hdrSheetBadge">Sheet: {DEFAULT_LIVE_SHEET}</span>
+      </div>
+    </div>
   </div>
 
-  <div class="card">
+  <div class="stepper" role="tablist" aria-label="Các bước thực hiện">
+    <button type="button" class="step-tab" id="stepBtn1" onclick="switchStep(1)">
+      <div class="step-top"><span class="step-num">Bước 1</span><span class="step-pill" id="stepPill1">...</span></div>
+      <div class="step-name">Cấu hình WEBAPP_URL</div>
+    </button>
+    <button type="button" class="step-tab" id="stepBtn2" onclick="switchStep(2)">
+      <div class="step-top"><span class="step-num">Bước 2</span><span class="step-pill">Web Chrome</span></div>
+      <div class="step-name">Bookmark aiscore.com</div>
+    </button>
+    <button type="button" class="step-tab" id="stepBtn3" onclick="switchStep(3)">
+      <div class="step-top"><span class="step-num">Bước 3</span><span class="step-pill" id="stepPill3">0 trận</span></div>
+      <div class="step-name">Bảng Live &amp; Góc v2.0</div>
+    </button>
+    <button type="button" class="step-tab" id="stepBtn4" onclick="switchStep(4)">
+      <div class="step-top"><span class="step-num">Bước 4</span><span class="step-pill">Poisson</span></div>
+      <div class="step-name">Máy Tính Góc In-Play</div>
+    </button>
+    <button type="button" class="step-tab" id="stepBtn5" onclick="switchStep(5)">
+      <div class="step-top"><span class="step-num">Bước 5</span><span class="step-pill" id="stepPill5">ADB</span></div>
+      <div class="step-name">Thu thập LDPlayer9</div>
+    </button>
+  </div>
+
+  <div id="globalJobBanner" class="global-job"></div>
+
+  <div class="card step-panel" id="stepPanel1">
     <h2>Bước 1: Cấu hình WEBAPP_URL</h2>
     <div class="row">
       <div style="flex:1;min-width:260px;"><input id="webappUrl" type="text" placeholder="Dán https://script.google.com/macros/s/.../exec" /></div>
       <button class="sec" onclick="saveUrl()">Lưu WEBAPP_URL</button>
     </div>
     <div id="urlStatus" class="status">Đang kiểm tra cấu hình...</div>
+    <div class="step-footer">
+      <span style="color:var(--muted);font-size:12.5px;">Nhập 1 lần duy nhất cho Google Sheet <code>{DEFAULT_LIVE_SHEET}</code>.</span>
+      <div class="row">
+        <button class="blue" onclick="switchStep(2)">Tiếp: Bước 2 (Bookmark Web) →</button>
+        <button onclick="switchStep(5)">Sang thẳng Bước 5 (LDPlayer9) →</button>
+      </div>
+    </div>
   </div>
 
-  <div class="card">
-    <h2>Bước 2: Kéo nút Bookmark (Chỉ lấy trận ĐANG DIỄN RA)</h2>
+  <div class="card step-panel" id="stepPanel2">
+    <h2>Bước 2: Kéo nút Bookmark (Chỉ lấy trận ĐANG DIỄN RA trên trình duyệt)</h2>
     <div class="row" style="margin-bottom:8px;">
       <a class="bm-btn" href="{bookmarklet_href}" title="Kéo nút này lên thanh Dấu trang">📌 Kéo lên Bookmark: AiScore Live Góc</a>
       <button class="sec" onclick="copySnippet()">Copy đoạn JS (F12 Console)</button>
     </div>
     <p style="margin:0;">
       1) Mở <code>https://www.aiscore.com/</code> → bấm Bookmark <b>1 lần duy nhất</b>: tự lọc trận đang đá, rồi <b>tự động vào từng trận Live</b> lấy tỷ lệ cầm bóng, tấn công nguy hiểm, sút, sút bị chặn, góc H1/H2, kèo góc và đẩy vào <code>{DEFAULT_LIVE_SHEET}</code>.<br/>
-      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> bên dưới).
+      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> ở Bước 3).
     </p>
+    <div class="step-footer">
+      <button class="sec" onclick="switchStep(1)">← Bước 1</button>
+      <button class="blue" onclick="switchStep(3)">Tiếp: Bước 3 (Bảng Live) →</button>
+    </div>
   </div>
 
-  <div class="card">
+  <div class="card step-panel" id="stepPanel3">
     <h2>Bước 3: Bảng Live hợp nhất &amp; Tính sẵn Phân tích Góc v2.0</h2>
     <div class="row" style="margin-bottom:10px;">
       <button class="blue" onclick="refreshLatest(true)">Làm mới bảng</button>
@@ -1846,17 +1912,25 @@ def build_ui_html():
     </div>
     <textarea id="rawInput" placeholder="Hoặc dán (Ctrl+V) JSON vào đây rồi bấm Phân tích..."></textarea>
     <div style="margin-top:8px;"><button class="sec" onclick="parseTextarea()">Phân tích ô bên trên</button></div>
-    <div id="syncStatus" class="status">Sẵn sàng nhận dữ liệu các trận đang diễn ra từ aiscore.com...</div>
+    <div id="syncStatus" class="status">Sẵn sàng nhận dữ liệu các trận đang diễn ra...</div>
     <div id="previewBox" class="table-box" style="display:none;margin-top:10px;">
       <table>
         <thead id="previewHead"></thead>
         <tbody id="previewBody"></tbody>
       </table>
     </div>
+    <div class="step-footer">
+      <button class="sec" onclick="switchStep(2)">← Bước 2</button>
+      <div class="row">
+        <button class="blue" onclick="switchStep(4)">Tiếp: Bước 4 (Máy tính Góc) →</button>
+        <button class="sec" onclick="switchStep(5)">Bước 5 (LDPlayer9) →</button>
+      </div>
+    </div>
   </div>
 
-  <div class="card" id="calcCard">
-    <h2>Bước 4: Máy Tính Định Lượng Góc In-Play v2.0 (Bấm &quot;🧮 Tính góc&quot; ở bảng trên hoặc nhập tay)</h2>
+  <div class="card step-panel" id="stepPanel4">
+    <div id="calcCard">
+    <h2>Bước 4: Máy Tính Định Lượng Góc In-Play v2.0 (Bấm &quot;🧮 Tính góc&quot; ở Bước 3 hoặc nhập tay)</h2>
     <div class="calc-grid">
       <div class="field"><label>Tên trận đấu</label><input id="c_match" type="text" placeholder="VD: Arsenal vs Chelsea" /></div>
       <div class="field"><label>Phút (T)</label><input id="c_min" type="number" min="1" max="100" placeholder="28 hoặc 77" /></div>
@@ -1925,9 +1999,14 @@ def build_ui_html():
       <div id="calcFilters" class="filters-list"></div>
       <pre id="calcReport" class="report"></pre>
     </div>
+    </div>
+    <div class="step-footer">
+      <button class="sec" onclick="switchStep(3)">← Bước 3 (Bảng Live)</button>
+      <button class="blue" onclick="switchStep(5)">Tiếp: Bước 5 (Thu thập LDPlayer9) →</button>
+    </div>
   </div>
 
-  <div class="card">
+  <div class="card step-panel" id="stepPanel5">
     <h2>Bước 5: Thu thập Trận Đang Diễn Ra &amp; Yêu Thích từ LDPlayer9 → {DEFAULT_LIVE_SHEET}</h2>
     <p>Mở app AiScore trên LDPlayer9 → chọn quét <b>Trực tiếp (Đang diễn ra)</b> để lấy <i>Phút, Tỷ số, Tấn công, Tấn công nguy hiểm, Cầm bóng, Phạt góc H1/H2, Sút, Thẻ, Sự kiện, Kèo góc</i> đẩy vào khối <code>AISCORE_LIVE</code> &amp; Máy tính Góc v2.0; hoặc chọn <b>Yêu thích</b> để quét trọn 7 tab chuyên sâu (tự động kẹp diễn biến Live nếu trận đang đá) vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
     <div class="row" style="margin-bottom:10px;">
@@ -1967,6 +2046,10 @@ def build_ui_html():
         <tbody id="ldPreviewBody"></tbody>
       </table>
     </div>
+    <div class="step-footer">
+      <button class="sec" onclick="switchStep(4)">← Bước 4 (Máy tính Góc)</button>
+      <button class="blue" onclick="switchStep(3)">Xem Bảng Live (Bước 3) →</button>
+    </div>
   </div>
 </div>
 
@@ -1976,6 +2059,19 @@ let parsedRows = [];
 let lastSeenUpdate = '';
 let lastCalcReport = '';
 let hasAutoLoadedCalc = false;
+let currentStep = 3;
+
+function switchStep(n) {{
+  const stepNum = Math.max(1, Math.min(5, parseInt(n, 10) || 3));
+  currentStep = stepNum;
+  for (let i = 1; i <= 5; i++) {{
+    const btn = document.getElementById('stepBtn' + i);
+    const panel = document.getElementById('stepPanel' + i);
+    if (btn) btn.classList.toggle('active', i === stepNum);
+    if (panel) panel.classList.toggle('active', i === stepNum);
+  }}
+  try {{ localStorage.setItem('aiscore_active_step', String(stepNum)); }} catch (e) {{}}
+}}
 
 const COLS = [
   'CALC_BTN','Cua_So_Goc_V2','Khuyen_Nghi_Goc_V2','Xac_Suat_Poisson_%','Diem_Tin_Cay_V2',
@@ -1986,16 +2082,26 @@ const COLS = [
 ];
 
 async function init() {{
+  let initStep = 3;
+  try {{
+    const saved = parseInt(localStorage.getItem('aiscore_active_step') || '0', 10);
+    if (saved >= 1 && saved <= 5) initStep = saved;
+  }} catch (e) {{}}
   const r = await fetch('/api/status');
   const d = await r.json();
   const el = document.getElementById('urlStatus');
+  const p1 = document.getElementById('stepPill1');
   if (d.has_webapp_url) {{
     el.className = 'status ok';
     el.textContent = 'Đã sẵn sàng WEBAPP_URL: ' + d.masked_url;
+    if (p1) {{ p1.className = 'step-pill ok'; p1.textContent = 'Đã lưu ✓'; }}
   }} else {{
     el.className = 'status err';
     el.textContent = 'Chưa lưu WEBAPP_URL.';
+    if (p1) {{ p1.className = 'step-pill warn'; p1.textContent = 'Chưa lưu'; }}
+    initStep = 1;
   }}
+  switchStep(initStep);
   await refreshLatest(false);
   await checkLdplayerStatus();
   setInterval(() => refreshLatest(false), 2000);
@@ -2008,7 +2114,11 @@ async function refreshLatest(force) {{
     const d = await r.json();
     if (d.rows && (force || d.updated_at !== lastSeenUpdate)) {{
       lastSeenUpdate = d.updated_at || '';
-      if (d.sheet_name) document.getElementById('sheetName').value = d.sheet_name;
+      if (d.sheet_name) {{
+        document.getElementById('sheetName').value = d.sheet_name;
+        const hb = document.getElementById('hdrSheetBadge');
+        if (hb) hb.textContent = 'Sheet: ' + d.sheet_name;
+      }}
       renderRows(d.rows);
       const st = document.getElementById('syncStatus');
       if (d.rows.length) {{
@@ -2034,10 +2144,12 @@ async function saveUrl() {{
   const r = await fetch('/api/save-url', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{webapp_url:url}}) }});
   const d = await r.json();
   const el = document.getElementById('urlStatus');
+  const p1 = document.getElementById('stepPill1');
   if (d.ok) {{
     el.className = 'status ok';
     el.textContent = 'Đã lưu WEBAPP_URL: ' + d.masked_url;
     document.getElementById('webappUrl').value = '';
+    if (p1) {{ p1.className = 'step-pill ok'; p1.textContent = 'Đã lưu ✓'; }}
   }} else {{
     el.className = 'status err';
     el.textContent = d.error || 'Lỗi lưu URL';
@@ -2066,6 +2178,11 @@ async function copySummary() {{
 
 function renderRows(rows) {{
   parsedRows = rows || [];
+  const p3 = document.getElementById('stepPill3');
+  if (p3) {{
+    p3.className = 'step-pill ' + (parsedRows.length ? 'ok' : '');
+    p3.textContent = parsedRows.length + ' trận';
+  }}
   const box = document.getElementById('previewBox');
   const head = document.getElementById('previewHead');
   const body = document.getElementById('previewBody');
@@ -2211,7 +2328,10 @@ async function loadRowToCalc(idx, scroll) {{
   if (d.ok) {{
     fillCalcForm(d.params);
     renderCalcResult(d.analysis);
-    if (scroll) document.getElementById('calcCard').scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+    if (scroll) {{
+      switchStep(4);
+      document.getElementById('calcCard').scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+    }}
   }}
 }}
 
@@ -2380,6 +2500,8 @@ async function pollLdplayerJob() {{
 
 function updateLdplayerUi(d) {{
   const st = document.getElementById('ldStatus');
+  const p5 = document.getElementById('stepPill5');
+  const gBanner = document.getElementById('globalJobBanner');
   const cBtn = document.getElementById('ldCollectBtn');
   const rBtn = document.getElementById('ldResumeBtn');
   const sBtn = document.getElementById('ldStopBtn');
@@ -2393,6 +2515,27 @@ function updateLdplayerUi(d) {{
     rBtn.textContent = savedCnt > 0 ? `▶️ Tiếp tục quét (bỏ qua ${{savedCnt}} trận đã gom)` : '▶️ Tiếp tục quét';
   }}
   sBtn.disabled = !job.running;
+
+  if (p5) {{
+    if (job.running) {{
+      p5.className = 'step-pill warn';
+      p5.textContent = 'Đang quét...';
+    }} else if (d.connected === false) {{
+      p5.className = 'step-pill warn';
+      p5.textContent = 'Chưa ADB';
+    }} else {{
+      p5.className = 'step-pill ok';
+      p5.textContent = savedCnt > 0 ? `${{savedCnt}} trận` : 'ADB OK';
+    }}
+  }}
+  if (gBanner) {{
+    if (job.running) {{
+      gBanner.style.display = 'block';
+      gBanner.textContent = `⏳ LDPlayer9 đang quét: ${{job.progress || 'Đang xử lý...'}}`;
+    }} else {{
+      gBanner.style.display = 'none';
+    }}
+  }}
 
   const gemText = d.has_gemini_key ? `Gemini Key: Đã lưu (${{d.masked_gemini_key}})` : 'Gemini Key: Chưa nhập (chạy chế độ XML miễn phí)';
   if (job.running) {{
