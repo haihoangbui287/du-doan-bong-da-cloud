@@ -1638,6 +1638,14 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
     return row
 
 
+GEMINI_VISION_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+)
+
+
 def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
     """Dùng Gemini Vision (google.genai) đọc toàn bộ bộ ảnh AiScore thành JSON chuẩn."""
     key = resolve_gemini_api_key(api_key)
@@ -1655,9 +1663,15 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
         "Bạn là chuyên gia phân tích dữ liệu bóng đá từ ảnh chụp app AiScore (tiếng Việt). "
         "Hãy đọc TẤT CẢ các ảnh của trận đấu này và trả về DUY NHẤT 1 JSON object có đúng các key sau "
         "(nếu ảnh không có thông tin nào thì để chuỗi rỗng \"\", viết súc tích, giữ nguyên số liệu chính xác):\n"
+        "- Trang_Thai_Tran: Đang diễn ra (LIVE) hoặc Sắp diễn ra\n"
         "- Giai_Dau: tên giải đấu\n"
         "- Tran_Dau: Tên Đội Nhà vs Tên Đội Khách\n"
-        "- Gio_Da: ngày/giờ đá hoặc phút Live hiện tại\n"
+        "- Gio_Da: ngày/giờ đá\n"
+        "- Phut_Live: phút đang đá nếu Live (ví dụ 43', HT)\n"
+        "- Ty_So_Live: tỷ số hiện tại nếu Live (ví dụ 1-0)\n"
+        "- Dien_Bien_Live: Tấn công, Tấn công nguy hiểm, Kiểm soát bóng %, Góc, Sút, Thẻ, Sự kiện nếu đang Live\n"
+        "- Keo_Goc_Live: tổng kèo phạt góc & odds trên ảnh Tổng kèo phạt góc\n"
+        "- Goi_Y_Goc_V2: nhận định nhanh kèo góc nếu đang Live\n"
         "- Ty_Le_1X2: tóm tắt tỷ lệ 1X2 mở và live từ các nhà cái\n"
         "- Keo_Chau_A: kèo châu Á (HDP) mở và live kèm odds\n"
         "- Keo_Tai_Xiu: kèo Tài Xỉu bàn thắng kèm odds\n"
@@ -1665,7 +1679,7 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
         "- BXH_Mini: thứ hạng & điểm của 2 đội\n"
         "- Chan_Thuong_Treo_Gio: danh sách cầu thủ chấn thương/treo giò & lý do\n"
         "- San_Thoi_Tiet: tên sân, thành phố, nhiệt độ/thời tiết\n"
-        "- Giai_Doan_Ghi_Ban: giai đoạn ghi bàn & thủng lưới (0-15..75-90) đáng chú ý\n"
+        "- Giai_Doan_Ghi_Ban: giai đoạn ghi bàn & thủng lưới (0-15..75-90) đáng chú ý từ biểu đồ\n"
         "- Xu_Huong_10T_Tong_Hop: T-H-B, BT, SBT, Kiểm soát bóng %, Sút/trận, Chuỗi, Tài 2.5, BTTS\n"
         "- Xu_Huong_Goc_10T: thống kê phạt góc 10 trận (ví dụ Dưới 10.5 phạt góc 10/10 vs 9/10)\n"
         "- Xu_Huong_The_10T: thống kê thẻ phạt 10 trận (ví dụ Dưới 4.5 thẻ)\n"
@@ -1692,11 +1706,27 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
             img.thumbnail((1280, 1280))
             contents.append(img)
 
-    resp = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=contents,
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
-    )
+    resp = None
+    used_model = GEMINI_VISION_MODELS[0]
+    last_err = None
+    for cand_model in GEMINI_VISION_MODELS:
+        try:
+            resp = client.models.generate_content(
+                model=cand_model,
+                contents=contents,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            used_model = cand_model
+            break
+        except Exception as ex:
+            last_err = ex
+            err_s = str(ex)
+            if "404" in err_s or "NOT_FOUND" in err_s or "no longer available" in err_s.lower():
+                continue
+            raise
+    if resp is None:
+        raise RuntimeError(f"Không tìm thấy model Gemini Vision khả dụng ({last_err})")
+
     raw = (resp.text or "").strip()
     parsed = json.loads(raw)
     if isinstance(parsed, list) and parsed:
@@ -1711,7 +1741,7 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
             row[k] = str(parsed[k]).strip()
     if not row["Tran_Dau"] and match_meta:
         row["Tran_Dau"] = match_meta.get("tran_dau", "")
-    row["Nguon_Trich_Xuat"] = "Gemini Vision (2.5 Flash) + LDPlayer"
+    row["Nguon_Trich_Xuat"] = f"Gemini Vision ({used_model}) + LDPlayer"
     row["So_Anh_Da_Chup"] = len(screenshot_paths)
     row["Thu_Muc_Anh"] = os.path.dirname(screenshot_paths[0]) if screenshot_paths else ""
     return row
@@ -1923,16 +1953,21 @@ class LDPlayerAiScoreCollector:
 
         def _process_match(m, xml_map, img_paths):
             live_detail = _extract_live_detail_from_xml(m, xml_map)
+            row = extract_from_xml_dumps(m, xml_map, img_paths)
             if has_gemini:
                 try:
                     self.log_cb(f"Đang đọc {len(img_paths)} ảnh (Gemini Vision): {m['tran_dau']}")
-                    row = extract_with_gemini_vision(img_paths, match_meta=m, api_key=gemini_api_key)
+                    v_row = extract_with_gemini_vision(img_paths, match_meta=m, api_key=gemini_api_key)
+                    for k in LDPLAYER_COLUMNS:
+                        if k in ("Giai_Doan_Ghi_Ban", "Tom_Tat_Nhan_Dinh_AI", "Nguon_Trich_Xuat"):
+                            if v_row.get(k):
+                                row[k] = v_row[k]
+                        elif not str(row.get(k) or "").strip() and str(v_row.get(k) or "").strip():
+                            row[k] = v_row[k]
+                    row["Nguon_Trich_Xuat"] = f"XML + {v_row.get('Nguon_Trich_Xuat', 'Gemini Vision')}"
                 except Exception as ex:
                     self.log_cb(f"Gemini Vision lỗi ({ex}), dùng XML cho {m['tran_dau']}")
-                    row = extract_from_xml_dumps(m, xml_map, img_paths)
                     row["Tom_Tat_Nhan_Dinh_AI"] = f"Lỗi Gemini Vision: {ex}"
-            else:
-                row = extract_from_xml_dumps(m, xml_map, img_paths)
 
             with state_lock:
                 if live_detail:
