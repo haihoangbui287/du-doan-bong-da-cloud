@@ -1642,12 +1642,49 @@ GEMINI_VISION_MODELS = (
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-preview",
     "gemini-flash-latest",
+    "gemini-flash-lite-latest",
 )
+_GEMINI_MODEL_COOLDOWN = {}
+_GEMINI_LOCK = threading.Lock()
+
+
+def _is_retryable_model_error(err_str):
+    low = str(err_str or "").lower()
+    return any(tok in low for tok in (
+        "404", "not_found", "no longer available",
+        "429", "resource_exhausted", "quota", "rate-limit", "rate limit",
+        "503", "unavailable", "high demand", "overloaded",
+    ))
+
+
+def _cooldown_seconds_for_error(err_str):
+    low = str(err_str or "").lower()
+    if "404" in low or "not_found" in low or "no longer available" in low:
+        return 86400
+    if "429" in low or "resource_exhausted" in low or "quota" in low:
+        m = re.search(r"retryDelay['\"]?\s*:\s*['\"]?(\d+)", str(err_str))
+        if m:
+            return max(120, min(3600, int(m.group(1))))
+        return 900
+    return 45
+
+
+def _short_gemini_err(err_str):
+    s = str(err_str or "")
+    if "429" in s or "RESOURCE_EXHAUSTED" in s:
+        return "Hết hạn mức miễn phí tạm thời (429 Free Tier)"
+    if "503" in s or "UNAVAILABLE" in s:
+        return "Máy chủ Gemini đang quá tải tạm thời (503)"
+    if "404" in s or "NOT_FOUND" in s:
+        return "Model không khả dụng (404)"
+    return s.splitlines()[0][:120]
 
 
 def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
-    """Dùng Gemini Vision (google.genai) đọc toàn bộ bộ ảnh AiScore thành JSON chuẩn."""
+    """Dùng Gemini Vision (google.genai) đọc bộ ảnh AiScore, tự xoay vòng model khi gặp 429/404/503."""
     key = resolve_gemini_api_key(api_key)
     if not key:
         raise RuntimeError("Chưa cấu hình GEMINI_API_KEY.")
@@ -1700,16 +1737,26 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
         prompt += f"\nGợi ý tên trận từ danh sách Yêu thích: {match_meta['tran_dau']}."
 
     contents = [prompt]
-    for p in screenshot_paths[:20]:
+    for p in screenshot_paths[:16]:
         if os.path.exists(p):
             img = Image.open(p)
             img.thumbnail((1280, 1280))
             contents.append(img)
 
+    now_ts = time.time()
+    key_sig = mask_secret(key)
+    with _GEMINI_LOCK:
+        active_cands = [
+            m for m in GEMINI_VISION_MODELS
+            if _GEMINI_MODEL_COOLDOWN.get((key_sig, m), 0.0) <= now_ts
+        ]
+    if not active_cands:
+        raise RuntimeError("Các model Gemini miễn phí đã hết hạn mức tạm thời — dùng XML chuẩn.")
+
     resp = None
-    used_model = GEMINI_VISION_MODELS[0]
+    used_model = active_cands[0]
     last_err = None
-    for cand_model in GEMINI_VISION_MODELS:
+    for cand_model in active_cands:
         try:
             resp = client.models.generate_content(
                 model=cand_model,
@@ -1721,11 +1768,14 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
         except Exception as ex:
             last_err = ex
             err_s = str(ex)
-            if "404" in err_s or "NOT_FOUND" in err_s or "no longer available" in err_s.lower():
+            if _is_retryable_model_error(err_s):
+                cd = _cooldown_seconds_for_error(err_s)
+                with _GEMINI_LOCK:
+                    _GEMINI_MODEL_COOLDOWN[(key_sig, cand_model)] = time.time() + cd
                 continue
             raise
     if resp is None:
-        raise RuntimeError(f"Không tìm thấy model Gemini Vision khả dụng ({last_err})")
+        raise RuntimeError(_short_gemini_err(last_err))
 
     raw = (resp.text or "").strip()
     parsed = json.loads(raw)
@@ -1966,8 +2016,9 @@ class LDPlayerAiScoreCollector:
                             row[k] = v_row[k]
                     row["Nguon_Trich_Xuat"] = f"XML + {v_row.get('Nguon_Trich_Xuat', 'Gemini Vision')}"
                 except Exception as ex:
-                    self.log_cb(f"Gemini Vision lỗi ({ex}), dùng XML cho {m['tran_dau']}")
-                    row["Tom_Tat_Nhan_Dinh_AI"] = f"Lỗi Gemini Vision: {ex}"
+                    short_msg = _short_gemini_err(ex)
+                    self.log_cb(f"Gemini tạm bận ({short_msg}), vẫn giữ đủ dữ liệu XML cho {m['tran_dau']}")
+                    row["Tom_Tat_Nhan_Dinh_AI"] = f"Đã bóc tách chuẩn từ XML (Gemini: {short_msg})."
 
             with state_lock:
                 if live_detail:
