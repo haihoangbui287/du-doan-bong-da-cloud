@@ -32,10 +32,15 @@ GEMINI_KEY_FILE = os.path.join(BASE_DIR, "gemini_api_key.txt")
 LDPLAYER_CACHE_FILE = os.path.join(BASE_DIR, "ldplayer_cache.json")
 WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 
+IS_LINUX = os.name != "nt"
+
 DEFAULT_SHEET_NAME = "Fair_Odds_Python"
 LDPLAYER_SECTION_ID = "AISCORE_LDPLAYER"
 LDPLAYER_SECTION_TITLE = "TRẬN YÊU THÍCH CHUYÊN SÂU (AISCORE LDPLAYER)"
-DEFAULT_SHARED_PICTURES = r"C:\Users\Asus\Documents\XuanZhi9\Pictures"
+DEFAULT_SHARED_PICTURES = (
+    os.environ.get("AISCORE_PICTURES_DIR", "").strip()
+    or (CAPTURES_DIR if IS_LINUX else r"C:\Users\Asus\Documents\XuanZhi9\Pictures")
+)
 
 LDPLAYER_CANDIDATE_DIRS = [
     r"E:\LDPlayer\LDPlayer9",
@@ -146,14 +151,31 @@ def save_ldplayer_cache(state):
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+def get_adb_endpoints():
+    """Đọc danh sách endpoint ADB từ biến môi trường ADB_ENDPOINTS (hoặc mặc định theo hệ điều hành)."""
+    raw = os.environ.get("ADB_ENDPOINTS", "").strip()
+    if raw:
+        eps = [x.strip() for x in re.split(r"[,;\s]+", raw) if x.strip()]
+        if eps:
+            return eps
+    return ["127.0.0.1:5555"] if IS_LINUX else ["127.0.0.1:5555", "127.0.0.1:5557"]
+
+
 def find_ldplayer_tools():
     adb_path = shutil.which("adb") or ""
     ldconsole_path = shutil.which("ldconsole") or ""
-    for d in LDPLAYER_CANDIDATE_DIRS:
-        if not adb_path and os.path.exists(os.path.join(d, "adb.exe")):
-            adb_path = os.path.join(d, "adb.exe")
-        if not ldconsole_path and os.path.exists(os.path.join(d, "ldconsole.exe")):
-            ldconsole_path = os.path.join(d, "ldconsole.exe")
+    if IS_LINUX:
+        if not adb_path:
+            for cand in ("/usr/bin/adb", "/usr/local/bin/adb"):
+                if os.path.exists(cand):
+                    adb_path = cand
+                    break
+    else:
+        for d in LDPLAYER_CANDIDATE_DIRS:
+            if not adb_path and os.path.exists(os.path.join(d, "adb.exe")):
+                adb_path = os.path.join(d, "adb.exe")
+            if not ldconsole_path and os.path.exists(os.path.join(d, "ldconsole.exe")):
+                ldconsole_path = os.path.join(d, "ldconsole.exe")
     return adb_path, ldconsole_path
 
 
@@ -162,10 +184,10 @@ def _run_quiet(cmd, timeout=12):
 
 
 def check_ldplayer_status():
-    """Kiểm tra trạng thái LDPlayer9 và kết nối ADB."""
+    """Kiểm tra trạng thái Android (LDPlayer9 trên Windows hoặc Redroid Docker trên Linux VPS) và kết nối ADB."""
     adb_path, ldconsole_path = find_ldplayer_tools()
     instances = []
-    if ldconsole_path:
+    if ldconsole_path and not IS_LINUX:
         try:
             res = _run_quiet([ldconsole_path, "list2"])
             for line in res.stdout.splitlines():
@@ -181,19 +203,27 @@ def check_ldplayer_status():
 
     devices = []
     adb_error = ""
+    aiscore_installed = False
+    endpoints = get_adb_endpoints()
     if adb_path:
         try:
-            for endpoint in ("127.0.0.1:5555", "127.0.0.1:5557"):
+            for endpoint in endpoints:
                 _run_quiet([adb_path, "connect", endpoint], timeout=4)
             res = _run_quiet([adb_path, "devices"], timeout=6)
             for line in res.stdout.splitlines()[1:]:
                 cols = line.strip().split()
                 if len(cols) >= 2 and cols[1] == "device":
                     devices.append(cols[0])
+            if devices:
+                try:
+                    pkg_res = _run_quiet([adb_path, "-s", devices[0], "shell", "pm", "list", "packages", AISCORE_PKG], timeout=5)
+                    aiscore_installed = AISCORE_PKG in (pkg_res.stdout or "")
+                except Exception:
+                    pass
         except Exception as ex:
             adb_error = str(ex)
     else:
-        adb_error = "Không tìm thấy adb.exe."
+        adb_error = "Không tìm thấy lệnh adb (hãy cài android-tools-adb)." if IS_LINUX else "Không tìm thấy adb.exe."
 
     u2_installed = False
     try:
@@ -204,17 +234,35 @@ def check_ldplayer_status():
 
     hint = ""
     if not devices:
-        hint = (
-            "Chưa thấy thiết bị ADB. Nếu LDPlayer9 đang mở, hãy bật 1 lần duy nhất: "
-            "Cài đặt (⚙) → Khác → Gỡ lỗi ADB → Mở kết nối cục bộ → Khởi động lại LDPlayer."
-        )
+        if IS_LINUX:
+            hint = (
+                "Chưa thấy thiết bị Android (Redroid). Hãy kiểm tra trên VPS: "
+                "sudo docker ps | grep redroid và thử adb connect 127.0.0.1:5555."
+            )
+        else:
+            hint = (
+                "Chưa thấy thiết bị ADB. Nếu LDPlayer9 đang mở, hãy bật 1 lần duy nhất: "
+                "Cài đặt (⚙) → Khác → Gỡ lỗi ADB → Mở kết nối cục bộ → Khởi động lại LDPlayer."
+            )
+    elif not aiscore_installed:
+        if IS_LINUX:
+            hint = (
+                "Đã kết nối Redroid nhưng chưa cài app AiScore (com.onesports.score). "
+                "Hãy cài APK trên VPS: sudo /opt/aiscore/install_aiscore_apk.sh <duong_dan_hoac_link_apk>"
+            )
+        else:
+            hint = "Đã kết nối LDPlayer9 nhưng chưa phát hiện app AiScore (com.onesports.score)."
 
     return {
+        "platform": "linux_redroid" if IS_LINUX else "windows_ldplayer",
+        "platform_label": "Android VPS (Redroid)" if IS_LINUX else "LDPlayer9 (Windows)",
         "adb_path": adb_path,
+        "adb_endpoints": endpoints,
         "ldconsole_path": ldconsole_path,
         "instances": instances,
         "devices": devices,
         "connected": len(devices) > 0,
+        "aiscore_installed": aiscore_installed,
         "uiautomator2_ready": u2_installed,
         "has_gemini_key": bool(resolve_gemini_api_key()),
         "masked_gemini_key": mask_secret(resolve_gemini_api_key()),
@@ -1802,6 +1850,7 @@ class LDPlayerAiScoreCollector:
 
     def __init__(self, device_serial="", log_cb=None, stop_check=None):
         self.device_serial = device_serial
+        self.connected_serial = ""
         self.log_cb = log_cb or (lambda msg: None)
         self.stop_check = stop_check or (lambda: False)
         self.d = None
@@ -1811,9 +1860,14 @@ class LDPlayerAiScoreCollector:
 
         st = check_ldplayer_status()
         if not st["connected"]:
-            raise RuntimeError(st["hint"] or st["error"] or "Không kết nối được LDPlayer ADB.")
+            raise RuntimeError(st["hint"] or st["error"] or "Không kết nối được thiết bị Android ADB.")
         serial = self.device_serial or st["devices"][0]
+        self.connected_serial = serial
         self.d = u2.connect(serial)
+        try:
+            self.d.screen_on()
+        except Exception:
+            pass
         info = self.d.info
         self.width = int(info.get("displayWidth") or 720)
         self.height = int(info.get("displayHeight") or 1280)
@@ -1944,14 +1998,26 @@ class LDPlayerAiScoreCollector:
         pkg = cur.get("package", "")
         if "score" not in pkg.lower():
             adb_path, _ = find_ldplayer_tools()
+            started = False
             if adb_path:
-                res = _run_quiet([adb_path, "shell", "pm", "list", "packages"])
+                cmd = [adb_path]
+                if self.connected_serial:
+                    cmd.extend(["-s", self.connected_serial])
+                cmd.extend(["shell", "pm", "list", "packages"])
+                res = _run_quiet(cmd)
                 for line in res.stdout.splitlines():
                     if "aiscore" in line.lower() or "onesports.score" in line.lower():
                         pkg_name = line.split(":", 1)[-1].strip()
                         self.d.app_start(pkg_name)
-                        time.sleep(2.5)
+                        time.sleep(3.0 if IS_LINUX else 2.5)
+                        started = True
                         break
+            if not started:
+                try:
+                    self.d.app_start(AISCORE_PKG)
+                    time.sleep(3.0 if IS_LINUX else 2.5)
+                except Exception:
+                    pass
 
         if source_mode == "live":
             self._tap_text(["Đang diễn ra", "Trực tiếp", "Live"], timeout=1.5, wait_after=0.6)
@@ -1976,6 +2042,7 @@ class LDPlayerAiScoreCollector:
         existing_rows=None,
         source_mode="favorites",
         live_quick=False,
+        use_gemini=True,
     ):
         self.connect()
         self._ensure_aiscore_favorites(source_mode=source_mode)
@@ -1995,7 +2062,7 @@ class LDPlayerAiScoreCollector:
         total_swipes = 0
         last_screen_sig = None
         captured_count = 0
-        has_gemini = bool(resolve_gemini_api_key(gemini_api_key))
+        has_gemini = bool(use_gemini and resolve_gemini_api_key(gemini_api_key))
         only_live = source_mode in ("live", "favorites_live")
 
         if seen_keys:

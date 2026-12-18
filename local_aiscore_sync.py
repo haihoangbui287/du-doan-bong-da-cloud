@@ -6,17 +6,22 @@ không tạo thêm sheet mới.
 """
 
 import argparse
+import hashlib
+import hmac
 import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from datetime import datetime
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import requests
 import ldplayer_aiscore_sync as ldp
 
@@ -26,6 +31,89 @@ AISCORE_SECTION_TITLE = "TRẬN ĐANG DIỄN RA & DIỄN BIẾN GÓC (AISCORE LI
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 LIVE_CACHE_FILE = os.path.join(BASE_DIR, "live_cache.json")
+PIN_FILE = os.path.join(BASE_DIR, "aiscore_pin.txt")
+SESSION_SECRET_FILE = os.path.join(BASE_DIR, ".session_secret")
+SESSION_COOKIE_NAME = "aiscore_sess"
+SESSION_TTL_SECONDS = 30 * 24 * 3600
+
+
+def _norm_base_path(raw):
+    bp = str(raw or "").strip()
+    if not bp or bp == "/":
+        return ""
+    if not bp.startswith("/"):
+        bp = "/" + bp
+    return bp.rstrip("/")
+
+
+def _load_or_create_session_secret():
+    env_sec = os.environ.get("AISCORE_SESSION_SECRET", "").strip()
+    if env_sec:
+        return env_sec
+    if os.path.exists(SESSION_SECRET_FILE):
+        try:
+            with open(SESSION_SECRET_FILE, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if len(val) >= 32:
+                    return val
+        except OSError:
+            pass
+    sec = secrets.token_hex(32)
+    try:
+        with open(SESSION_SECRET_FILE, "w", encoding="utf-8") as f:
+            f.write(sec + "\n")
+        if os.name != "nt":
+            os.chmod(SESSION_SECRET_FILE, 0o600)
+    except OSError:
+        pass
+    return sec
+
+
+SESSION_SECRET = _load_or_create_session_secret()
+SERVER_CONFIG = {
+    "base_path": _norm_base_path(os.environ.get("AISCORE_BASE_PATH", "")),
+    "trading_url": os.environ.get("AISCORE_TRADING_URL", "").strip(),
+    "screen_url": os.environ.get("AISCORE_SCREEN_URL", "").strip(),
+}
+
+
+def resolve_access_pin():
+    env_pin = os.environ.get("AISCORE_ACCESS_PIN", "").strip()
+    if env_pin:
+        return env_pin
+    if os.path.exists(PIN_FILE):
+        try:
+            with open(PIN_FILE, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return ""
+
+
+def trust_proxy_auth_enabled():
+    return os.environ.get("AISCORE_TRUST_PROXY_AUTH", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _make_session_token(pin):
+    exp = str(int(time.time()) + SESSION_TTL_SECONDS)
+    key = hashlib.sha256(f"{SESSION_SECRET}:{pin}".encode("utf-8")).digest()
+    sig = hmac.new(key, exp.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def _verify_session_token(token, pin):
+    if not token or not pin or "." not in token:
+        return False
+    exp_str, sig = token.split(".", 1)
+    if not exp_str.isdigit():
+        return False
+    if int(exp_str) < int(time.time()):
+        return False
+    key = hashlib.sha256(f"{SESSION_SECRET}:{pin}".encode("utf-8")).digest()
+    expected = hmac.new(key, exp_str.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
 
 # JS chạy trực tiếp trên tab https://www.aiscore.com/ (lọc trận Live + tự động mở từng trận lấy diễn biến) hoặc /match-...
 AISCORE_CONSOLE_SNIPPET = r"""(async () => {
@@ -1740,14 +1828,102 @@ def push_to_google_sheet(
     return res.text
 
 
-def build_ui_html():
-    snippet_json = json.dumps(AISCORE_CONSOLE_SNIPPET)
-    bookmarklet_href = BOOKMARKLET_JS.replace('"', "&quot;")
+def build_login_html(trading_url=""):
+    back_btn = ""
+    if trading_url:
+        safe_tu = trading_url.replace('"', "&quot;")
+        back_btn = f'<a class="back-link" href="{safe_tu}">← Quay lại Trading Desk</a>'
     return f"""<!doctype html>
 <html lang="vi">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Đăng nhập — AiScore Bóng Đá</title>
+  <style>
+    :root {{ --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#22c55e; --blue:#38bdf8; }}
+    * {{ box-sizing:border-box; }}
+    body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:18px;
+            font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }}
+    .box {{ width:100%; max-width:390px; background:var(--card); border:1px solid var(--border); border-radius:14px; padding:22px; }}
+    h1 {{ margin:0 0 6px; font-size:19px; }}
+    p {{ margin:0 0 16px; color:var(--muted); font-size:13.5px; line-height:1.45; }}
+    input {{ width:100%; background:#0b1220; color:var(--text); border:1px solid var(--border); border-radius:9px;
+             padding:12px 14px; font-size:16px; margin-bottom:12px; }}
+    button {{ width:100%; background:var(--accent); color:#052e16; border:none; border-radius:9px; padding:12px 14px;
+              font-weight:800; font-size:15px; cursor:pointer; }}
+    .err {{ color:#fca5a5; font-size:13px; margin-top:10px; min-height:18px; }}
+    .back-link {{ display:inline-block; margin-top:14px; color:var(--blue); font-size:13.5px; text-decoration:none; font-weight:600; }}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>⚽ AiScore Bóng Đá &amp; Góc v2.0</h1>
+    <p>Nhập mã PIN truy cập khu vực AiScore trên VPS (đăng nhập 1 lần giữ phiên 30 ngày trên điện thoại).</p>
+    <form onsubmit="submitPin(event)">
+      <input id="pinInput" type="password" inputmode="text" autocomplete="current-password" placeholder="Nhập mã PIN / Mật khẩu..." autofocus />
+      <button type="submit">Mở khóa AiScore</button>
+    </form>
+    <div id="errBox" class="err"></div>
+    {back_btn}
+  </div>
+  <script>
+    async function submitPin(e) {{
+      e.preventDefault();
+      const pin = document.getElementById('pinInput').value.trim();
+      const err = document.getElementById('errBox');
+      err.textContent = '';
+      if (!pin) {{ err.textContent = 'Vui lòng nhập mã PIN.'; return; }}
+      try {{
+        const r = await fetch('api/auth/login', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ pin }})
+        }});
+        const d = await r.json();
+        if (r.ok && d.ok) {{
+          location.reload();
+        }} else {{
+          err.textContent = d.error || 'Mã PIN không đúng.';
+        }}
+      }} catch (ex) {{
+        err.textContent = 'Lỗi kết nối máy chủ.';
+      }}
+    }}
+  </script>
+</body>
+</html>"""
+
+
+def build_ui_html():
+    snippet_json = json.dumps(AISCORE_CONSOLE_SNIPPET)
+    bookmarklet_href = BOOKMARKLET_JS.replace('"', "&quot;")
+    is_linux = ldp.IS_LINUX
+    device_name = "Android VPS (Redroid)" if is_linux else "LDPlayer9"
+    tab5_kicker = "App Android" if is_linux else "App LDPlayer9"
+    tab5_title = "Thu thập App AiScore" if is_linux else "Thu thập LDPlayer9"
+    trading_url = SERVER_CONFIG.get("trading_url") or ""
+    screen_url = SERVER_CONFIG.get("screen_url") or ""
+    pin_active = bool(resolve_access_pin()) and not trust_proxy_auth_enabled()
+
+    header_links = []
+    if trading_url:
+        safe_tu = trading_url.replace('"', "&quot;")
+        header_links.append(f'<a class="nav-btn nav-trading" href="{safe_tu}">← Trading Desk</a>')
+    if screen_url:
+        safe_su = screen_url.replace('"', "&quot;")
+        header_links.append(f'<a class="nav-btn nav-screen" href="{safe_su}" target="_blank" rel="noopener">📱 Màn hình Android</a>')
+    if pin_active:
+        header_links.append('<button type="button" class="nav-btn nav-lock" onclick="logoutPin()">🔒 Khóa</button>')
+    header_links_html = "\n        ".join(header_links)
+
+    return f"""<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0f172a" />
   <title>AiScore Live &amp; Diễn biến Tài/Xỉu Góc → Google Sheet</title>
   <style>
     :root {{ --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#22c55e; --blue:#38bdf8; --warn:#f59e0b; --danger:#ef4444; }}
@@ -1764,22 +1940,27 @@ def build_ui_html():
       border-radius:8px; padding:10px 12px; font-size:13.5px;
     }}
     textarea {{ min-height:85px; font-family:ui-monospace,Consolas,monospace; font-size:12.5px; }}
-    button, .bm-btn {{
+    button, .bm-btn, .nav-btn {{
       background:var(--accent); color:#052e16; border:none; border-radius:8px; padding:9px 14px;
-      font-weight:700; font-size:13.5px; cursor:pointer; text-decoration:none; display:inline-block;
+      font-weight:700; font-size:13.5px; cursor:pointer; text-decoration:none; display:inline-flex;
+      align-items:center; justify-content:center; gap:6px; line-height:1.2;
     }}
+    .nav-btn.nav-trading {{ background:#0f172a; color:#e2e8f0; border:1px solid #475569; }}
+    .nav-btn.nav-trading:hover {{ border-color:var(--blue); color:var(--blue); }}
+    .nav-btn.nav-screen {{ background:#0369a1; color:#e0f2fe; }}
+    .nav-btn.nav-lock {{ background:#334155; color:#f8fafc; }}
     button.sec {{ background:#334155; color:var(--text); font-weight:600; }}
     button.blue, .bm-btn {{ background:var(--blue); color:#082f49; }}
     button.warn {{ background:var(--warn); color:#451a03; }}
     button.danger {{ background:#7f1d1d; color:#fecaca; }}
     button:disabled {{ opacity:0.5; cursor:not-allowed; }}
-    .status {{ padding:10px 12px; border-radius:8px; background:#0b1220; border:1px solid var(--border); font-size:13px; margin-top:10px; white-space:pre-wrap; }}
+    .status {{ padding:10px 12px; border-radius:8px; background:#0b1220; border:1px solid var(--border); font-size:13px; margin-top:10px; white-space:pre-wrap; word-break:break-word; }}
     .ok {{ border-color:#16a34a; color:#86efac; }}
     .err {{ border-color:#dc2626; color:#fca5a5; }}
     table {{ width:100%; border-collapse:collapse; font-size:12px; margin-top:10px; }}
     th, td {{ border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; white-space:nowrap; }}
     th {{ color:var(--blue); position:sticky; top:0; background:#0b1220; }}
-    .table-box {{ max-height:420px; max-width:100%; overflow:auto; border:1px solid var(--border); border-radius:8px; }}
+    .table-box {{ max-height:420px; max-width:100%; overflow:auto; -webkit-overflow-scrolling:touch; border:1px solid var(--border); border-radius:8px; }}
     code {{ background:#0b1220; padding:2px 6px; border-radius:4px; color:#cbd5e1; }}
     .calc-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; margin-top:10px; }}
     .field label {{ display:block; font-size:11.5px; color:var(--muted); margin-bottom:4px; font-weight:600; }}
@@ -1823,19 +2004,35 @@ def build_ui_html():
     .step-name {{ font-size:13.5px; font-weight:700; color:#f8fafc; line-height:1.25; }}
     .step-panel {{ display:none; }}
     .step-panel.active {{ display:block; }}
-    .step-footer {{ display:flex; justify-content:space-between; align-items:center; margin-top:14px; padding-top:12px; border-top:1px solid var(--border); gap:10px; flex-wrap:wrap; }}
     .global-job {{ display:none; padding:9px 13px; border-radius:9px; background:#0c4a6e; border:1px solid var(--blue); color:#e0f2fe; font-size:13px; font-weight:600; }}
+    .ctrl-select {{ background:#0b1220; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 10px; font-size:13px; max-width:100%; }}
+    @media (max-width:720px) {{
+      body {{ padding:10px 10px 26px; }}
+      .wrap {{ gap:10px; }}
+      .card {{ padding:13px; border-radius:10px; }}
+      h1 {{ font-size:17px; }}
+      h2 {{ font-size:14.5px; }}
+      .stepper {{ grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }}
+      .step-tab {{ padding:9px 10px; }}
+      .step-tab:last-child {{ grid-column:1 / -1; }}
+      .step-name {{ font-size:13px; }}
+      input[type=text], input[type=number], textarea, select, .field input, .field select, .ctrl-select {{ font-size:16px !important; }}
+      button, .bm-btn, .nav-btn {{ min-height:40px; padding:9px 12px; font-size:13.5px; }}
+      .calc-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); }}
+      .ctrl-select {{ width:100%; }}
+    }}
   </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card" style="padding:14px 18px;">
     <div class="row" style="justify-content:space-between;align-items:center;">
-      <div>
-        <h1 style="margin-bottom:3px;">AiScore Live &amp; Máy Tính Phân Tích Tài/Xỉu Góc v2.0</h1>
-        <p style="margin:0;">H1 (25'-30'), H2 (75'-80'), Poisson ex-Push % &amp; LDPlayer9 → Đồng bộ 1 sheet duy nhất: <code>{DEFAULT_LIVE_SHEET}</code></p>
+      <div style="min-width:220px;flex:1;">
+        <h1 style="margin-bottom:3px;">⚽ AiScore Live &amp; Máy Tính Phân Tích Tài/Xỉu Góc v2.0</h1>
+        <p style="margin:0;">H1 (25'-30'), H2 (75'-80'), Poisson ex-Push % &amp; {device_name} → Đồng bộ 1 sheet duy nhất: <code>{DEFAULT_LIVE_SHEET}</code></p>
       </div>
       <div class="row" style="gap:8px;">
+        {header_links_html}
         <span class="badge b-gold" id="hdrSheetBadge">Sheet: {DEFAULT_LIVE_SHEET}</span>
       </div>
     </div>
@@ -1859,8 +2056,8 @@ def build_ui_html():
       <div class="step-name">Máy Tính Góc In-Play</div>
     </button>
     <button type="button" class="step-tab" id="stepBtn5" onclick="switchStep(5)">
-      <div class="step-top"><span class="step-num">App LDPlayer9</span><span class="step-pill" id="stepPill5">ADB</span></div>
-      <div class="step-name">Thu thập LDPlayer9</div>
+      <div class="step-top"><span class="step-num">{tab5_kicker}</span><span class="step-pill" id="stepPill5">ADB</span></div>
+      <div class="step-name">{tab5_title}</div>
     </button>
   </div>
 
@@ -1869,14 +2066,14 @@ def build_ui_html():
   <div class="card step-panel" id="stepPanel1">
     <h2>Cấu hình WEBAPP_URL</h2>
     <div class="row">
-      <div style="flex:1;min-width:260px;"><input id="webappUrl" type="text" placeholder="Dán https://script.google.com/macros/s/.../exec" /></div>
+      <div style="flex:1;min-width:220px;"><input id="webappUrl" type="text" placeholder="Dán https://script.google.com/macros/s/.../exec" /></div>
       <button class="sec" onclick="saveUrl()">Lưu WEBAPP_URL</button>
     </div>
     <div id="urlStatus" class="status">Đang kiểm tra cấu hình...</div>
   </div>
 
   <div class="card step-panel" id="stepPanel2">
-    <h2>Kéo nút Bookmark (Chỉ lấy trận ĐANG DIỄN RA trên trình duyệt)</h2>
+    <h2>Kéo nút Bookmark (Chỉ lấy trận ĐANG DIỄN RA trên trình duyệt máy tính)</h2>
     <div class="row" style="margin-bottom:8px;">
       <a class="bm-btn" href="{bookmarklet_href}" title="Kéo nút này lên thanh Dấu trang">📌 Kéo lên Bookmark: AiScore Live Góc</a>
       <button class="sec" onclick="copySnippet()">Copy đoạn JS (F12 Console)</button>
@@ -1891,11 +2088,11 @@ def build_ui_html():
     <h2>Bảng Live hợp nhất &amp; Tính sẵn Phân tích Góc v2.0</h2>
     <div class="row" style="margin-bottom:10px;">
       <button class="blue" onclick="refreshLatest(true)">Làm mới bảng</button>
-      <button onclick="startLdplayerCollect(false, 'live')">📱 Quét Trực Tiếp trên LDPlayer9</button>
+      <button onclick="startLdplayerCollect(false, 'live')">📱 Quét Trực Tiếp trên {device_name}</button>
       <button class="warn" id="openMissingBtn" onclick="openMissingMatches()" disabled>Mở trận chưa có diễn biến (tối đa 4)</button>
       <button class="sec" onclick="copySummary()">Copy tóm tắt phân tích Góc</button>
       <button class="sec" onclick="loadClipboard()">Đọc từ Clipboard</button>
-      <div style="width:190px;"><input id="sheetName" type="text" value="{DEFAULT_LIVE_SHEET}" /></div>
+      <div style="width:190px;max-width:100%;"><input id="sheetName" type="text" value="{DEFAULT_LIVE_SHEET}" /></div>
       <button id="pushBtn" onclick="pushSheet()" disabled>Đẩy lại lên Google Sheet</button>
       <button class="danger" onclick="clearCache()">Xóa bảng cũ</button>
     </div>
@@ -1985,22 +2182,25 @@ def build_ui_html():
   </div>
 
   <div class="card step-panel" id="stepPanel5">
-    <h2>Thu thập Trận Đang Diễn Ra &amp; Yêu Thích từ LDPlayer9 → {DEFAULT_LIVE_SHEET}</h2>
-    <p>Mở app AiScore trên LDPlayer9 → chọn quét <b>Trực tiếp (Đang diễn ra)</b> để lấy <i>Phút, Tỷ số, Tấn công, Tấn công nguy hiểm, Cầm bóng, Phạt góc H1/H2, Sút, Thẻ, Sự kiện, Kèo góc</i> đẩy vào khối <code>AISCORE_LIVE</code> &amp; Máy tính Góc v2.0; hoặc chọn <b>Yêu thích</b> để quét trọn 7 tab chuyên sâu (tự động kẹp diễn biến Live nếu trận đang đá) vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
+    <h2>Thu thập Trận Đang Diễn Ra &amp; Yêu Thích từ {device_name} → {DEFAULT_LIVE_SHEET}</h2>
+    <p>Mở app AiScore trên {device_name} → chọn quét <b>Trực tiếp (Đang diễn ra)</b> để lấy <i>Phút, Tỷ số, Tấn công, Tấn công nguy hiểm, Cầm bóng, Phạt góc H1/H2, Sút, Thẻ, Sự kiện, Kèo góc</i> đẩy vào khối <code>AISCORE_LIVE</code> &amp; Máy tính Góc v2.0; hoặc chọn <b>Yêu thích</b> để quét trọn 7 tab chuyên sâu (tự động kẹp diễn biến Live nếu trận đang đá) vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
     <div class="row" style="margin-bottom:10px;">
-      <button class="blue" onclick="checkLdplayerStatus()">🔍 Kiểm tra LDPlayer ADB</button>
-      <select id="ldSourceMode" style="background:#0b1220;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px 10px;font-size:13px;">
+      <button class="blue" onclick="checkLdplayerStatus()">🔍 Kiểm tra ADB</button>
+      <select id="ldSourceMode" class="ctrl-select">
         <option value="live">🔴 Các trận Đang Diễn Ra (Trực tiếp → Bảng Live &amp; Góc v2.0)</option>
         <option value="favorites">★ Mục Yêu Thích (7 tab + diễn biến Live nếu đang đá)</option>
         <option value="favorites_live">★🔴 Chỉ trận Đang Diễn Ra trong Yêu Thích</option>
       </select>
       <div style="width:92px;"><input id="ldMaxMatches" type="number" min="1" max="50" value="8" title="Số trận tối đa mỗi lượt" /></div>
-      <select id="ldSpeedMode" style="background:#0b1220;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px 10px;font-size:13px;">
+      <select id="ldSpeedMode" class="ctrl-select">
         <option value="fast">⚡ Chế độ Nhanh (~4-9s/trận — Diễn biến Live / Kèo, Góc/Thẻ)</option>
         <option value="full">📸 Đầy đủ 16+ ảnh (Full 7 tab + Diễn biến Live)</option>
       </select>
       <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
         <input id="ldAutoPush" type="checkbox" checked /> Tự đẩy Google Sheet ngay sau mỗi trận
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
+        <input id="ldUseGemini" type="checkbox" checked /> Dùng Gemini Vision đọc biểu đồ
       </label>
       <button id="ldCollectBtn" onclick="startLdplayerCollect(false)">📱 Thu thập từ đầu</button>
       <button class="blue" id="ldResumeBtn" onclick="startLdplayerCollect(true)" disabled>▶️ Tiếp tục quét</button>
@@ -2009,15 +2209,15 @@ def build_ui_html():
       <button class="sec" onclick="copyLdplayerPrompt()">📋 Copy Dữ Kiện Hỏi AI</button>
     </div>
     <div class="row" style="margin-bottom:8px;">
-      <div style="flex:1;min-width:240px;"><input id="geminiKey" type="text" placeholder="Tùy chọn: Dán GEMINI_API_KEY để đọc trực tiếp toàn bộ ảnh chụp bằng AI Vision..." /></div>
+      <div style="flex:1;min-width:220px;"><input id="geminiKey" type="text" placeholder="Tùy chọn: Dán GEMINI_API_KEY để đọc trực tiếp toàn bộ ảnh chụp bằng AI Vision..." /></div>
       <button class="sec" onclick="saveGeminiKey()">Lưu Gemini Key</button>
     </div>
     <div class="row" style="margin-bottom:8px;">
-      <div style="flex:1;min-width:240px;"><input id="ldFolder" type="text" value="{ldp.DEFAULT_SHARED_PICTURES}" placeholder="Hoặc đường dẫn thư mục ảnh AiScore đã chụp sẵn..." /></div>
-      <input id="ldFolderMatch" type="text" style="width:220px;" placeholder="Tên trận (tùy chọn)" />
+      <div style="flex:1;min-width:220px;"><input id="ldFolder" type="text" value="{ldp.DEFAULT_SHARED_PICTURES}" placeholder="Hoặc đường dẫn thư mục ảnh AiScore đã chụp sẵn..." /></div>
+      <input id="ldFolderMatch" type="text" style="width:220px;max-width:100%;" placeholder="Tên trận (tùy chọn)" />
       <button class="sec" onclick="analyzeLdplayerFolder()">🖼️ Đọc Ảnh Thư Mục Này</button>
     </div>
-    <div id="ldStatus" class="status">Đang kiểm tra trạng thái LDPlayer9...</div>
+    <div id="ldStatus" class="status">Đang kiểm tra trạng thái {device_name}...</div>
     <div id="ldPreviewBox" class="table-box" style="display:none;margin-top:10px;">
       <table>
         <thead id="ldPreviewHead"></thead>
@@ -2029,11 +2229,60 @@ def build_ui_html():
 
 <script>
 const SNIPPET = {snippet_json};
+const DEVICE_NAME = {json.dumps(device_name)};
 let parsedRows = [];
 let lastSeenUpdate = '';
 let lastCalcReport = '';
 let hasAutoLoadedCalc = false;
 let currentStep = 3;
+
+function apiUrl(p) {{
+  return String(p || '').replace(/^\\/+/, '');
+}}
+
+async function apiFetch(path, opts) {{
+  const r = await fetch(apiUrl(path), opts);
+  if (r.status === 401) {{
+    location.reload();
+    throw new Error('Phiên đăng nhập đã hết hạn.');
+  }}
+  return r;
+}}
+
+async function copyTextSafe(text, okMsg) {{
+  const str = String(text || '');
+  if (!str) return false;
+  try {{
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {{
+      await navigator.clipboard.writeText(str);
+      if (okMsg) alert(okMsg);
+      return true;
+    }}
+  }} catch (e) {{}}
+  try {{
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, str.length);
+    const copied = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (copied) {{
+      if (okMsg) alert(okMsg);
+      return true;
+    }}
+  }} catch (e) {{}}
+  window.prompt('Nhấn giữ để copy nội dung:', str.slice(0, 4000));
+  return false;
+}}
+
+async function logoutPin() {{
+  try {{ await fetch(apiUrl('api/auth/logout'), {{ method: 'POST' }}); }} catch (e) {{}}
+  location.reload();
+}}
 
 function switchStep(n) {{
   const stepNum = Math.max(1, Math.min(5, parseInt(n, 10) || 3));
@@ -2061,7 +2310,7 @@ async function init() {{
     const saved = parseInt(localStorage.getItem('aiscore_active_step') || '0', 10);
     if (saved >= 1 && saved <= 5) initStep = saved;
   }} catch (e) {{}}
-  const r = await fetch('/api/status');
+  const r = await apiFetch('api/status');
   const d = await r.json();
   const el = document.getElementById('urlStatus');
   const p1 = document.getElementById('stepPill1');
@@ -2078,13 +2327,13 @@ async function init() {{
   switchStep(initStep);
   await refreshLatest(false);
   await checkLdplayerStatus();
-  setInterval(() => refreshLatest(false), 2000);
+  setInterval(() => refreshLatest(false), 2500);
   setInterval(() => pollLdplayerJob(), 2500);
 }}
 
 async function refreshLatest(force) {{
   try {{
-    const r = await fetch('/api/latest');
+    const r = await apiFetch('api/latest');
     const d = await r.json();
     if (d.rows && (force || d.updated_at !== lastSeenUpdate)) {{
       lastSeenUpdate = d.updated_at || '';
@@ -2107,7 +2356,7 @@ async function refreshLatest(force) {{
         }}
       }} else {{
         st.className = 'status';
-        st.textContent = 'Bảng trống. Hãy bấm Bookmark trên https://www.aiscore.com/ để lấy các trận đang diễn ra.';
+        st.textContent = `Bảng trống. Hãy bấm Quét Trực Tiếp trên ${{DEVICE_NAME}} hoặc bấm Bookmark trên aiscore.com.`;
       }}
     }}
   }} catch (e) {{}}
@@ -2115,7 +2364,7 @@ async function refreshLatest(force) {{
 
 async function saveUrl() {{
   const url = document.getElementById('webappUrl').value.trim();
-  const r = await fetch('/api/save-url', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{webapp_url:url}}) }});
+  const r = await apiFetch('api/save-url', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{webapp_url:url}}) }});
   const d = await r.json();
   const el = document.getElementById('urlStatus');
   const p1 = document.getElementById('stepPill1');
@@ -2131,7 +2380,7 @@ async function saveUrl() {{
 }}
 
 function copySnippet() {{
-  navigator.clipboard.writeText(SNIPPET).then(() => alert('Đã copy đoạn JS! Vào aiscore.com -> F12 -> Console -> Ctrl+V -> Enter.'));
+  copyTextSafe(SNIPPET, 'Đã copy đoạn JS! Vào aiscore.com -> F12 -> Console -> Ctrl+V -> Enter.');
 }}
 
 function openMissingMatches() {{
@@ -2142,11 +2391,10 @@ function openMissingMatches() {{
 
 async function copySummary() {{
   if (!parsedRows.length) {{ alert('Chưa có dữ liệu trận đấu.'); return; }}
-  const r = await fetch('/api/summary-text', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{rows:parsedRows}}) }});
+  const r = await apiFetch('api/summary-text', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{rows:parsedRows}}) }});
   const d = await r.json();
   if (d.text) {{
-    await navigator.clipboard.writeText(d.text);
-    alert('Đã copy bản tóm tắt diễn biến & góc vào Clipboard!');
+    await copyTextSafe(d.text, 'Đã copy bản tóm tắt diễn biến & góc vào Clipboard!');
   }}
 }}
 
@@ -2185,7 +2433,7 @@ function renderRows(rows) {{
       if (k === 'CALC_BTN') {{
         const cb = document.createElement('button');
         cb.textContent = '🧮 Tính góc';
-        cb.style.cssText = 'padding:4px 9px;font-size:12px;';
+        cb.style.cssText = 'padding:4px 9px;font-size:12px;min-height:30px;';
         cb.onclick = () => loadRowToCalc(idx, true);
         td.appendChild(cb);
       }} else if (k === 'Link_Tran' && row[k]) {{
@@ -2293,7 +2541,7 @@ function renderCalcResult(a) {{
 async function loadRowToCalc(idx, scroll) {{
   const row = parsedRows[idx];
   if (!row) return;
-  const r = await fetch('/api/analyze-corner', {{
+  const r = await apiFetch('api/analyze-corner', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ row }})
@@ -2332,7 +2580,7 @@ async function runManualAnalyze() {{
     b2_state_override: document.getElementById('c_b2').value,
     extra_stoppage: document.getElementById('c_var').value === '1',
   }};
-  const r = await fetch('/api/analyze-corner', {{
+  const r = await apiFetch('api/analyze-corner', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ params: payload }})
@@ -2343,14 +2591,14 @@ async function runManualAnalyze() {{
 
 function copyReport() {{
   if (!lastCalcReport) {{ alert('Hãy bấm Tính góc hoặc Tính Toán Mô Hình trước.'); return; }}
-  navigator.clipboard.writeText(lastCalcReport).then(() => alert('Đã copy báo cáo Phân Tích Góc v2.0!'));
+  copyTextSafe(lastCalcReport, 'Đã copy báo cáo Phân Tích Góc v2.0!');
 }}
 
 async function loadClipboard() {{
   const st = document.getElementById('syncStatus');
   st.className = 'status';
   st.textContent = 'Đang đọc Clipboard...';
-  const r = await fetch('/api/parse-clipboard', {{ method:'POST' }});
+  const r = await apiFetch('api/parse-clipboard', {{ method:'POST' }});
   const d = await r.json();
   if (d.raw_preview) document.getElementById('rawInput').value = d.raw_preview;
   if (d.ok && d.rows.length) {{
@@ -2366,7 +2614,7 @@ async function loadClipboard() {{
 async function parseTextarea() {{
   const raw = document.getElementById('rawInput').value;
   const st = document.getElementById('syncStatus');
-  const r = await fetch('/api/parse', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{raw_content:raw}}) }});
+  const r = await apiFetch('api/parse', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{raw_content:raw}}) }});
   const d = await r.json();
   if (d.ok && d.rows.length) {{
     st.className = 'status ok';
@@ -2383,7 +2631,7 @@ async function pushSheet() {{
   const st = document.getElementById('syncStatus');
   st.className = 'status';
   st.textContent = 'Đang đẩy lên Google Sheet...';
-  const r = await fetch('/api/push', {{
+  const r = await apiFetch('api/push', {{
     method:'POST',
     headers:{{'Content-Type':'application/json'}},
     body:JSON.stringify({{
@@ -2402,7 +2650,7 @@ async function pushSheet() {{
 }}
 
 async function clearCache() {{
-  await fetch('/api/clear', {{ method:'POST' }});
+  await apiFetch('api/clear', {{ method:'POST' }});
   lastSeenUpdate = '';
   await refreshLatest(true);
 }}
@@ -2458,7 +2706,7 @@ function renderLdRows(rows) {{
 
 async function checkLdplayerStatus() {{
   try {{
-    const r = await fetch('/api/ldplayer/status');
+    const r = await apiFetch('api/ldplayer/status');
     const d = await r.json();
     updateLdplayerUi(d);
   }} catch (e) {{}}
@@ -2466,7 +2714,7 @@ async function checkLdplayerStatus() {{
 
 async function pollLdplayerJob() {{
   try {{
-    const r = await fetch('/api/ldplayer/status?fast=1');
+    const r = await apiFetch('api/ldplayer/status?fast=1');
     const d = await r.json();
     updateLdplayerUi(d);
   }} catch (e) {{}}
@@ -2480,6 +2728,7 @@ function updateLdplayerUi(d) {{
   const rBtn = document.getElementById('ldResumeBtn');
   const sBtn = document.getElementById('ldStopBtn');
   const job = d.job || {{}};
+  const devLabel = d.platform_label || DEVICE_NAME;
   if (d.rows) renderLdRows(d.rows);
 
   const savedCnt = (d.rows && d.rows.length) ? d.rows.length : 0;
@@ -2505,7 +2754,7 @@ function updateLdplayerUi(d) {{
   if (gBanner) {{
     if (job.running) {{
       gBanner.style.display = 'block';
-      gBanner.textContent = `⏳ LDPlayer9 đang quét: ${{job.progress || 'Đang xử lý...'}}`;
+      gBanner.textContent = `⏳ ${{devLabel}} đang quét: ${{job.progress || 'Đang xử lý...'}}`;
     }} else {{
       gBanner.style.display = 'none';
     }}
@@ -2514,11 +2763,14 @@ function updateLdplayerUi(d) {{
   const gemText = d.has_gemini_key ? `Gemini Key: Đã lưu (${{d.masked_gemini_key}})` : 'Gemini Key: Chưa nhập (chạy chế độ XML miễn phí)';
   if (job.running) {{
     st.className = 'status';
-    st.textContent = `⏳ Đang thu thập LDPlayer... ${{job.progress || ''}} | ${{gemText}}`;
+    st.textContent = `⏳ Đang thu thập ${{devLabel}}... ${{job.progress || ''}} | ${{gemText}}`;
   }} else if (job.error) {{
     st.className = 'status err';
     st.textContent = `⚠️ ${{job.error}} | ${{gemText}}`;
   }} else if (d.connected === false && d.hint) {{
+    st.className = 'status err';
+    st.textContent = `⚠️ ${{d.hint}} | ${{gemText}}`;
+  }} else if (d.connected && d.aiscore_installed === false && d.hint) {{
     st.className = 'status err';
     st.textContent = `⚠️ ${{d.hint}} | ${{gemText}}`;
   }} else {{
@@ -2526,13 +2778,13 @@ function updateLdplayerUi(d) {{
     const devStr = (d.devices || []).join(', ') || 'Sẵn sàng';
     const cntStr = (d.rows && d.rows.length) ? ` | Đã gom ${{d.rows.length}} trận lúc ${{d.updated_at || ''}}` : '';
     const pushStr = d.last_push ? ` | Sheet: ${{d.last_push}}` : '';
-    st.textContent = `✅ LDPlayer ADB: ${{devStr}} | ${{gemText}}${{cntStr}}${{pushStr}}`;
+    st.textContent = `✅ ${{devLabel}} ADB: ${{devStr}} | ${{gemText}}${{cntStr}}${{pushStr}}`;
   }}
 }}
 
 async function saveGeminiKey() {{
   const key = document.getElementById('geminiKey').value.trim();
-  const r = await fetch('/api/ldplayer/save-gemini-key', {{
+  const r = await apiFetch('api/ldplayer/save-gemini-key', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ gemini_api_key: key }})
@@ -2555,20 +2807,21 @@ async function startLdplayerCollect(resume = false, overrideSource = '') {{
     document.getElementById('ldSourceMode').value = overrideSource;
   }}
   const autoPush = document.getElementById('ldAutoPush').checked;
-  const r = await fetch('/api/ldplayer/collect', {{
+  const useGemini = document.getElementById('ldUseGemini') ? document.getElementById('ldUseGemini').checked : true;
+  const r = await apiFetch('api/ldplayer/collect', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ max_matches: maxM, sheet_name: sheet, auto_push: autoPush, fast_mode: fastMode, resume: !!resume, source_mode: sourceMode }})
+    body: JSON.stringify({{ max_matches: maxM, sheet_name: sheet, auto_push: autoPush, fast_mode: fastMode, resume: !!resume, source_mode: sourceMode, use_gemini: useGemini }})
   }});
   const d = await r.json();
   if (!d.ok) {{
-    alert(d.error || 'Không thể bắt đầu thu thập LDPlayer');
+    alert(d.error || `Không thể bắt đầu thu thập trên ${{DEVICE_NAME}}`);
   }}
   await pollLdplayerJob();
 }}
 
 async function stopLdplayerCollect() {{
-  await fetch('/api/ldplayer/stop', {{ method: 'POST' }});
+  await apiFetch('api/ldplayer/stop', {{ method: 'POST' }});
   await pollLdplayerJob();
 }}
 
@@ -2579,7 +2832,7 @@ async function analyzeLdplayerFolder() {{
   const st = document.getElementById('ldStatus');
   st.className = 'status';
   st.textContent = '⏳ Đang phân tích ảnh trong thư mục bằng Gemini Vision...';
-  const r = await fetch('/api/ldplayer/analyze-folder', {{
+  const r = await apiFetch('api/ldplayer/analyze-folder', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ folder_path: folder, match_name: matchName, sheet_name: sheet, auto_push: true }})
@@ -2598,7 +2851,7 @@ async function analyzeLdplayerFolder() {{
 async function pushLdplayerSheet() {{
   if (!ldRows.length) return;
   const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
-  const r = await fetch('/api/ldplayer/push', {{
+  const r = await apiFetch('api/ldplayer/push', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ sheet_name: sheet, rows: ldRows }})
@@ -2612,16 +2865,15 @@ async function pushLdplayerSheet() {{
 }}
 
 async function copyLdplayerPrompt() {{
-  if (!ldRows.length) {{ alert('Chưa có dữ liệu trận Yêu thích từ LDPlayer.'); return; }}
-  const r = await fetch('/api/ldplayer/prompt-text', {{
+  if (!ldRows.length) {{ alert(`Chưa có dữ liệu trận Yêu thích từ ${{DEVICE_NAME}}.`); return; }}
+  const r = await apiFetch('api/ldplayer/prompt-text', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ rows: ldRows }})
   }});
   const d = await r.json();
   if (d.text) {{
-    await navigator.clipboard.writeText(d.text);
-    alert('Đã copy toàn bộ dữ kiện 7 tab từ LDPlayer để dán hỏi AI phân tích!');
+    await copyTextSafe(d.text, `Đã copy toàn bộ dữ kiện 7 tab từ ${{DEVICE_NAME}} để dán hỏi AI phân tích!`);
   }}
 }}
 
@@ -2650,7 +2902,7 @@ def _set_windows_keep_awake(active):
         pass
 
 
-def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites"):
+def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites", use_gemini=True):
     push_lock = threading.Lock()
     target_sheet = sheet_name or DEFAULT_LIVE_SHEET
     url = resolve_webapp_url()
@@ -2659,6 +2911,7 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
     prior_count = len(existing_rows)
     live_quick = bool(is_live_tab and fast_mode)
     live_batch_rows = list(LATEST_STATE.get("rows") or []) if (resume or not is_live_tab) else []
+    dev_lbl = "Android VPS (Redroid)" if ldp.IS_LINUX else "LDPlayer9"
 
     collector = ldp.LDPlayerAiScoreCollector(
         log_cb=lambda msg: LDPLAYER_JOB.__setitem__("progress", msg),
@@ -2698,11 +2951,11 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
     try:
         LDPLAYER_JOB["error"] = ""
         if is_live_tab:
-            LDPLAYER_JOB["progress"] = "Đang kết nối LDPlayer9 ADB để quét các trận Đang diễn ra (Trực tiếp)..."
+            LDPLAYER_JOB["progress"] = f"Đang kết nối {dev_lbl} ADB để quét các trận Đang diễn ra (Trực tiếp)..."
         elif resume:
-            LDPLAYER_JOB["progress"] = f"Đang kết nối LDPlayer9 ADB để tiếp tục quét (giữ nguyên {prior_count} trận đã gom)..."
+            LDPLAYER_JOB["progress"] = f"Đang kết nối {dev_lbl} ADB để tiếp tục quét (giữ nguyên {prior_count} trận đã gom)..."
         else:
-            LDPLAYER_JOB["progress"] = "Đang kết nối LDPlayer9 ADB..."
+            LDPLAYER_JOB["progress"] = f"Đang kết nối {dev_lbl} ADB..."
 
         rows = collector.collect_favorites(
             max_matches=max_matches,
@@ -2711,13 +2964,14 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
             existing_rows=existing_rows,
             source_mode=source_mode,
             live_quick=live_quick,
+            use_gemini=use_gemini,
         )
         if not rows:
             LDPLAYER_JOB["error"] = (
-                "Hiện không có trận bóng đá nào Đang diễn ra (Live) trên LDPlayer9."
+                f"Hiện không có trận bóng đá nào Đang diễn ra (Live) trên {dev_lbl}."
                 if is_live_tab
-                else "Không tìm thấy trận nào trong mục Yêu thích trên màn hình AiScore "
-                "(hãy chắc chắn bạn đã mở app AiScore trên LDPlayer và đánh sao ★ các trận cần thu thập)."
+                else f"Không tìm thấy trận nào trong mục Yêu thích trên màn hình AiScore "
+                f"(hãy chắc chắn bạn đã mở app AiScore trên {dev_lbl} và đánh sao ★ các trận cần thu thập)."
             )
             return
 
@@ -2754,11 +3008,22 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Private-Network", "true")
 
-    def _send_json(self, code, payload):
+    def _send_json(self, code, payload, extra_headers=None):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self._send_cors_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra_headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, code, html_text):
+        body = html_text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -2767,6 +3032,43 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0) or 0)
         raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
         return json.loads(raw or "{}")
+
+    def _effective_base_path(self):
+        hdr_bp = self.headers.get("X-Forwarded-Prefix", "")
+        return _norm_base_path(hdr_bp or SERVER_CONFIG.get("base_path") or "")
+
+    def _route_parts(self):
+        parsed = urlsplit(self.path)
+        raw_path = parsed.path or "/"
+        query = parsed.query or ""
+        bp = self._effective_base_path()
+        if bp:
+            if raw_path == bp:
+                return None, query, bp + "/"
+            if raw_path.startswith(bp + "/"):
+                raw_path = raw_path[len(bp):]
+        return raw_path, query, ""
+
+    def _is_authenticated(self):
+        if trust_proxy_auth_enabled():
+            return True
+        pin = resolve_access_pin()
+        if not pin:
+            return True
+        cookie_hdr = self.headers.get("Cookie", "")
+        if not cookie_hdr:
+            return False
+        c = SimpleCookie()
+        try:
+            c.load(cookie_hdr)
+        except Exception:
+            return False
+        morsel = c.get(SESSION_COOKIE_NAME)
+        return bool(morsel and _verify_session_token(morsel.value, pin))
+
+    def _cookie_path(self):
+        bp = self._effective_base_path()
+        return (bp + "/") if bp else "/"
 
     def log_message(self, format, *args):
         return
@@ -2779,15 +3081,51 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global LDPLAYER_LAST_ADB
-        if self.path == "/api/status":
-            url = resolve_webapp_url()
-            self._send_json(200, {"has_webapp_url": bool(url), "masked_url": mask_url(url)})
+        route_path, query, redirect_to = self._route_parts()
+        if redirect_to:
+            self.send_response(302)
+            self.send_header("Location", redirect_to)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
-        if self.path == "/api/latest":
+
+        if route_path == "/api/auth/status":
+            pin_enabled = bool(resolve_access_pin()) and not trust_proxy_auth_enabled()
+            self._send_json(200, {
+                "ok": True,
+                "authenticated": self._is_authenticated(),
+                "pin_enabled": pin_enabled,
+                "trust_proxy_auth": trust_proxy_auth_enabled(),
+            })
+            return
+
+        if route_path in ("/", "/index.html"):
+            if not self._is_authenticated():
+                self._send_html(200, build_login_html(trading_url=SERVER_CONFIG.get("trading_url") or ""))
+                return
+            self._send_html(200, build_ui_html())
+            return
+
+        if not self._is_authenticated():
+            self._send_json(401, {"ok": False, "auth_required": True, "error": "Cần đăng nhập mã PIN để truy cập."})
+            return
+
+        if route_path == "/api/status":
+            url = resolve_webapp_url()
+            self._send_json(200, {
+                "has_webapp_url": bool(url),
+                "masked_url": mask_url(url),
+                "platform": "linux_redroid" if ldp.IS_LINUX else "windows_ldplayer",
+                "base_path": self._effective_base_path(),
+                "trading_url": SERVER_CONFIG.get("trading_url") or "",
+                "screen_url": SERVER_CONFIG.get("screen_url") or "",
+            })
+            return
+        if route_path == "/api/latest":
             self._send_json(200, LATEST_STATE)
             return
-        if self.path.startswith("/api/ldplayer/status"):
-            if "fast=1" not in self.path:
+        if route_path == "/api/ldplayer/status":
+            if "fast=1" not in query:
                 LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
             else:
                 LDPLAYER_LAST_ADB["has_gemini_key"] = bool(ldp.resolve_gemini_api_key())
@@ -2801,14 +3139,6 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 "sheet_name": LDPLAYER_STATE.get("sheet_name", DEFAULT_LIVE_SHEET),
             })
             self._send_json(200, payload)
-            return
-        if self.path in ("/", "/index.html"):
-            html = build_ui_html().encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html)))
-            self.end_headers()
-            self.wfile.write(html)
             return
         self.send_error(404)
 
@@ -2830,7 +3160,36 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path == "/api/save-url":
+            route_path, _, redirect_to = self._route_parts()
+            if redirect_to:
+                self._send_json(404, {"ok": False, "error": "Invalid endpoint"})
+                return
+
+            if route_path == "/api/auth/login":
+                data = self._read_json()
+                given = str(data.get("pin", "")).strip()
+                pin = resolve_access_pin()
+                if not pin or trust_proxy_auth_enabled():
+                    self._send_json(200, {"ok": True})
+                    return
+                if not hmac.compare_digest(given, pin):
+                    self._send_json(401, {"ok": False, "error": "Mã PIN không đúng."})
+                    return
+                tok = _make_session_token(pin)
+                cookie_val = f"{SESSION_COOKIE_NAME}={tok}; Path={self._cookie_path()}; Max-Age={SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax"
+                self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", cookie_val)])
+                return
+
+            if route_path == "/api/auth/logout":
+                cookie_val = f"{SESSION_COOKIE_NAME}=; Path={self._cookie_path()}; Max-Age=0; HttpOnly; SameSite=Lax"
+                self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", cookie_val)])
+                return
+
+            if not self._is_authenticated():
+                self._send_json(401, {"ok": False, "auth_required": True, "error": "Cần đăng nhập mã PIN để truy cập."})
+                return
+
+            if route_path == "/api/save-url":
                 data = self._read_json()
                 url = str(data.get("webapp_url", "")).strip()
                 if not url.startswith("https://"):
@@ -2840,7 +3199,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "masked_url": mask_url(url)})
                 return
 
-            if self.path == "/api/ingest":
+            if route_path == "/api/ingest":
                 data = self._read_json()
                 kind, rows = normalize_aiscore_payload(data)
                 if not rows:
@@ -2859,7 +3218,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 })
                 return
 
-            if self.path == "/api/parse-clipboard":
+            if route_path == "/api/parse-clipboard":
                 raw = read_clipboard_text()
                 kind, rows = normalize_aiscore_payload(raw)
                 if not rows:
@@ -2869,7 +3228,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "kind": kind, "rows": merged, "raw_preview": raw[:8000]})
                 return
 
-            if self.path == "/api/parse":
+            if route_path == "/api/parse":
                 data = self._read_json()
                 kind, rows = normalize_aiscore_payload(data.get("raw_content", ""))
                 if not rows:
@@ -2879,13 +3238,13 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "kind": kind, "rows": merged})
                 return
 
-            if self.path == "/api/summary-text":
+            if route_path == "/api/summary-text":
                 data = self._read_json()
                 rows = data.get("rows") or LATEST_STATE.get("rows") or []
                 self._send_json(200, {"ok": True, "text": format_live_summary_text(rows)})
                 return
 
-            if self.path == "/api/analyze-corner":
+            if route_path == "/api/analyze-corner":
                 data = self._read_json()
                 if isinstance(data.get("row"), dict):
                     params = _row_to_v2_params(data["row"])
@@ -2895,7 +3254,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "params": params, "analysis": analysis})
                 return
 
-            if self.path == "/api/push":
+            if route_path == "/api/push":
                 data = self._read_json()
                 url = resolve_webapp_url()
                 if not url:
@@ -2912,7 +3271,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "sheet_name": sheet_name, "response": resp_text})
                 return
 
-            if self.path == "/api/clear":
+            if route_path == "/api/clear":
                 LATEST_STATE["rows"] = []
                 LATEST_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 LATEST_STATE["last_push"] = ""
@@ -2920,7 +3279,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True})
                 return
 
-            if self.path == "/api/ldplayer/save-gemini-key":
+            if route_path == "/api/ldplayer/save-gemini-key":
                 data = self._read_json()
                 key = str(data.get("gemini_api_key", "")).strip()
                 if not key:
@@ -2930,9 +3289,9 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "masked_gemini_key": ldp.mask_secret(key)})
                 return
 
-            if self.path == "/api/ldplayer/collect":
+            if route_path == "/api/ldplayer/collect":
                 if LDPLAYER_JOB.get("running"):
-                    self._send_json(400, {"ok": False, "error": "Đang chạy thu thập LDPlayer."})
+                    self._send_json(400, {"ok": False, "error": "Đang chạy thu thập trên thiết bị Android."})
                     return
                 data = self._read_json()
                 max_m = max(1, min(50, int(data.get("max_matches") or 8)))
@@ -2941,24 +3300,25 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 fast_mode = bool(data.get("fast_mode", True))
                 resume = bool(data.get("resume", False))
                 source_mode = str(data.get("source_mode") or "favorites").strip()
+                use_gemini = bool(data.get("use_gemini", True))
                 LDPLAYER_JOB["running"] = True
                 LDPLAYER_JOB["stop"] = False
                 LDPLAYER_JOB["error"] = ""
                 LDPLAYER_JOB["progress"] = "Đang khởi tạo tiếp tục quét..." if resume else "Đang khởi tạo..."
                 threading.Thread(
                     target=_run_ldplayer_collect_job,
-                    args=(max_m, sheet_name, auto_push, fast_mode, resume, source_mode),
+                    args=(max_m, sheet_name, auto_push, fast_mode, resume, source_mode, use_gemini),
                     daemon=True,
                 ).start()
                 self._send_json(200, {"ok": True})
                 return
 
-            if self.path == "/api/ldplayer/stop":
+            if route_path == "/api/ldplayer/stop":
                 LDPLAYER_JOB["stop"] = True
                 self._send_json(200, {"ok": True})
                 return
 
-            if self.path == "/api/ldplayer/analyze-folder":
+            if route_path == "/api/ldplayer/analyze-folder":
                 data = self._read_json()
                 folder_path = str(data.get("folder_path") or "").strip()
                 match_name = str(data.get("match_name") or "").strip()
@@ -2979,7 +3339,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "rows": rows, "response": resp_text})
                 return
 
-            if self.path == "/api/ldplayer/push":
+            if route_path == "/api/ldplayer/push":
                 data = self._read_json()
                 url = resolve_webapp_url()
                 if not url:
@@ -2996,7 +3356,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "sheet_name": sheet_name, "response": resp_text})
                 return
 
-            if self.path == "/api/ldplayer/prompt-text":
+            if route_path == "/api/ldplayer/prompt-text":
                 data = self._read_json()
                 rows = data.get("rows") or LDPLAYER_STATE.get("rows") or []
                 self._send_json(200, {"ok": True, "text": ldp.format_ldplayer_ai_prompt(rows)})
@@ -3011,10 +3371,17 @@ class AiScoreHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
 
 
-def start_ui_server(port=8765, open_browser=True):
-    url = f"http://127.0.0.1:{port}"
+def start_ui_server(port=8765, open_browser=True, host="127.0.0.1", base_path="", trading_url="", screen_url=""):
+    if base_path:
+        SERVER_CONFIG["base_path"] = _norm_base_path(base_path)
+    if trading_url:
+        SERVER_CONFIG["trading_url"] = trading_url.strip()
+    if screen_url:
+        SERVER_CONFIG["screen_url"] = screen_url.strip()
+    bp = SERVER_CONFIG.get("base_path") or ""
+    url = f"http://{host}:{port}{bp}/" if bp else f"http://{host}:{port}"
     try:
-        server = AiScoreHTTPServer(("127.0.0.1", port), AiScoreUIHandler)
+        server = AiScoreHTTPServer((host, port), AiScoreUIHandler)
     except OSError:
         print(f">>> Công cụ đã đang chạy sẵn tại: {url}")
         if open_browser:
@@ -3036,8 +3403,12 @@ def main():
     parser = argparse.ArgumentParser(
         description="Thu thập CHỈ CÁC TRẬN ĐANG DIỄN RA (Live) & diễn biến soi Tài/Xỉu Góc lên Google Sheet."
     )
-    parser.add_argument("--ui", action="store_true", help="Mở giao diện web cục bộ trên trình duyệt.")
-    parser.add_argument("--port", type=int, default=8765, help="Cổng chạy giao diện --ui (mặc định: 8765).")
+    parser.add_argument("--ui", action="store_true", help="Mở giao diện web cục bộ hoặc VPS.")
+    parser.add_argument("--host", type=str, default=os.environ.get("AISCORE_HOST", "127.0.0.1"), help="Địa chỉ bind server --ui (mặc định: 127.0.0.1).")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("AISCORE_PORT", "8765")), help="Cổng chạy giao diện --ui (mặc định: 8765).")
+    parser.add_argument("--base-path", type=str, default=os.environ.get("AISCORE_BASE_PATH", ""), help="Tiền tố URL khi chạy sau Nginx (VD: /aiscore).")
+    parser.add_argument("--trading-url", type=str, default=os.environ.get("AISCORE_TRADING_URL", ""), help="Link nút quay về Trading Desk (VD: /).")
+    parser.add_argument("--screen-url", type=str, default=os.environ.get("AISCORE_SCREEN_URL", ""), help="Link mở màn hình Android Redroid trên web (VD: /aiscore/screen/).")
     parser.add_argument("--no-browser", action="store_true", help="Không tự mở trình duyệt khi chạy --ui.")
     parser.add_argument("--from-clipboard", action="store_true", help="Đọc dữ liệu JSON từ Clipboard.")
     parser.add_argument("--from-file", type=str, default="", help="Đọc dữ liệu JSON từ file.")
@@ -3053,7 +3424,14 @@ def main():
         print(f"Đã lưu WEBAPP_URL vào {WEBAPP_FILE}")
 
     if args.ui:
-        start_ui_server(port=args.port, open_browser=not args.no_browser)
+        start_ui_server(
+            port=args.port,
+            open_browser=not args.no_browser,
+            host=args.host,
+            base_path=args.base_path,
+            trading_url=args.trading_url,
+            screen_url=args.screen_url,
+        )
         return
 
     if args.print_snippet or (not args.from_clipboard and not args.from_file):
