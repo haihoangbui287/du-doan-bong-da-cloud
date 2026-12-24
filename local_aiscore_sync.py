@@ -18,12 +18,19 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+VN_TZ = timezone(timedelta(hours=7))
+
+
+def _now_vn(fmt="%Y-%m-%d %H:%M:%S"):
+    return datetime.now(VN_TZ).strftime(fmt)
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, urlsplit
 import requests
 import ldplayer_aiscore_sync as ldp
+import football_predictor_bot as fbot
 
 DEFAULT_LIVE_SHEET = "Fair_Odds_Python"
 AISCORE_SECTION_ID = "AISCORE_LIVE"
@@ -1984,7 +1991,6 @@ def build_ui_html():
     .f-WARN {{ border-left-color:#f59e0b; color:#fde68a; }}
     pre.report {{ background:#0b1220; border:1px solid var(--border); border-radius:8px; padding:12px; font:12.5px/1.5 ui-monospace,Consolas,monospace; white-space:pre-wrap; color:#cbd5e1; margin-top:10px; }}
     .stepper {{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; }}
-    @media (max-width:980px) {{ .stepper {{ grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); }} }}
     .step-tab {{
       display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left;
       background:#0b1220; color:var(--text); border:1px solid var(--border); border-radius:10px;
@@ -2006,6 +2012,13 @@ def build_ui_html():
     .step-panel.active {{ display:block; }}
     .global-job {{ display:none; padding:9px 13px; border-radius:9px; background:#0c4a6e; border:1px solid var(--blue); color:#e0f2fe; font-size:13px; font-weight:600; }}
     .ctrl-select {{ background:#0b1220; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 10px; font-size:13px; max-width:100%; }}
+    .pick-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:12px; margin-top:12px; }}
+    .pick-card {{ background:#0b1220; border:1px solid var(--border); border-radius:10px; padding:13px; display:flex; flex-direction:column; gap:6px; }}
+    .pick-card.bet {{ border-color:#16a34a; }}
+    .pick-card.watch {{ border-color:#f59e0b; }}
+    .pick-title {{ font-size:14.5px; font-weight:800; color:#f8fafc; }}
+    .pick-meta {{ font-size:12px; color:var(--muted); }}
+    .pick-line {{ font-size:13px; color:#cbd5e1; line-height:1.45; }}
     @media (max-width:720px) {{
       body {{ padding:10px 10px 26px; }}
       .wrap {{ gap:10px; }}
@@ -2013,13 +2026,13 @@ def build_ui_html():
       h1 {{ font-size:17px; }}
       h2 {{ font-size:14.5px; }}
       .stepper {{ grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }}
-      .step-tab {{ padding:9px 10px; }}
       .step-tab:last-child {{ grid-column:1 / -1; }}
+      .step-tab {{ padding:9px 10px; }}
       .step-name {{ font-size:13px; }}
       input[type=text], input[type=number], textarea, select, .field input, .field select, .ctrl-select {{ font-size:16px !important; }}
       button, .bm-btn, .nav-btn {{ min-height:40px; padding:9px 12px; font-size:13.5px; }}
-      .calc-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); }}
       .ctrl-select {{ width:100%; }}
+      .pick-grid {{ grid-template-columns:1fr; }}
     }}
   </style>
 </head>
@@ -2028,8 +2041,8 @@ def build_ui_html():
   <div class="card" style="padding:14px 18px;">
     <div class="row" style="justify-content:space-between;align-items:center;">
       <div style="min-width:220px;flex:1;">
-        <h1 style="margin-bottom:3px;">⚽ AiScore Live &amp; Máy Tính Phân Tích Tài/Xỉu Góc v2.0</h1>
-        <p style="margin:0;">H1 (25'-30'), H2 (75'-80'), Poisson ex-Push % &amp; {device_name} → Đồng bộ 1 sheet duy nhất: <code>{DEFAULT_LIVE_SHEET}</code></p>
+        <h1 style="margin-bottom:3px;">⚽ AiScore &amp; Bot Dự Đoán League-DNA ({device_name})</h1>
+        <p style="margin:0;">Thu thập App AiScore → Kho ADN Đội Bóng → Bot Dự Đoán &amp; Gửi Telegram</p>
       </div>
       <div class="row" style="gap:8px;">
         {header_links_html}
@@ -2044,150 +2057,48 @@ def build_ui_html():
       <div class="step-name">Cấu hình WEBAPP_URL</div>
     </button>
     <button type="button" class="step-tab" id="stepBtn2" onclick="switchStep(2)">
-      <div class="step-top"><span class="step-num">Trình duyệt</span><span class="step-pill">Web Chrome</span></div>
-      <div class="step-name">Bookmark aiscore.com</div>
-    </button>
-    <button type="button" class="step-tab" id="stepBtn3" onclick="switchStep(3)">
-      <div class="step-top"><span class="step-num">Live &amp; Góc</span><span class="step-pill" id="stepPill3">0 trận</span></div>
-      <div class="step-name">Bảng Live &amp; Góc v2.0</div>
-    </button>
-    <button type="button" class="step-tab" id="stepBtn4" onclick="switchStep(4)">
-      <div class="step-top"><span class="step-num">Định lượng</span><span class="step-pill">Poisson</span></div>
-      <div class="step-name">Máy Tính Góc In-Play</div>
-    </button>
-    <button type="button" class="step-tab" id="stepBtn5" onclick="switchStep(5)">
       <div class="step-top"><span class="step-num">{tab5_kicker}</span><span class="step-pill" id="stepPill5">ADB</span></div>
       <div class="step-name">{tab5_title}</div>
+    </button>
+    <button type="button" class="step-tab" id="stepBtn3" onclick="switchStep(3)">
+      <div class="step-top"><span class="step-num">Bot Dự Đoán</span><span class="step-pill" id="stepPillBot">ADN + TG</span></div>
+      <div class="step-name">🤖 Bot League-DNA &amp; Telegram</div>
+    </button>
+    <button type="button" class="step-tab" id="stepBtn4" onclick="switchStep(4)">
+      <div class="step-top"><span class="step-num">Hiệu suất</span><span class="step-pill" id="stepPillPerf">Winrate</span></div>
+      <div class="step-name">📊 Tổng hợp Hiệu suất Bot</div>
+    </button>
+    <button type="button" class="step-tab" id="stepBtn5" onclick="switchStep(5)">
+      <div class="step-top"><span class="step-num">Kho ADN</span><span class="step-pill" id="stepPillDna">SQLite</span></div>
+      <div class="step-name">🧬 Tổng hợp &amp; Sửa ADN</div>
     </button>
   </div>
 
   <div id="globalJobBanner" class="global-job"></div>
 
   <div class="card step-panel" id="stepPanel1">
-    <h2>Cấu hình WEBAPP_URL</h2>
-    <div class="row">
+    <h2>Cấu hình WEBAPP_URL &amp; Sheet đích</h2>
+    <div class="row" style="margin-bottom:10px;">
       <div style="flex:1;min-width:220px;"><input id="webappUrl" type="text" placeholder="Dán https://script.google.com/macros/s/.../exec" /></div>
       <button class="sec" onclick="saveUrl()">Lưu WEBAPP_URL</button>
+    </div>
+    <div class="row">
+      <div style="width:240px;max-width:100%;">
+        <input id="sheetName" type="text" value="{DEFAULT_LIVE_SHEET}" oninput="const hb=document.getElementById('hdrSheetBadge');if(hb)hb.textContent='Sheet: '+(this.value.trim()||'{DEFAULT_LIVE_SHEET}');" placeholder="Tên tab Google Sheet đích" />
+      </div>
+      <span style="font-size:12.5px;color:var(--muted);">Đồng bộ hợp nhất vào 1 sheet duy nhất (mặc định <code>{DEFAULT_LIVE_SHEET}</code>).</span>
     </div>
     <div id="urlStatus" class="status">Đang kiểm tra cấu hình...</div>
   </div>
 
   <div class="card step-panel" id="stepPanel2">
-    <h2>Kéo nút Bookmark (Chỉ lấy trận ĐANG DIỄN RA trên trình duyệt máy tính)</h2>
-    <div class="row" style="margin-bottom:8px;">
-      <a class="bm-btn" href="{bookmarklet_href}" title="Kéo nút này lên thanh Dấu trang">📌 Kéo lên Bookmark: AiScore Live Góc</a>
-      <button class="sec" onclick="copySnippet()">Copy đoạn JS (F12 Console)</button>
-    </div>
-    <p style="margin:0;">
-      1) Mở <code>https://www.aiscore.com/</code> → bấm Bookmark <b>1 lần duy nhất</b>: tự lọc trận đang đá, rồi <b>tự động vào từng trận Live</b> lấy tỷ lệ cầm bóng, tấn công nguy hiểm, sút, sút bị chặn, góc H1/H2, kèo góc và đẩy vào <code>{DEFAULT_LIVE_SHEET}</code>.<br/>
-      2) Nếu trình duyệt chặn Popup ở lần đầu, bấm nút <b>🚀 Tự động vào từng trận</b> ở góc trên phải AiScore (hoặc dùng nút <i>Mở trận chưa có diễn biến</i> ở mục Bảng Live &amp; Góc v2.0).
-    </p>
-  </div>
-
-  <div class="card step-panel" id="stepPanel3">
-    <h2>Bảng Live hợp nhất &amp; Tính sẵn Phân tích Góc v2.0</h2>
-    <div class="row" style="margin-bottom:10px;">
-      <button class="blue" onclick="refreshLatest(true)">Làm mới bảng</button>
-      <button onclick="startLdplayerCollect(false, 'live')">📱 Quét Trực Tiếp trên {device_name}</button>
-      <button class="warn" id="openMissingBtn" onclick="openMissingMatches()" disabled>Mở trận chưa có diễn biến (tối đa 4)</button>
-      <button class="sec" onclick="copySummary()">Copy tóm tắt phân tích Góc</button>
-      <button class="sec" onclick="loadClipboard()">Đọc từ Clipboard</button>
-      <div style="width:190px;max-width:100%;"><input id="sheetName" type="text" value="{DEFAULT_LIVE_SHEET}" /></div>
-      <button id="pushBtn" onclick="pushSheet()" disabled>Đẩy lại lên Google Sheet</button>
-      <button class="danger" onclick="clearCache()">Xóa bảng cũ</button>
-    </div>
-    <textarea id="rawInput" placeholder="Hoặc dán (Ctrl+V) JSON vào đây rồi bấm Phân tích..."></textarea>
-    <div style="margin-top:8px;"><button class="sec" onclick="parseTextarea()">Phân tích ô bên trên</button></div>
-    <div id="syncStatus" class="status">Sẵn sàng nhận dữ liệu các trận đang diễn ra...</div>
-    <div id="previewBox" class="table-box" style="display:none;margin-top:10px;">
-      <table>
-        <thead id="previewHead"></thead>
-        <tbody id="previewBody"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="card step-panel" id="stepPanel4">
-    <div id="calcCard">
-    <h2>Máy Tính Định Lượng Góc In-Play v2.0 (Bấm &quot;🧮 Tính góc&quot; ở Bảng Live hoặc nhập tay)</h2>
-    <div class="calc-grid">
-      <div class="field"><label>Tên trận đấu</label><input id="c_match" type="text" placeholder="VD: Arsenal vs Chelsea" /></div>
-      <div class="field"><label>Phút (T)</label><input id="c_min" type="number" min="1" max="100" placeholder="28 hoặc 77" /></div>
-      <div class="field"><label>Tổng góc hiện tại (C)</label><input id="c_curr" type="number" min="0" placeholder="VD: 6" /></div>
-      <div class="field"><label>Góc Hiệp 1 (C_H1, nếu ở H2)</label><input id="c_h1" type="number" min="0" placeholder="Để trống nếu chưa có" /></div>
-      <div class="field"><label>Bàn thắng Chủ nhà</label><input id="c_hs" type="number" min="0" value="0" /></div>
-      <div class="field"><label>Bàn thắng Đội khách</label><input id="c_as" type="number" min="0" value="0" /></div>
-      <div class="field"><label>Mốc Kèo Góc Live</label><input id="c_line" type="number" step="0.25" placeholder="VD: 4.5 (H1) / 8.5 (H2)" /></div>
-      <div class="field"><label>Odds Tài (Dec hoặc HK)</label><input id="c_oo" type="number" step="0.01" placeholder="VD: 1.88 hoặc 0.88" /></div>
-      <div class="field"><label>Odds Xỉu (Dec hoặc HK)</label><input id="c_ou" type="number" step="0.01" placeholder="VD: 1.92 hoặc 0.92" /></div>
-      <div class="field"><label>Tổng cú sút</label><input id="c_shots" type="number" min="0" placeholder="VD: 14" /></div>
-      <div class="field"><label>Sút bị chặn (Blocked)</label><input id="c_blk" type="number" min="0" placeholder="VD: 3" /></div>
-      <div class="field"><label>DA / phút (Nguy hiểm/p)</label><input id="c_dapm" type="number" step="0.01" placeholder="VD: 1.15" /></div>
-      <div class="field"><label>Thẻ đỏ (Chủ / Khách)</label>
-        <div style="display:flex;gap:6px;"><input id="c_rh" type="number" min="0" value="0" /><input id="c_ra" type="number" min="0" value="0" /></div>
-      </div>
-      <div class="field"><label>Đội cửa trên</label>
-        <select id="c_fav">
-          <option value="even">Cân kèo / Không rõ</option>
-          <option value="home">Chủ nhà cửa trên</option>
-          <option value="away">Đội khách cửa trên</option>
-        </select>
-      </div>
-      <div class="field"><label>Chấp sâu (&gt;= 0.75)?</label>
-        <select id="c_deep">
-          <option value="0">Không (&lt; 0.75)</option>
-          <option value="1">Có (&gt;= 0.75)</option>
-        </select>
-      </div>
-      <div class="field"><label>Động lực (K_moti)</label>
-        <select id="c_moti">
-          <option value="1.00">1.00 — Bình thường</option>
-          <option value="1.12">1.12 — Sống còn (Cúp/Trụ hạng/Đua VĐ)</option>
-          <option value="0.85">0.85 — Thủ tục / Giao hữu</option>
-        </select>
-      </div>
-      <div class="field"><label>Cường độ 15p cuối (K_inte)</label>
-        <select id="c_inte">
-          <option value="auto">Tự động từ Sút &amp; DA/p</option>
-          <option value="1.15">1.15 — Dồn bóng tạt cánh / sút liên tục</option>
-          <option value="1.00">1.00 — Trung bình</option>
-          <option value="0.78">0.78 — Đứng hình / câu giờ / phạm lỗi</option>
-        </select>
-      </div>
-      <div class="field"><label>Cách biệt 2 bàn (Cấp B)</label>
-        <select id="c_b2">
-          <option value="auto">Tự động phân nhánh B1/B2</option>
-          <option value="unsettled">Nhánh B1 — Chưa an bài (Cấm Xỉu)</option>
-          <option value="settled">Nhánh B2 — Đã kiểm soát (Ưu tiên Xỉu)</option>
-        </select>
-      </div>
-      <div class="field"><label>Bù giờ H2</label>
-        <select id="c_var">
-          <option value="0">Chuẩn (tính đến 95')</option>
-          <option value="1">Nhiều bàn / VAR (tính đến 96')</option>
-        </select>
-      </div>
-    </div>
-    <div class="row" style="margin-top:12px;">
-      <button onclick="runManualAnalyze()">⚡ Tính Toán Mô Hình Góc v2.0</button>
-      <button class="sec" onclick="copyReport()">📋 Copy Báo Cáo Chuẩn (Mục 5)</button>
-    </div>
-    <div id="calcOutput" style="display:none;margin-top:14px;">
-      <div id="calcVerdict" class="status"></div>
-      <div id="calcKpis" class="kpi-grid"></div>
-      <div id="calcFilters" class="filters-list"></div>
-      <pre id="calcReport" class="report"></pre>
-    </div>
-    </div>
-  </div>
-
-  <div class="card step-panel" id="stepPanel5">
-    <h2>Thu thập Trận Đang Diễn Ra &amp; Yêu Thích từ {device_name} → {DEFAULT_LIVE_SHEET}</h2>
-    <p>Mở app AiScore trên {device_name} → chọn quét <b>Trực tiếp (Đang diễn ra)</b> để lấy <i>Phút, Tỷ số, Tấn công, Tấn công nguy hiểm, Cầm bóng, Phạt góc H1/H2, Sút, Thẻ, Sự kiện, Kèo góc</i> đẩy vào khối <code>AISCORE_LIVE</code> &amp; Máy tính Góc v2.0; hoặc chọn <b>Yêu thích</b> để quét trọn 7 tab chuyên sâu (tự động kẹp diễn biến Live nếu trận đang đá) vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
+    <h2>Thu thập Trận Sắp Đá (45p), Đang Diễn Ra &amp; Yêu Thích từ {device_name} → {DEFAULT_LIVE_SHEET}</h2>
+    <p>Mở app AiScore trên {device_name} → chọn quét <b>Trận sắp đá trong 45 phút tới</b> (tự động lấy đội hình, kèo mở/live, H2H &amp; đẩy sang Bot dự đoán), <b>Trực tiếp (Đang diễn ra)</b> vào khối <code>AISCORE_LIVE</code>, hoặc <b>Yêu thích</b> vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
     <div class="row" style="margin-bottom:10px;">
       <button class="blue" onclick="checkLdplayerStatus()">🔍 Kiểm tra ADB</button>
       <select id="ldSourceMode" class="ctrl-select">
-        <option value="live">🔴 Các trận Đang Diễn Ra (Trực tiếp → Bảng Live &amp; Góc v2.0)</option>
+        <option value="prematch_45m" selected>⏰ Toàn bộ trận sắp đá trong 45 phút tới (có đội hình + tự chạy Bot)</option>
+        <option value="live">🔴 Các trận Đang Diễn Ra (Trực tiếp → AISCORE_LIVE)</option>
         <option value="favorites">★ Mục Yêu Thích (7 tab + diễn biến Live nếu đang đá)</option>
         <option value="favorites_live">★🔴 Chỉ trận Đang Diễn Ra trong Yêu Thích</option>
       </select>
@@ -2198,9 +2109,6 @@ def build_ui_html():
       </select>
       <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
         <input id="ldAutoPush" type="checkbox" checked /> Tự đẩy Google Sheet ngay sau mỗi trận
-      </label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
-        <input id="ldUseGemini" type="checkbox" checked /> Dùng Gemini Vision đọc biểu đồ
       </label>
       <button id="ldCollectBtn" onclick="startLdplayerCollect(false)">📱 Thu thập từ đầu</button>
       <button class="blue" id="ldResumeBtn" onclick="startLdplayerCollect(true)" disabled>▶️ Tiếp tục quét</button>
@@ -2218,6 +2126,34 @@ def build_ui_html():
       <button class="sec" onclick="analyzeLdplayerFolder()">🖼️ Đọc Ảnh Thư Mục Này</button>
     </div>
     <div id="ldStatus" class="status">Đang kiểm tra trạng thái {device_name}...</div>
+    <div style="margin-top:12px;padding:12px;background:#0b1220;border:1px solid var(--border);border-radius:10px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div style="font-size:13.5px;font-weight:700;color:var(--blue);">📋 Danh sách trận trên AiScore — Tích chọn trận cần quét &amp; đưa cho Bot phân tích</div>
+        <div class="row" style="gap:6px;">
+          <button class="blue" id="mpRefreshBtn" onclick="refreshMatchPicker()">🔄 Tải DS trận từ AiScore</button>
+          <select id="mpFilter" class="ctrl-select" style="width:auto;" onchange="renderMatchPicker()">
+            <option value="2h" selected>⏰ Trong 2 giờ tới (≤120p)</option>
+            <option value="all">Tất cả (Live + Sắp đá)</option>
+            <option value="upcoming">⏰ Tất cả Sắp diễn ra</option>
+            <option value="live">🔴 Chỉ Đang diễn ra</option>
+          </select>
+          <button class="sec" onclick="mpSelectAll(true)">☑️ Chọn hết</button>
+          <button class="sec" onclick="mpSelectAll(false)">☐ Bỏ chọn</button>
+          <button id="mpScanBtn" onclick="scanSelectedMatches()" disabled>🚀 Quét (0) trận đã tích</button>
+        </div>
+      </div>
+      <div id="mpStatus" class="status" style="margin-top:0;margin-bottom:8px;">Bấm "🔄 Tải DS trận từ AiScore" để lấy danh sách theo giờ Việt Nam (UTC+7), sau đó tích chọn các trận bạn muốn quét &amp; chuyển Bot phân tích.</div>
+      <div id="mpTableBox" class="table-box" style="display:none;max-height:300px;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:36px;">Chọn</th><th>Trạng thái / Giờ VN</th><th>Trận đấu</th><th>Giải đấu</th><th>Tỷ số / Kèo</th>
+            </tr>
+          </thead>
+          <tbody id="mpBody"></tbody>
+        </table>
+      </div>
+    </div>
     <div id="ldPreviewBox" class="table-box" style="display:none;margin-top:10px;">
       <table>
         <thead id="ldPreviewHead"></thead>
@@ -2225,16 +2161,300 @@ def build_ui_html():
       </table>
     </div>
   </div>
+
+  <div class="card step-panel" id="stepPanel3">
+    <h2>🤖 Bot Dự Đoán Bóng Đá League-DNA &amp; Tích Lũy ADN Tự Động</h2>
+    <p>Lưu trữ bền vững <b>Kho ADN Đội Bóng</b> (SQLite cục bộ + Google Sheet <code>League-DNA Tracker</code>), tự động quét toàn bộ trận trước 45 phút trên AiScore, chấm kèo tối ưu gửi <b>Telegram riêng (@bongdalocal_bot) 24/7</b>, và tự đối soát kết quả trận đã kết thúc để <b>tích lũy ADN 4 chiều</b> sau mỗi trận.</p>
+    <div class="row" style="margin-bottom:10px;">
+      <button id="botPrematchBtn" onclick="runPrematch45mNow()">⏰ Quét Trận Trước 45p &amp; Chốt Kèo Ngay</button>
+      <button class="blue" id="botGradeBtn" onclick="runBotGrade()">📊 Chấm Điểm &amp; Tích Lũy ADN</button>
+      <select id="botSource" class="ctrl-select">
+        <option value="combined">🔥 Tổng hợp (App AiScore + Fair_Odds_Python)</option>
+        <option value="favorites">★ Chỉ Trận từ App AiScore (45p / Yêu thích)</option>
+        <option value="live">🔴 Chỉ Trận Đang Diễn Ra (Live In-Play)</option>
+        <option value="fair_odds">📊 Chỉ Bảng Fair_Odds_Python (36+ giải)</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
+        <input id="botSendTg" type="checkbox" checked /> ✈️ Tự gửi Telegram
+      </label>
+      <button id="botRunBtn" onclick="runBotPredict()">🤖 Chạy Bot Dự Đoán</button>
+      <button class="warn" id="botTgBtn" onclick="sendBotTelegram()" disabled>✈️ Gửi Lại TG</button>
+      <button class="sec" onclick="copyBotReport()">📋 Copy Báo Cáo</button>
+    </div>
+    <div class="row" style="margin-bottom:8px;padding:10px;background:#0b1220;border:1px solid var(--border);border-radius:9px;">
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
+        <input id="botAutoPrematch45m" type="checkbox" checked /> ⏰ Tự quét toàn bộ trận trước 45p mỗi 15 phút (24/7)
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
+        <input id="botAutoAfterScan" type="checkbox" checked /> Tự chạy Bot &amp; báo Telegram sau mỗi lần quét App AiScore
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
+        <input id="botAutoEnabled" type="checkbox" /> Bật Bot chạy định kỳ thêm từ Sheet:
+      </label>
+      <select id="botIntervalMin" class="ctrl-select" style="width:auto;">
+        <option value="30">Mỗi 30 phút</option>
+        <option value="60" selected>Mỗi 60 phút</option>
+        <option value="120">Mỗi 2 giờ</option>
+      </select>
+      <select id="botMinScore" class="ctrl-select" style="width:auto;">
+        <option value="7.0">Gửi TG từ 7.0/10</option>
+        <option value="7.2" selected>Gửi TG từ 7.2/10</option>
+        <option value="7.5">Gửi TG từ 7.5/10</option>
+        <option value="8.0">Gửi TG từ 8.0/10</option>
+      </select>
+      <button class="sec" onclick="saveBotConfig()">💾 Lưu Cấu Hình Bot</button>
+    </div>
+    <div id="botMetaStatus" class="status">Đang kiểm tra kho ADN &amp; kết nối Telegram...</div>
+    <div id="botGradeStatus" class="status" style="display:none;"></div>
+    <div style="margin-top:10px;padding:12px;background:#0b1220;border:1px solid var(--border);border-radius:10px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div style="font-size:13.5px;font-weight:700;color:var(--blue);">👥 Phân quyền tài khoản nhận Telegram (Bóng Đá vs Trading Desk)</div>
+        <div class="row" style="gap:6px;">
+          <a class="nav-btn nav-trading" href="https://t.me/bongdalocal_bot" target="_blank" rel="noopener" style="font-size:12px;padding:5px 10px;">✈️ Bot Bóng Đá: @bongdalocal_bot</a>
+          <a class="nav-btn nav-trading" href="/" style="font-size:12px;padding:5px 10px;">⚙️ Chỉnh mảng Trading Desk</a>
+        </div>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Mỗi tài khoản muốn nhận tin bóng đá qua <b>@bongdalocal_bot</b> cần mở link bot bấm <b>Start</b> 1 lần. Tích chọn bên dưới để bật/tắt riêng mảng Bóng Đá (độc lập hoàn toàn với Trading Desk).</div>
+      <div class="table-box" style="max-height:220px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Tài khoản</th><th>Ghi chú</th><th>Chat ID</th><th>Mảng Trading Desk</th><th>Mảng Bóng Đá (@bongdalocal_bot)</th><th></th>
+            </tr>
+          </thead>
+          <tbody id="tgRecipBody"></tbody>
+        </table>
+      </div>
+      <div class="row" style="margin-top:8px;gap:8px;">
+        <input id="tgAddLabel" type="text" style="width:180px;max-width:100%;" placeholder="Tên gợi nhớ (VD: Anh Minh)" />
+        <input id="tgAddChatId" type="text" style="width:180px;max-width:100%;" placeholder="Chat ID Telegram..." />
+        <button class="sec" onclick="addFootballTgUser()">➕ Thêm người chỉ nhận Bóng Đá</button>
+      </div>
+    </div>
+    <div id="botSummaryBox" class="status ok" style="display:none;"></div>
+    <div id="botPicksGrid" class="pick-grid"></div>
+    <details id="botHistoryDetails" style="display:none;margin-top:12px;" open>
+      <summary style="cursor:pointer;color:var(--blue);font-size:13px;font-weight:700;">📊 Lịch sử kèo Bot đã chốt &amp; ADN tích lũy sau trận (SQLite)</summary>
+      <div class="table-box" style="margin-top:8px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Ngày/Giờ</th><th>Trận đấu</th><th>Kèo chính</th><th>Odds</th><th>Điểm</th><th>Tỷ số</th><th>Kết quả</th><th>PnL</th><th>ADN tích lũy sau trận</th>
+            </tr>
+          </thead>
+          <tbody id="botPredBody"></tbody>
+        </table>
+      </div>
+    </details>
+    <details id="botRawDetails" style="display:none;margin-top:12px;">
+      <summary style="cursor:pointer;color:var(--blue);font-size:13px;font-weight:700;">📄 Xem toàn văn báo cáo Bot Dự Đoán</summary>
+      <pre id="botReportPre" class="report"></pre>
+    </details>
+  </div>
+
+  <div class="card step-panel" id="stepPanel4">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+      <h2 style="margin:0;">📊 Tổng hợp Hiệu suất Dự đoán Bot (SQLite)</h2>
+      <div class="row" style="gap:8px;flex-wrap:wrap;">
+        <button class="blue" onclick="pollBotStatus()">🔄 Làm mới thống kê</button>
+        <button class="warn" onclick="toggleAiscoreWebPanel()">🌐 Đối chiếu từ aiscore.com</button>
+        <button class="sec" onclick="runBotGrade()">📊 Chấm điểm trận FT ngay</button>
+      </div>
+    </div>
+    <p>Phân tích chi tiết các kèo đã có kết quả thực tế (<code>WIN / HALF_WIN / LOSS / HALF_LOSS / PUSH</code>) theo <b>thang điểm tin cậy</b>, <b>loại kèo (Handicap / Tài Xỉu bàn thắng)</b> và <b>giải đấu</b>.</p>
+
+    <div id="aiscoreWebPanel" style="display:none;margin:10px 0 14px;padding:12px;background:#0b1220;border:1px solid #f59e0b66;border-radius:10px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+        <div style="font-size:13.5px;font-weight:700;color:#fbbf24;">🌐 Nhập nhanh kết quả từ tab Finished trên aiscore.com</div>
+        <a href="https://www.aiscore.com/" target="_blank" style="color:#60a5fa;font-size:12px;text-decoration:none;">↗ Mở aiscore.com</a>
+      </div>
+      <p style="margin:0 0 8px;font-size:12px;color:var(--muted);"><b>Khuyên dùng:</b> bấm nút <b>📊 Chấm điểm trận FT ngay</b> ở góc phải trước — hệ thống tự quét <b>LiveScore + ESPN + AiScore FT</b> (tự khớp tên lệch chính tả &amp; đảo sân trung lập). Ô dán dưới đây dùng bổ sung cho <b>giải trẻ/giải nhỏ</b> chưa có trên LiveScore/ESPN: gõ gọn từng dòng kiểu <code>Bengaluru U21 3-1 FC Madras U21 HT 2-1 3-2</code> (hoặc dán từ tab Finished, đã tự lọc bỏ cookie/URL rác).</p>
+      <textarea id="aiscoreWebText" rows="5" style="width:100%;box-sizing:border-box;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px;font-size:12px;font-family:monospace;" placeholder="Dán nội dung từ tab Finished của aiscore.com vào đây..."></textarea>
+      <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;">
+        <button class="blue" onclick="previewAiscoreWeb()">🔎 Xem trước khớp kèo</button>
+        <button onclick="applyAiscoreWeb()">✅ Chốt kết quả &amp; Cập nhật DNA</button>
+        <button class="sec" onclick="document.getElementById('aiscoreWebText').value='';document.getElementById('aiscoreWebStatus').style.display='none';">Xóa ô dán</button>
+      </div>
+      <div id="aiscoreWebStatus" class="status" style="display:none;margin-top:8px;"></div>
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kl">Tổng kèo đã chấm</div><div class="kv" id="pfOverallGraded">0</div></div>
+      <div class="kpi"><div class="kl">Thắng / Thua / Hòa</div><div class="kv" id="pfOverallWl">0W - 0L - 0P</div></div>
+      <div class="kpi"><div class="kl">Winrate thực tế</div><div class="kv" id="pfOverallWr">0%</div></div>
+      <div class="kpi"><div class="kl">Tổng PnL (units)</div><div class="kv" id="pfOverallPnl">+0.00u</div></div>
+      <div class="kpi"><div class="kl">Đang chờ kết quả</div><div class="kv" id="pfOverallPending">0</div></div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;margin-top:14px;">
+      <div>
+        <h3 style="margin:0 0 6px;font-size:14px;color:var(--blue);">🎯 Theo thang điểm tin cậy</h3>
+        <div class="table-box">
+          <table>
+            <thead>
+              <tr><th>Thang điểm</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>Winrate</th><th>PnL (u)</th></tr>
+            </thead>
+            <tbody id="pfScoreBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div>
+        <h3 style="margin:0 0 6px;font-size:14px;color:var(--blue);">📈 Theo loại kèo (Handicap / Tài Xỉu)</h3>
+        <div class="table-box">
+          <table>
+            <thead>
+              <tr><th>Loại kèo</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>Winrate</th><th>PnL (u)</th></tr>
+            </thead>
+            <tbody id="pfMarketBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:14px;">
+      <h3 style="margin:0 0 6px;font-size:14px;color:#34d399;">⚖️ So sánh Tài Xỉu (O/U) vs Handicap (AH) theo từng mốc điểm</h3>
+      <div class="table-box">
+        <table>
+          <thead>
+            <tr>
+              <th>Mốc điểm</th>
+              <th>AH (W-L-P)</th>
+              <th>AH Winrate</th>
+              <th>AH PnL</th>
+              <th>O/U (W-L-P)</th>
+              <th>O/U Winrate</th>
+              <th>O/U PnL</th>
+            </tr>
+          </thead>
+          <tbody id="pfScoreMarketBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="margin-top:14px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+        <h3 style="margin:0;font-size:14px;color:var(--blue);">🏆 Theo từng giải đấu</h3>
+        <input id="pfLeagueSearch" type="text" style="width:240px;max-width:100%;" placeholder="Lọc tên giải đấu..." oninput="renderPerfBreakdown(lastBreakdown)" />
+      </div>
+      <div class="table-box" style="max-height:420px;">
+        <table>
+          <thead>
+            <tr><th>Giải đấu</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>Winrate</th><th>PnL (u)</th></tr>
+          </thead>
+          <tbody id="pfLeagueBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="margin-top:16px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
+        <h3 style="margin:0;font-size:14px;color:#fbbf24;">🎯 Chi tiết Thắng / Thua theo Giải đấu × Thang điểm</h3>
+        <div class="row" style="gap:8px;">
+          <input id="pfLgScSearch" type="text" style="width:210px;max-width:100%;" placeholder="Lọc tên giải đấu..." oninput="renderPerfBreakdown(lastBreakdown)" />
+          <select id="pfLgScBand" style="width:170px;" onchange="renderPerfBreakdown(lastBreakdown)">
+            <option value="">Tất cả thang điểm</option>
+            <option value="9,0 trở lên">9,0 trở lên</option>
+            <option value="8,5 – 8,9">8,5 – 8,9</option>
+            <option value="8,0 – 8,4">8,0 – 8,4</option>
+            <option value="7,5 – 7,9">7,5 – 7,9</option>
+            <option value="7,0 – 7,4">7,0 – 7,4</option>
+            <option value="6,5 – 6,9">6,5 – 6,9</option>
+            <option value="Dưới 6,5">Dưới 6,5</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-box" style="max-height:460px;">
+        <table>
+          <thead>
+            <tr><th>Giải đấu</th><th>Thang điểm</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>AH (W-L)</th><th>T/X (W-L)</th><th>Winrate</th><th>PnL (u)</th></tr>
+          </thead>
+          <tbody id="pfLeagueScoreBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card step-panel" id="stepPanel5">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+      <h2 style="margin:0;">🧬 Kho Tổng Hợp ADN Đội Bóng (SQLite ↔ Google Sheet)</h2>
+      <div class="row" style="gap:8px;">
+        <button class="blue" id="dnaPullBtn" onclick="syncBotDna()">🔄 Kéo ADN từ Google Sheet</button>
+        <button class="warn" id="dnaPushBtn" onclick="pushDnaSheet()">⬆️ Đẩy ADN lên Google Sheet</button>
+        <button onclick="openDnaEditor(null)">➕ Thêm đội mới</button>
+      </div>
+    </div>
+    <p>Theo dõi trực quan toàn bộ hồ sơ ADN 4 chiều đang lưu trong SQLite trên VPS, <b>chỉnh sửa trực tiếp từng đội</b> và đồng bộ 2 chiều với tab <code>Ho_So_ADN_Tu_Dong</code> trên Google Sheet <code>League-DNA Tracker</code>.</p>
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kl">Tổng bản ghi ADN</div><div class="kv" id="dnaCntAll">0</div></div>
+      <div class="kpi"><div class="kl">Tuyển chọn (curated)</div><div class="kv" id="dnaCntCurated">0</div></div>
+      <div class="kpi"><div class="kl">Tự động (auto)</div><div class="kv" id="dnaCntAuto">0</div></div>
+      <div class="kpi"><div class="kl">Bot tích lũy sau trận</div><div class="kv" id="dnaCntBot">0</div></div>
+    </div>
+    <div id="dnaActionStatus" class="status" style="display:none;"></div>
+
+    <div id="dnaEditorBox" style="display:none;margin-top:12px;padding:12px;background:#0b1220;border:1px solid var(--blue);border-radius:10px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <div style="font-size:13.5px;font-weight:700;color:var(--blue);" id="dnaEditorTitle">✏️ Chỉnh sửa hồ sơ ADN</div>
+        <button class="sec" onclick="closeDnaEditor()" style="padding:5px 10px;font-size:12px;">Đóng</button>
+      </div>
+      <input type="hidden" id="dnaEdNorm" />
+      <div class="calc-grid">
+        <div class="field"><label>Tên đội bóng *</label><input id="dnaEdName" type="text" placeholder="VD: Arsenal" /></div>
+        <div class="field"><label>Giải đấu</label><input id="dnaEdLeague" type="text" placeholder="VD: Premier League" /></div>
+        <div class="field"><label>Nguồn</label>
+          <select id="dnaEdSource">
+            <option value="curated">curated (Tuyển chọn)</option>
+            <option value="bot_accumulated">bot_accumulated (Bot tích lũy)</option>
+            <option value="auto">auto (Tự động)</option>
+          </select>
+        </div>
+        <div class="field"><label>Số trận theo dõi</label><input id="dnaEdMatches" type="number" min="1" value="1" /></div>
+      </div>
+      <div class="calc-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:10px;">
+        <div class="field"><label>ADN Kèo Chấp (Handicap DNA)</label><textarea id="dnaEdHdp" style="min-height:64px;"></textarea></div>
+        <div class="field"><label>ADN Bàn Thắng &amp; Nhịp Độ</label><textarea id="dnaEdGoal" style="min-height:64px;"></textarea></div>
+        <div class="field"><label>ADN Phạt Góc (Corner DNA)</label><textarea id="dnaEdCorner" style="min-height:64px;"></textarea></div>
+        <div class="field"><label>Kim Chỉ Nam Lần Tới (Rule)</label><textarea id="dnaEdRule" style="min-height:64px;"></textarea></div>
+      </div>
+      <div class="field" style="margin-top:8px;"><label>Ghi chú / Bằng chứng các trận đã kiểm chứng</label><textarea id="dnaEdEvidence" style="min-height:54px;"></textarea></div>
+      <div class="row" style="margin-top:10px;">
+        <button onclick="saveDnaRecord(false)">💾 Lưu vào SQLite</button>
+        <button class="warn" onclick="saveDnaRecord(true)">💾⬆️ Lưu &amp; Đẩy Google Sheet</button>
+        <button class="sec" onclick="closeDnaEditor()">Hủy</button>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:12px;gap:8px;">
+      <input id="dnaSearch" type="text" style="flex:1;min-width:220px;" placeholder="Tìm tên đội, giải đấu, ADN..." oninput="debouncedLoadDna()" />
+      <select id="dnaSourceFilter" class="ctrl-select" style="width:auto;" onchange="loadDnaList()">
+        <option value="all">Tất cả nguồn</option>
+        <option value="curated">Tuyển chọn (curated)</option>
+        <option value="bot_accumulated">Bot tích lũy</option>
+        <option value="auto">Tự động (auto)</option>
+      </select>
+      <button class="sec" onclick="loadDnaList()">🔍 Lọc</button>
+    </div>
+    <div class="table-box" style="max-height:460px;margin-top:8px;">
+      <table>
+        <thead>
+          <tr>
+            <th>Đội bóng</th><th>Nguồn</th><th>Giải đấu</th><th>Số T</th><th>ADN Kèo Chấp</th><th>ADN Bàn/Nhịp</th><th>ADN Góc</th><th>Kim Chỉ Nam</th><th>Cập nhật</th><th>Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="dnaTableBody"></tbody>
+      </table>
+    </div>
+  </div>
 </div>
 
 <script>
-const SNIPPET = {snippet_json};
 const DEVICE_NAME = {json.dumps(device_name)};
-let parsedRows = [];
-let lastSeenUpdate = '';
-let lastCalcReport = '';
-let hasAutoLoadedCalc = false;
-let currentStep = 3;
+let currentStep = 2;
+let lastBotReportText = '';
+let botConfigLoaded = false;
+let lastBreakdown = null;
+let mpMatches = [];
+let mpSelectedKeys = new Set();
+let mpLoading = false;
 
 function apiUrl(p) {{
   return String(p || '').replace(/^\\/+/, '');
@@ -2285,7 +2505,8 @@ async function logoutPin() {{
 }}
 
 function switchStep(n) {{
-  const stepNum = Math.max(1, Math.min(5, parseInt(n, 10) || 3));
+  const parsed = parseInt(n, 10);
+  const stepNum = (parsed >= 1 && parsed <= 5) ? parsed : 2;
   currentStep = stepNum;
   for (let i = 1; i <= 5; i++) {{
     const btn = document.getElementById('stepBtn' + i);
@@ -2293,21 +2514,14 @@ function switchStep(n) {{
     if (btn) btn.classList.toggle('active', i === stepNum);
     if (panel) panel.classList.toggle('active', i === stepNum);
   }}
-  try {{ localStorage.setItem('aiscore_active_step', String(stepNum)); }} catch (e) {{}}
+  if (stepNum === 5) loadDnaList();
+  try {{ localStorage.setItem('aiscore_active_step_v3', String(stepNum)); }} catch (e) {{}}
 }}
 
-const COLS = [
-  'CALC_BTN','Cua_So_Goc_V2','Khuyen_Nghi_Goc_V2','Xac_Suat_Poisson_%','Diem_Tin_Cay_V2',
-  'Tran_Dau','Phut_Live','Ty_So_FT','Phat_Goc_H_A','Tong_Goc','Goc_H1','Goc_H2',
-  'Keo_Goc_Live','Khoang_Cach_Dline','Du_Phong_Goc_Them','Du_Phong_Goc_90',
-  'Tan_Cong_Nguy_Hiem_H_A','DA_Moi_Phut','Sut_Bi_Chan_H_A','Tong_Sut','Kiem_Soat_Bong_%',
-  'The_Do_H_A','Trang_Thai_Du_Lieu','Giai_Dau','Link_Tran'
-];
-
 async function init() {{
-  let initStep = 3;
+  let initStep = 2;
   try {{
-    const saved = parseInt(localStorage.getItem('aiscore_active_step') || '0', 10);
+    const saved = parseInt(localStorage.getItem('aiscore_active_step_v3') || '0', 10);
     if (saved >= 1 && saved <= 5) initStep = saved;
   }} catch (e) {{}}
   const r = await apiFetch('api/status');
@@ -2325,41 +2539,957 @@ async function init() {{
     initStep = 1;
   }}
   switchStep(initStep);
-  await refreshLatest(false);
   await checkLdplayerStatus();
-  setInterval(() => refreshLatest(false), 2500);
+  await pollBotStatus();
+  await pollMatchPicker();
   setInterval(() => pollLdplayerJob(), 2500);
+  setInterval(() => pollBotStatus(), 3500);
+  setInterval(() => {{ if (mpLoading) pollMatchPicker(); }}, 2000);
 }}
 
-async function refreshLatest(force) {{
-  try {{
-    const r = await apiFetch('api/latest');
-    const d = await r.json();
-    if (d.rows && (force || d.updated_at !== lastSeenUpdate)) {{
-      lastSeenUpdate = d.updated_at || '';
-      if (d.sheet_name) {{
-        document.getElementById('sheetName').value = d.sheet_name;
-        const hb = document.getElementById('hdrSheetBadge');
-        if (hb) hb.textContent = 'Sheet: ' + d.sheet_name;
+function renderBotUi(d) {{
+  const st = document.getElementById('botMetaStatus');
+  const sumBox = document.getElementById('botSummaryBox');
+  const grid = document.getElementById('botPicksGrid');
+  const rawDet = document.getElementById('botRawDetails');
+  const rawPre = document.getElementById('botReportPre');
+  const runBtn = document.getElementById('botRunBtn');
+  const tgBtn = document.getElementById('botTgBtn');
+  const gradeBtn = document.getElementById('botGradeBtn');
+  const prematchBtn = document.getElementById('botPrematchBtn');
+  const gradeSt = document.getElementById('botGradeStatus');
+  const pill = document.getElementById('stepPillBot');
+  const job = d.job || {{}};
+  const gradeJob = d.grade_job || {{}};
+  const perf = d.performance || {{}};
+  const stats = d.dna_stats || {{}};
+  const tg = d.telegram || {{}};
+  const state = d.state || {{}};
+  const cfg = d.config || {{}};
+
+  if (!botConfigLoaded && cfg) {{
+    botConfigLoaded = true;
+    const elP = document.getElementById('botAutoPrematch45m');
+    const elA = document.getElementById('botAutoAfterScan');
+    const elE = document.getElementById('botAutoEnabled');
+    const elI = document.getElementById('botIntervalMin');
+    const elM = document.getElementById('botMinScore');
+    if (elP) elP.checked = cfg.auto_prematch_45m !== false;
+    if (elA) elA.checked = !!cfg.auto_after_scan;
+    if (elE) elE.checked = !!cfg.auto_enabled;
+    if (elI && cfg.interval_min) elI.value = String(cfg.interval_min);
+    if (elM && cfg.min_score_telegram !== undefined && cfg.min_score_telegram !== null) {{
+      elM.value = Number(cfg.min_score_telegram).toFixed(1);
+    }}
+  }}
+
+  if (runBtn) runBtn.disabled = !!job.running;
+  if (gradeBtn) gradeBtn.disabled = !!gradeJob.running;
+  if (prematchBtn) prematchBtn.disabled = !!d.ldplayer_running || !!job.running;
+  const picks = state.picks || [];
+  if (tgBtn) tgBtn.disabled = !!job.running || !state.telegram_html;
+  lastBotReportText = state.report_text || '';
+
+  const dnaTotal = (stats.curated_teams || 0) + (stats.auto_teams || 0);
+  const tgStr = tg.configured ? `Telegram: Bot riêng @bongdalocal_bot ✓` : 'Telegram: Chưa cấu hình';
+  if (pill) {{
+    if (job.running || gradeJob.running) {{ pill.className = 'step-pill warn'; pill.textContent = 'Đang chạy...'; }}
+    else if (picks.length) {{ pill.className = 'step-pill ok'; pill.textContent = `${{picks.length}} kèo`; }}
+    else {{ pill.className = 'step-pill'; pill.textContent = dnaTotal ? `${{dnaTotal}} ADN` : 'ADN + TG'; }}
+  }}
+
+  if (job.running) {{
+    st.className = 'status';
+    st.textContent = `⏳ Bot đang phân tích: ${{job.progress || 'Đang xử lý...'}} | ${{tgStr}}`;
+  }} else if (job.error) {{
+    st.className = 'status err';
+    st.textContent = `⚠️ ${{job.error}} | ${{tgStr}}`;
+  }} else {{
+    st.className = dnaTotal ? 'status ok' : 'status';
+    const dnaLine = dnaTotal
+      ? `🧬 Kho ADN: ${{stats.curated_teams || 0}} tuyển chọn + ${{stats.auto_teams || 0}} tự động + ${{perf.db_dna_bot_accumulated || 0}} Bot tích lũy | ${{stats.golden_rules || 0}} Quy Tắc Vàng | Fair Odds: ${{stats.fair_odds_rows || 0}} trận (sync: ${{d.dna_updated_at || '-'}})`
+      : '🧬 Kho ADN chưa đồng bộ (bấm "Đồng bộ & Lưu Kho ADN" để nạp từ Google Sheet)';
+    const tgLast = state.last_telegram_status ? ` | ✈️ ${{state.last_telegram_status}} (${{state.last_telegram_at || ''}})` : '';
+    const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 45}}p mỗi ${{cfg.prematch_interval_min || 15}}p` : '';
+    const autoTxt = cfg.auto_enabled ? ` | ⏱️ Auto Sheet mỗi ${{cfg.interval_min || 60}}p` : '';
+    st.textContent = `${{dnaLine}}\n✈️ ${{tgStr}}${{tgLast}}${{pmTxt}}${{autoTxt}}`;
+  }}
+
+  if (gradeSt) {{
+    if (gradeJob.running) {{
+      gradeSt.style.display = 'block';
+      gradeSt.className = 'status';
+      gradeSt.textContent = `⏳ ${{gradeJob.progress || 'Đang đối soát kết quả trận đã kết thúc & tích lũy ADN...'}}`;
+    }} else if (gradeJob.error) {{
+      gradeSt.style.display = 'block';
+      gradeSt.className = 'status err';
+      gradeSt.textContent = `⚠️ Lỗi chấm điểm: ${{gradeJob.error}}`;
+    }} else if (gradeJob.result) {{
+      const gr = gradeJob.result;
+      gradeSt.style.display = 'block';
+      gradeSt.className = 'status ok';
+      gradeSt.textContent = `📊 Đối soát gần nhất: chấm ${{gr.graded_count || 0}}/${{gr.checked_pending || 0}} kèo chờ (quét ${{gr.espn_finished_scanned || 0}} trận FT ESPN). ${{gr.sheet_note || gr.message || ''}} ${{gr.telegram_note || ''}}`;
+    }} else {{
+      gradeSt.style.display = 'none';
+    }}
+  }}
+
+  const tgRecipBody = document.getElementById('tgRecipBody');
+  const recips = (tg && tg.recipients) || [];
+  if (tgRecipBody) {{
+    tgRecipBody.innerHTML = '';
+    for (const u of recips) {{
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      tdName.style.fontWeight = '700';
+      tdName.textContent = u.username || u.chat_id;
+
+      const tdNote = document.createElement('td');
+      tdNote.style.color = '#94a3b8';
+      tdNote.textContent = u.note || '';
+
+      const tdCid = document.createElement('td');
+      tdCid.textContent = u.chat_id || '';
+
+      const tdTr = document.createElement('td');
+      const bTr = document.createElement('span');
+      bTr.className = 'badge ' + (u.trading_enabled ? 'b-over' : 'b-nobet');
+      bTr.textContent = u.trading_enabled ? 'Bật Trading' : 'Không nhận';
+      tdTr.appendChild(bTr);
+
+      const tdFb = document.createElement('td');
+      const lbl = document.createElement('label');
+      lbl.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = !!u.football_enabled;
+      chk.onchange = () => toggleFootballTgUser(u.chat_id, chk.checked);
+      const span = document.createElement('span');
+      span.textContent = chk.checked ? 'Bật Bóng Đá' : 'Tắt';
+      lbl.appendChild(chk);
+      lbl.appendChild(span);
+      tdFb.appendChild(lbl);
+
+      const tdAct = document.createElement('td');
+      if (u.source === 'football_only') {{
+        const rmBtn = document.createElement('button');
+        rmBtn.className = 'danger';
+        rmBtn.style.cssText = 'padding:4px 8px;font-size:11.5px;min-height:auto;';
+        rmBtn.textContent = 'Xóa';
+        rmBtn.onclick = () => removeFootballTgUser(u.chat_id);
+        tdAct.appendChild(rmBtn);
       }}
-      renderRows(d.rows);
-      const st = document.getElementById('syncStatus');
-      if (d.rows.length) {{
-        const fullCnt = d.rows.filter(x => x.Trang_Thai_Du_Lieu === 'Đã có diễn biến đầy đủ').length;
-        st.className = 'status ok';
-        st.textContent = `Đang theo dõi ${{d.rows.length}} trận Live (${{fullCnt}} trận đã có diễn biến đầy đủ) lúc ${{d.updated_at}}` + (d.last_push ? ` | Google Sheet: ${{d.last_push}}` : '');
-        if (!hasAutoLoadedCalc) {{
-          hasAutoLoadedCalc = true;
-          let pick = d.rows.findIndex(x => String(x.Cua_So_Goc_V2 || '').includes('Cửa sổ vàng'));
-          if (pick < 0) pick = 0;
-          await loadRowToCalc(pick, false);
-        }}
-      }} else {{
-        st.className = 'status';
-        st.textContent = `Bảng trống. Hãy bấm Quét Trực Tiếp trên ${{DEVICE_NAME}} hoặc bấm Bookmark trên aiscore.com.`;
+
+      tr.appendChild(tdName);
+      tr.appendChild(tdNote);
+      tr.appendChild(tdCid);
+      tr.appendChild(tdTr);
+      tr.appendChild(tdFb);
+      tr.appendChild(tdAct);
+      tgRecipBody.appendChild(tr);
+    }}
+  }}
+
+  const elT = document.getElementById('kpiPredTotal');
+  const elW = document.getElementById('kpiPredWl');
+  const elR = document.getElementById('kpiPredWr');
+  const elP = document.getElementById('kpiPredPnl');
+  const elD = document.getElementById('kpiDnaDb');
+  const elAcc = document.getElementById('kpiDnaAcc');
+  if (elT) elT.textContent = `${{perf.total_predictions || 0}} (${{perf.pending || 0}} chờ)`;
+  if (elW) elW.textContent = `${{perf.wins || 0}}W - ${{perf.losses || 0}}L - ${{perf.pushes || 0}}P`;
+  if (elR) elR.textContent = `${{perf.win_rate_pct || 0}}%`;
+  if (elP) {{
+    const pnl = Number(perf.total_pnl_units || 0);
+    elP.textContent = `${{pnl >= 0 ? '+' : ''}}${{pnl.toFixed(2)}}u`;
+    elP.style.color = pnl > 0 ? '#86efac' : (pnl < 0 ? '#fca5a5' : '#f8fafc');
+  }}
+  if (elD) elD.textContent = `${{(perf.db_dna_curated || 0) + (perf.db_dna_auto || 0) + (perf.db_dna_bot_accumulated || 0)}} đội`;
+  if (elAcc) elAcc.textContent = `${{perf.db_dna_bot_accumulated || 0}} đội`;
+
+  const histDet = document.getElementById('botHistoryDetails');
+  const predBody = document.getElementById('botPredBody');
+  const recentPreds = perf.recent_predictions || [];
+  if (histDet && predBody) {{
+    if (recentPreds.length) {{
+      histDet.style.display = 'block';
+      predBody.innerHTML = '';
+      for (const rp of recentPreds) {{
+        const tr = document.createElement('tr');
+        const stCode = String(rp.status || 'PENDING').toUpperCase();
+        const stColor = (stCode === 'WIN' || stCode === 'HALF_WIN') ? '#86efac'
+          : ((stCode === 'LOSS' || stCode === 'HALF_LOSS') ? '#fca5a5' : (stCode === 'PUSH' ? '#fde68a' : '#94a3b8'));
+        const pnlNum = Number(rp.pnl_units || 0);
+        const pnlTxt = stCode === 'PENDING' ? '—' : `${{pnlNum >= 0 ? '+' : ''}}${{pnlNum.toFixed(2)}}u`;
+        const scoreTxt = rp.score_ft ? `${{rp.score_ft}}${{rp.score_ht ? ' (' + rp.score_ht + ')' : ''}}` : 'Chờ KQ';
+        const cells = [
+          (rp.created_at || '').slice(5, 16),
+          rp.tran_dau || '',
+          rp.keo_chinh || '',
+          rp.ty_le_odds ?? '',
+          `${{rp.diem_tin_cay ?? '-'}}/10`,
+          scoreTxt,
+          stCode,
+          pnlTxt,
+          rp.dna_extracted || '—',
+        ];
+        cells.forEach((val, idx) => {{
+          const td = document.createElement('td');
+          td.textContent = String(val);
+          if (idx === 6) {{ td.style.color = stColor; td.style.fontWeight = '700'; }}
+          if (idx === 8) {{ td.style.maxWidth = '340px'; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.title = String(val); }}
+          tr.appendChild(td);
+        }});
+        predBody.appendChild(tr);
+      }}
+    }} else {{
+      histDet.style.display = 'none';
+    }}
+  }}
+
+  if (state.summary) {{
+    sumBox.style.display = 'block';
+    sumBox.textContent = `📌 [${{state.updated_at || ''}} • ${{state.engine || ''}}] ${{state.summary}}\n💰 ${{state.drawdown_note || ''}}`;
+  }} else {{
+    sumBox.style.display = 'none';
+  }}
+
+  grid.innerHTML = '';
+  for (const p of picks) {{
+    const isBet = String(p.action || '').toUpperCase() === 'BET';
+    const sc = Number(p.diem_tin_cay || 0);
+    const tier = p.tier_label || ((isBet && sc >= 8.0) ? 'BET CHÍNH' : (isBet ? 'CANH LIVE / VỐN NHỎ' : 'THEO DÕI LIVE'));
+    const card = document.createElement('div');
+    card.className = 'pick-card ' + (tier === 'BET CHÍNH' ? 'bet' : 'watch');
+    const bCls = tier === 'BET CHÍNH' ? 'b-over' : 'b-under';
+    const bTxt = tier === 'BET CHÍNH' ? '🔥 BET CHÍNH' : (tier === 'CANH LIVE / VỐN NHỎ' ? '🟡 CANH LIVE / VỐN NHỎ' : '👀 THEO DÕI LIVE');
+    card.innerHTML = `
+      <div class="row" style="justify-content:space-between;align-items:flex-start;">
+        <div class="pick-title"></div>
+        <span class="badge ${{bCls}}">${{bTxt}} • ${{p.diem_tin_cay ?? '-'}}/10</span>
+      </div>
+      <div class="pick-meta"></div>
+      <div class="pick-line" data-k="pick"></div>
+      <div class="pick-line" data-k="dna"></div>
+      <div class="pick-line" data-k="reason"></div>
+      <div class="pick-line" data-k="inplay"></div>
+      <div class="pick-meta" data-k="warn"></div>
+    `;
+    card.querySelector('.pick-title').textContent = p.tran_dau || '';
+    card.querySelector('.pick-meta').textContent = `🏆 ${{p.giai_dau || ''}} | ⏰ ${{p.gio_da || ''}} | ${{p.nhom_dna || ''}}`;
+    card.querySelector('[data-k=pick]').textContent = `🎯 Kèo: ${{p.keo_chinh || ''}} (Odds: ${{p.ty_le_odds || '-'}}) | Edge: +${{p.value_edge_pct ?? '-'}}% | Vốn: ${{p.von_kelly_pct || '-'}}`;
+    card.querySelector('[data-k=dna]').textContent = `🧬 ADN: ${{p.adn_hai_doi || ''}}`;
+    card.querySelector('[data-k=reason]').textContent = `💡 Lý do: ${{p.ly_do_chot || ''}}`;
+    card.querySelector('[data-k=inplay]').textContent = `⚡ In-Play: ${{p.keo_vang_inplay || ''}}`;
+    card.querySelector('[data-k=warn]').textContent = p.canh_bao_bay ? `⚠️ ${{p.canh_bao_bay}}` : '';
+    grid.appendChild(card);
+  }}
+
+  if (lastBotReportText) {{
+    rawDet.style.display = 'block';
+    rawPre.textContent = lastBotReportText;
+  }} else {{
+    rawDet.style.display = 'none';
+  }}
+}}
+
+function _renderAggRows(tbodyId, items) {{
+  const tb = document.getElementById(tbodyId);
+  if (!tb) return;
+  tb.innerHTML = '';
+  if (!items || !items.length) {{
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.style.color = '#94a3b8';
+    td.textContent = 'Chưa có kèo đã chấm điểm trong nhóm này.';
+    tr.appendChild(td);
+    tb.appendChild(tr);
+    return;
+  }}
+  for (const r of items) {{
+    const tr = document.createElement('tr');
+    const pnl = Number(r.pnl_units || 0);
+    const pnlColor = pnl > 0 ? '#86efac' : (pnl < 0 ? '#fca5a5' : '#cbd5e1');
+    const wr = Number(r.win_rate_pct || 0);
+    const wrColor = wr >= 55 ? '#86efac' : (wr > 0 && wr < 45 ? '#fca5a5' : '#f8fafc');
+    const vals = [
+      r.label || '',
+      r.graded || 0,
+      r.wins || 0,
+      r.losses || 0,
+      r.pushes || 0,
+      r.graded ? `${{wr.toFixed(1)}}%` : '—',
+      `${{pnl >= 0 ? '+' : ''}}${{pnl.toFixed(2)}}u`,
+    ];
+    vals.forEach((v, idx) => {{
+      const td = document.createElement('td');
+      td.textContent = String(v);
+      if (idx === 0) td.style.fontWeight = '700';
+      if (idx === 5) {{ td.style.color = wrColor; td.style.fontWeight = '700'; }}
+      if (idx === 6) {{ td.style.color = pnlColor; td.style.fontWeight = '700'; }}
+      tr.appendChild(td);
+    }});
+    tb.appendChild(tr);
+  }}
+}}
+
+function renderPerfBreakdown(bd) {{
+  if (!bd) return;
+  lastBreakdown = bd;
+  const ov = bd.overall || {{}};
+  const setTxt = (id, t, color) => {{
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = t;
+    if (color) el.style.color = color;
+  }};
+  const pnl = Number(ov.pnl_units || 0);
+  setTxt('pfOverallGraded', String(ov.graded || 0));
+  setTxt('pfOverallWl', `${{ov.wins || 0}}W - ${{ov.losses || 0}}L - ${{ov.pushes || 0}}P`);
+  setTxt('pfOverallWr', `${{Number(ov.win_rate_pct || 0).toFixed(1)}}%`);
+  setTxt('pfOverallPnl', `${{pnl >= 0 ? '+' : ''}}${{pnl.toFixed(2)}}u`, pnl > 0 ? '#86efac' : (pnl < 0 ? '#fca5a5' : '#f8fafc'));
+  setTxt('pfOverallPending', String(ov.pending || 0));
+  const pillP = document.getElementById('stepPillPerf');
+  if (pillP && ov.graded) {{
+    pillP.className = 'step-pill ' + (pnl >= 0 ? 'ok' : 'warn');
+    pillP.textContent = `${{Number(ov.win_rate_pct || 0).toFixed(1)}}%`;
+  }}
+
+  _renderAggRows('pfScoreBody', bd.by_score || []);
+  _renderAggRows('pfMarketBody', bd.by_market || []);
+
+  const tbSM = document.getElementById('pfScoreMarketBody');
+  if (tbSM) {{
+    tbSM.innerHTML = '';
+    const _fmtWr = (b) => (b && (b.wins + b.losses) > 0) ? `${{Number(b.win_rate_pct || 0).toFixed(1)}}%` : '—';
+    const _wrCol = (b) => {{
+      if (!b || (b.wins + b.losses) === 0) return '#64748b';
+      const wr = Number(b.win_rate_pct || 0);
+      return wr >= 58 ? '#86efac' : (wr >= 52 ? '#fde68a' : '#fca5a5');
+    }};
+    const _fmtPnl = (b) => {{
+      if (!b || !b.graded) return '—';
+      const p = Number(b.pnl_units || 0);
+      return `${{p >= 0 ? '+' : ''}}${{p.toFixed(2)}}u`;
+    }};
+    const _pnlCol = (b) => {{
+      if (!b || !b.graded) return '#64748b';
+      const p = Number(b.pnl_units || 0);
+      return p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1');
+    }};
+    for (const row of (bd.by_score_market || [])) {{
+      const ah = row.ah || {{}}, ou = row.ou || {{}};
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td style="font-weight:700;color:#fbbf24;white-space:nowrap;">${{String(row.label || '')}}</td>
+        <td style="white-space:nowrap;">${{ah.graded ? `${{ah.wins}}W-${{ah.losses}}L-${{ah.pushes}}P` : '—'}}</td>
+        <td style="color:${{_wrCol(ah)}};font-weight:600;">${{_fmtWr(ah)}}</td>
+        <td style="color:${{_pnlCol(ah)}};font-weight:600;">${{_fmtPnl(ah)}}</td>
+        <td style="white-space:nowrap;">${{ou.graded ? `${{ou.wins}}W-${{ou.losses}}L-${{ou.pushes}}P` : '—'}}</td>
+        <td style="color:${{_wrCol(ou)}};font-weight:600;">${{_fmtWr(ou)}}</td>
+        <td style="color:${{_pnlCol(ou)}};font-weight:600;">${{_fmtPnl(ou)}}</td>
+      `;
+      tbSM.appendChild(tr);
+    }}
+  }}
+  const q = ((document.getElementById('pfLeagueSearch') || {{}}).value || '').trim().toLowerCase();
+  const lgs = (bd.by_league || []).filter(x => !q || String(x.label || '').toLowerCase().includes(q));
+  _renderAggRows('pfLeagueBody', lgs);
+
+  const q2 = ((document.getElementById('pfLgScSearch') || {{}}).value || '').trim().toLowerCase();
+  const b2 = ((document.getElementById('pfLgScBand') || {{}}).value || '').trim();
+  const lsRows = (bd.by_league_score || []).filter(x => (!q2 || String(x.league || '').toLowerCase().includes(q2)) && (!b2 || String(x.score_band || '') === b2));
+  const tbLS = document.getElementById('pfLeagueScoreBody');
+  if (tbLS) {{
+    tbLS.innerHTML = '';
+    if (!lsRows.length) {{
+      tbLS.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:12px;">Chưa có dữ liệu phù hợp bộ lọc.</td></tr>';
+    }} else {{
+      const _esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      for (const r of lsRows) {{
+        const p = Number(r.pnl_units || 0);
+        const wr = Number(r.win_rate_pct || 0);
+        const ahW = Number(r.ah_wins || 0), ahL = Number(r.ah_losses || 0), ahG = Number(r.ah_graded || 0);
+        const ouW = Number(r.ou_wins || 0), ouL = Number(r.ou_losses || 0), ouG = Number(r.ou_graded || 0);
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><b>${{_esc(r.league || '')}}</b></td>
+          <td style="white-space:nowrap;color:#fbbf24;font-weight:600;">${{_esc(r.score_band || '')}}</td>
+          <td>${{r.graded || 0}}</td>
+          <td style="color:#86efac;font-weight:700;">${{r.wins || 0}}</td>
+          <td style="color:#fca5a5;">${{r.losses || 0}}</td>
+          <td>${{r.pushes || 0}}</td>
+          <td style="white-space:nowrap;color:${{ahG ? (ahW >= ahL ? '#93c5fd' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ahG ? `${{ahW}}W-${{ahL}}L` : '—'}}</td>
+          <td style="white-space:nowrap;color:${{ouG ? (ouW >= ouL ? '#86efac' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ouG ? `${{ouW}}W-${{ouL}}L` : '—'}}</td>
+          <td style="color:${{wr >= 55 ? '#86efac' : (wr >= 48 ? '#fde68a' : '#fca5a5')}};font-weight:600;">${{wr.toFixed(1)}}%</td>
+          <td style="color:${{p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1')}};font-weight:600;">${{p >= 0 ? '+' : ''}}${{p.toFixed(2)}}u</td>
+        `;
+        tbLS.appendChild(tr);
       }}
     }}
+  }}
+}}
+
+async function pollBotStatus() {{
+  try {{
+    const r = await apiFetch('api/bot/status');
+    const d = await r.json();
+    if (d.ok) {{
+      renderBotUi(d);
+      if (d.breakdown) renderPerfBreakdown(d.breakdown);
+    }}
   }} catch (e) {{}}
+}}
+
+function toggleAiscoreWebPanel() {{
+  const el = document.getElementById('aiscoreWebPanel');
+  if (!el) return;
+  el.style.display = (el.style.display === 'none' || !el.style.display) ? 'block' : 'none';
+}}
+
+function _renderAiscoreWebMsg(d) {{
+  const box = document.getElementById('aiscoreWebStatus');
+  if (!box) return;
+  box.style.display = 'block';
+  if (!d.ok) {{
+    box.className = 'status err';
+    box.textContent = d.error || 'Lỗi đối chiếu kết quả.';
+    return;
+  }}
+  const rows = d.matched || [];
+  if (!rows.length) {{
+    box.className = 'status warn';
+    box.style.whiteSpace = 'pre-wrap';
+    const smp = (d.parsed_sample || []).length ? ('\\nCác trận đã đọc: ' + d.parsed_sample.join(' | ')) : '';
+    box.textContent = `Đã đọc ${{d.parsed_count || 0}} trận từ văn bản nhưng chưa khớp với kèo PENDING/WATCH_LIVE nào đang mở.` + smp;
+    return;
+  }}
+  const lines = rows.map(r => `[#${{r.pred_id}}] ${{r.tran_dau}} | FT ${{r.score_ft}}${{r.score_ht ? ` (HT ${{r.score_ht}})` : ''}}${{r.corners_ft ? ` | Góc ${{r.corners_ft}}` : ''}} → ${{r.outcome}}${{r.tracked_only ? ' (DNA only)' : ` (${{Number(r.pnl_units || 0) >= 0 ? '+' : ''}}${{Number(r.pnl_units || 0).toFixed(2)}}u)`}}`).join('\\n');
+  box.className = 'status ok';
+  box.style.whiteSpace = 'pre-wrap';
+  box.textContent = (d.applied ? `✅ Đã chốt ${{rows.length}} trận & cập nhật DNA! ${{d.sheet_note || ''}}` : `🔎 Xem trước khớp ${{rows.length}}/${{d.parsed_count || 0}} trận (bấm "✅ Chốt kết quả & Cập nhật DNA" để lưu):`) + '\\n' + lines;
+}}
+
+async function previewAiscoreWeb() {{
+  const txt = (document.getElementById('aiscoreWebText') || {{}}).value || '';
+  if (!txt.trim()) {{ alert('Hãy dán nội dung từ tab Finished trên aiscore.com trước.'); return; }}
+  const r = await apiFetch('api/bot/aiscore-web-preview', {{
+    method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ text: txt }})
+  }});
+  const d = await r.json();
+  _renderAiscoreWebMsg(d);
+}}
+
+async function applyAiscoreWeb() {{
+  const txt = (document.getElementById('aiscoreWebText') || {{}}).value || '';
+  if (!txt.trim()) {{ alert('Hãy dán nội dung từ tab Finished trên aiscore.com trước.'); return; }}
+  const r = await apiFetch('api/bot/aiscore-web-apply', {{
+    method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ text: txt, push_to_sheet: true }})
+  }});
+  const d = await r.json();
+  _renderAiscoreWebMsg(d);
+  if (d.ok && d.applied) {{
+    if (d.breakdown) renderPerfBreakdown(d.breakdown);
+    await pollBotStatus();
+  }}
+}}
+
+async function syncBotDna() {{
+  const btn = document.getElementById('dnaPullBtn');
+  const st = document.getElementById('dnaActionStatus');
+  if (btn) btn.disabled = true;
+  if (st) {{
+    st.style.display = 'block';
+    st.className = 'status';
+    st.textContent = '⏳ Đang kéo toàn bộ Kho ADN từ Google Sheet về SQLite...';
+  }}
+  try {{
+    const r = await apiFetch('api/bot/sync-dna', {{ method: 'POST' }});
+    const d = await r.json();
+    if (!d.ok) {{
+      if (st) {{ st.className = 'status err'; st.textContent = '⚠️ ' + (d.error || 'Lỗi đồng bộ kho ADN'); }}
+      else alert(d.error || 'Lỗi đồng bộ kho ADN');
+    }} else if (st) {{
+      st.className = 'status ok';
+      st.textContent = `✅ Đã kéo xong từ Google Sheet (${{d.updated_at || ''}}) — lưu bền vững vào SQLite.`;
+    }}
+    await pollBotStatus();
+    await loadDnaList();
+  }} finally {{
+    if (btn) btn.disabled = false;
+  }}
+}}
+
+let dnaItemsCache = [];
+let dnaSearchTimer = null;
+
+function debouncedLoadDna() {{
+  if (dnaSearchTimer) clearTimeout(dnaSearchTimer);
+  dnaSearchTimer = setTimeout(() => loadDnaList(), 250);
+}}
+
+async function loadDnaList() {{
+  const q = encodeURIComponent(((document.getElementById('dnaSearch') || {{}}).value || '').trim());
+  const src = encodeURIComponent(((document.getElementById('dnaSourceFilter') || {{}}).value || 'all').trim());
+  try {{
+    const r = await apiFetch(`api/dna/list?q=${{q}}&source=${{src}}&limit=250`);
+    const d = await r.json();
+    if (!d.ok) return;
+    const c = d.counts || {{}};
+    const setT = (id, v) => {{ const el = document.getElementById(id); if (el) el.textContent = String(v); }};
+    setT('dnaCntAll', c.all || 0);
+    setT('dnaCntCurated', c.curated || 0);
+    setT('dnaCntAuto', c.auto || 0);
+    setT('dnaCntBot', c.bot_accumulated || 0);
+    const pillD = document.getElementById('stepPillDna');
+    if (pillD) {{ pillD.className = 'step-pill ok'; pillD.textContent = `${{c.all || 0}} đội`; }}
+
+    dnaItemsCache = d.items || [];
+    const tb = document.getElementById('dnaTableBody');
+    if (!tb) return;
+    tb.innerHTML = '';
+    for (const item of dnaItemsCache) {{
+      const tr = document.createElement('tr');
+      const shortCell = (txt, maxW) => {{
+        const td = document.createElement('td');
+        const s = String(txt || '—');
+        td.textContent = s;
+        if (maxW) {{ td.style.maxWidth = maxW; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.title = s; }}
+        return td;
+      }};
+      const tdName = shortCell(item.team_name, '190px'); tdName.style.fontWeight = '700';
+      const tdSrc = document.createElement('td');
+      const b = document.createElement('span');
+      b.className = 'badge ' + (item.source === 'curated' ? 'b-gold' : (item.source === 'bot_accumulated' ? 'b-over' : 'b-under'));
+      b.textContent = item.source === 'curated' ? 'Tuyển chọn' : (item.source === 'bot_accumulated' ? 'Bot' : 'Tự động');
+      tdSrc.appendChild(b);
+
+      const tdAct = document.createElement('td');
+      const eBtn = document.createElement('button');
+      eBtn.className = 'sec';
+      eBtn.style.cssText = 'padding:4px 8px;font-size:11.5px;min-height:auto;margin-right:4px;';
+      eBtn.textContent = '✏️ Sửa';
+      eBtn.onclick = () => openDnaEditor(item);
+      const dBtn = document.createElement('button');
+      dBtn.className = 'danger';
+      dBtn.style.cssText = 'padding:4px 8px;font-size:11.5px;min-height:auto;';
+      dBtn.textContent = '🗑️';
+      dBtn.title = 'Xóa khỏi SQLite';
+      dBtn.onclick = () => deleteDnaRecord(item);
+      tdAct.appendChild(eBtn);
+      tdAct.appendChild(dBtn);
+
+      tr.appendChild(tdName);
+      tr.appendChild(tdSrc);
+      tr.appendChild(shortCell(item.league, '160px'));
+      tr.appendChild(shortCell(item.matches_tracked));
+      tr.appendChild(shortCell(item.handicap_dna, '220px'));
+      tr.appendChild(shortCell(item.goal_tempo_dna, '220px'));
+      tr.appendChild(shortCell(item.corner_dna, '190px'));
+      tr.appendChild(shortCell(item.next_match_rule, '220px'));
+      tr.appendChild(shortCell(String(item.updated_at || '').slice(5, 16)));
+      tr.appendChild(tdAct);
+      tb.appendChild(tr);
+    }}
+  }} catch (e) {{}}
+}}
+
+function openDnaEditor(item) {{
+  const box = document.getElementById('dnaEditorBox');
+  if (!box) return;
+  box.style.display = 'block';
+  const title = document.getElementById('dnaEditorTitle');
+  if (item) {{
+    if (title) title.textContent = `✏️ Sửa ADN: ${{item.team_name}} (${{item.source}})`;
+    document.getElementById('dnaEdNorm').value = item.norm_name || '';
+    document.getElementById('dnaEdName').value = item.team_name || '';
+    document.getElementById('dnaEdLeague').value = item.league || '';
+    document.getElementById('dnaEdSource').value = item.source || 'curated';
+    document.getElementById('dnaEdMatches').value = String(item.matches_tracked || 1);
+    document.getElementById('dnaEdHdp').value = item.handicap_dna || '';
+    document.getElementById('dnaEdGoal').value = item.goal_tempo_dna || '';
+    document.getElementById('dnaEdCorner').value = item.corner_dna || '';
+    document.getElementById('dnaEdRule').value = item.next_match_rule || '';
+    document.getElementById('dnaEdEvidence').value = item.evidence_log || '';
+  }} else {{
+    if (title) title.textContent = '➕ Thêm hồ sơ ADN đội bóng mới';
+    ['dnaEdNorm','dnaEdName','dnaEdLeague','dnaEdHdp','dnaEdGoal','dnaEdCorner','dnaEdRule','dnaEdEvidence'].forEach(id => {{ document.getElementById(id).value = ''; }});
+    document.getElementById('dnaEdSource').value = 'curated';
+    document.getElementById('dnaEdMatches').value = '1';
+  }}
+  box.scrollIntoView({{ behavior: 'smooth', block: 'nearest' }});
+}}
+
+function closeDnaEditor() {{
+  const box = document.getElementById('dnaEditorBox');
+  if (box) box.style.display = 'none';
+}}
+
+async function saveDnaRecord(andPush) {{
+  const payload = {{
+    norm_name: document.getElementById('dnaEdNorm').value.trim(),
+    team_name: document.getElementById('dnaEdName').value.trim(),
+    league: document.getElementById('dnaEdLeague').value.trim(),
+    source: document.getElementById('dnaEdSource').value || 'curated',
+    matches_tracked: parseInt(document.getElementById('dnaEdMatches').value || '1', 10),
+    handicap_dna: document.getElementById('dnaEdHdp').value.trim(),
+    goal_tempo_dna: document.getElementById('dnaEdGoal').value.trim(),
+    corner_dna: document.getElementById('dnaEdCorner').value.trim(),
+    next_match_rule: document.getElementById('dnaEdRule').value.trim(),
+    evidence_log: document.getElementById('dnaEdEvidence').value.trim(),
+    push_to_sheet: !!andPush,
+  }};
+  const st = document.getElementById('dnaActionStatus');
+  if (!payload.team_name) {{ alert('Vui lòng nhập tên đội bóng.'); return; }}
+  const r = await apiFetch('api/dna/save', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify(payload)
+  }});
+  const d = await r.json();
+  if (!d.ok) {{
+    if (st) {{ st.style.display = 'block'; st.className = 'status err'; st.textContent = '⚠️ ' + (d.error || 'Lỗi lưu ADN'); }}
+    return;
+  }}
+  if (st) {{
+    st.style.display = 'block';
+    st.className = 'status ok';
+    st.textContent = `✅ Đã lưu ADN đội "${{payload.team_name}}" vào SQLite` + (d.sheet_pushed ? ` & đẩy ${{d.sheet_pushed}} đội lên Ho_So_ADN_Tu_Dong!` : '!');
+  }}
+  closeDnaEditor();
+  await loadDnaList();
+}}
+
+async function deleteDnaRecord(item) {{
+  if (!confirm(`Xóa hồ sơ ADN "${{item.team_name}}" (${{item.source}}) khỏi SQLite?`)) return;
+  const r = await apiFetch('api/dna/delete', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ norm_name: item.norm_name, source: item.source }})
+  }});
+  const d = await r.json();
+  if (!d.ok) alert(d.error || 'Không thể xóa');
+  await loadDnaList();
+}}
+
+async function pushDnaSheet() {{
+  const btn = document.getElementById('dnaPushBtn');
+  const st = document.getElementById('dnaActionStatus');
+  if (btn) btn.disabled = true;
+  if (st) {{ st.style.display = 'block'; st.className = 'status'; st.textContent = '⏳ Đang đẩy toàn bộ Kho ADN lên Google Sheet (Ho_So_ADN_Tu_Dong)...'; }}
+  try {{
+    const r = await apiFetch('api/dna/push-sheet', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: '{{}}' }});
+    const d = await r.json();
+    if (d.ok && st) {{
+      st.className = 'status ok';
+      st.textContent = `✅ Đã đồng bộ ${{d.pushed || 0}} hồ sơ ADN lên Google Sheet (Ho_So_ADN_Tu_Dong).`;
+    }} else if (st) {{
+      st.className = 'status err';
+      st.textContent = '⚠️ ' + (d.error || 'Lỗi đẩy Google Sheet');
+    }}
+  }} finally {{
+    if (btn) btn.disabled = false;
+  }}
+}}
+
+async function runBotPredict() {{
+  const source = document.getElementById('botSource').value || 'combined';
+  const sendTg = document.getElementById('botSendTg').checked;
+  const r = await apiFetch('api/bot/predict', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ source, sync_sheet_first: true, send_telegram: sendTg }})
+  }});
+  const d = await r.json();
+  if (!d.ok) alert(d.error || 'Không thể chạy Bot Dự Đoán');
+  await pollBotStatus();
+}}
+
+async function sendBotTelegram() {{
+  const btn = document.getElementById('botTgBtn');
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await apiFetch('api/bot/send-telegram', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: '{{}}' }});
+    const d = await r.json();
+    if (d.ok) alert('Đã gửi kết quả dự đoán bóng đá lên Telegram thành công!');
+    else alert(d.error || 'Lỗi gửi Telegram');
+    await pollBotStatus();
+  }} finally {{
+    if (btn) btn.disabled = false;
+  }}
+}}
+
+async function toggleFootballTgUser(chatId, enabled) {{
+  const r = await apiFetch('api/bot/tg-recipients', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ action: 'toggle', chat_id: chatId, enabled: !!enabled }})
+  }});
+  const d = await r.json();
+  if (!d.ok) alert(d.error || 'Lỗi cập nhật phân quyền Telegram');
+  await pollBotStatus();
+}}
+
+async function addFootballTgUser() {{
+  const label = (document.getElementById('tgAddLabel') || {{}}).value.trim();
+  const chatId = (document.getElementById('tgAddChatId') || {{}}).value.trim();
+  if (!chatId) {{ alert('Vui lòng nhập Chat ID Telegram.'); return; }}
+  const r = await apiFetch('api/bot/tg-recipients', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ action: 'add', label, chat_id: chatId }})
+  }});
+  const d = await r.json();
+  if (d.ok) {{
+    document.getElementById('tgAddLabel').value = '';
+    document.getElementById('tgAddChatId').value = '';
+  }} else {{
+    alert(d.error || 'Không thể thêm tài khoản');
+  }}
+  await pollBotStatus();
+}}
+
+async function removeFootballTgUser(chatId) {{
+  const r = await apiFetch('api/bot/tg-recipients', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ action: 'remove', chat_id: chatId }})
+  }});
+  const d = await r.json();
+  if (!d.ok) alert(d.error || 'Không thể xóa tài khoản');
+  await pollBotStatus();
+}}
+
+async function saveBotConfig() {{
+  const payload = {{
+    auto_prematch_45m: document.getElementById('botAutoPrematch45m').checked,
+    auto_after_scan: document.getElementById('botAutoAfterScan').checked,
+    auto_enabled: document.getElementById('botAutoEnabled').checked,
+    interval_min: parseInt(document.getElementById('botIntervalMin').value || '60', 10),
+    min_score_telegram: parseFloat(document.getElementById('botMinScore').value || '7.2'),
+    default_source: document.getElementById('botSource').value || 'combined',
+  }};
+  const r = await apiFetch('api/bot/config', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify(payload)
+  }});
+  const d = await r.json();
+  if (d.ok) alert('Đã lưu cấu hình chạy tự động của Bot Dự Đoán!');
+  await pollBotStatus();
+}}
+
+async function runPrematch45mNow() {{
+  const btn = document.getElementById('botPrematchBtn');
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await apiFetch('api/bot/run-prematch-45m', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ window_minutes: 45, max_matches: 8 }})
+    }});
+    const d = await r.json();
+    if (!d.ok) alert(d.error || 'Không thể chạy quét trước 45 phút');
+    await pollLdplayerJob();
+    await pollBotStatus();
+  }} finally {{
+    if (btn) btn.disabled = false;
+  }}
+}}
+
+async function runBotGrade() {{
+  const btn = document.getElementById('botGradeBtn');
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await apiFetch('api/bot/grade', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ push_to_sheet: true, send_telegram: true }})
+    }});
+    const d = await r.json();
+    if (!d.ok) alert(d.error || 'Không thể chạy đối soát kết quả');
+    await pollBotStatus();
+  }} finally {{
+    if (btn) btn.disabled = false;
+  }}
+}}
+
+function _mpFilteredRows() {{
+  const f = (document.getElementById('mpFilter') || {{}}).value || '2h';
+  if (f === '2h') return mpMatches.filter(m => !m.is_live && m.mins_until_kickoff !== null && m.mins_until_kickoff !== undefined && m.mins_until_kickoff >= -5 && m.mins_until_kickoff <= 120);
+  if (f === 'live') return mpMatches.filter(m => m.is_live);
+  if (f === 'upcoming') return mpMatches.filter(m => !m.is_live);
+  return mpMatches;
+}}
+
+function updateMpScanBtn() {{
+  const btn = document.getElementById('mpScanBtn');
+  const cnt = mpSelectedKeys.size;
+  if (btn) {{
+    btn.textContent = `🚀 Quét (${{cnt}}) trận đã tích`;
+    btn.disabled = cnt === 0 || mpLoading;
+  }}
+}}
+
+function renderMatchPicker() {{
+  const box = document.getElementById('mpTableBox');
+  const body = document.getElementById('mpBody');
+  if (!box || !body) return;
+  const rows = _mpFilteredRows();
+  if (!rows.length) {{
+    box.style.display = 'none';
+    body.innerHTML = '';
+    updateMpScanBtn();
+    return;
+  }}
+  box.style.display = 'block';
+  body.innerHTML = '';
+  for (const m of rows) {{
+    const tr = document.createElement('tr');
+    tr.style.cursor = 'pointer';
+    const tdChk = document.createElement('td');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = mpSelectedKeys.has(m.key);
+    chk.onchange = () => {{
+      if (chk.checked) mpSelectedKeys.add(m.key);
+      else mpSelectedKeys.delete(m.key);
+      updateMpScanBtn();
+    }};
+    tdChk.appendChild(chk);
+
+    const tdTime = document.createElement('td');
+    const badge = document.createElement('span');
+    if (m.is_live) {{
+      badge.className = 'badge b-nobet';
+      badge.textContent = `🔴 ${{m.live_status || m.time_status || 'LIVE'}}`;
+    }} else {{
+      badge.className = 'badge b-gold';
+      const minsVal = m.mins_until_kickoff;
+      let minsTxt = '';
+      if (minsVal !== null && minsVal !== undefined) {{
+        if (minsVal >= 0 && minsVal <= 120) minsTxt = ` (còn ${{minsVal}}p)`;
+        else if (minsVal > 120) minsTxt = ` (còn ${{Math.floor(minsVal/60)}}g${{String(minsVal%60).padStart(2,'0')}}p)`;
+      }}
+      badge.textContent = `⏰ ${{m.time_status || ''}}${{minsTxt}}`;
+    }}
+    tdTime.appendChild(badge);
+
+    const tdName = document.createElement('td');
+    tdName.style.fontWeight = '700';
+    tdName.textContent = m.tran_dau || '';
+
+    const tdLg = document.createElement('td');
+    tdLg.style.color = '#94a3b8';
+    tdLg.textContent = m.league || '—';
+
+    const tdExtra = document.createElement('td');
+    tdExtra.textContent = m.is_live ? (m.live_score || '—') : (m.preview_odd || '—');
+
+    tr.onclick = (ev) => {{
+      if (ev.target === chk) return;
+      chk.checked = !chk.checked;
+      chk.onchange();
+    }};
+    tr.appendChild(tdChk);
+    tr.appendChild(tdTime);
+    tr.appendChild(tdName);
+    tr.appendChild(tdLg);
+    tr.appendChild(tdExtra);
+    body.appendChild(tr);
+  }}
+  updateMpScanBtn();
+}}
+
+function mpSelectAll(flag) {{
+  for (const m of _mpFilteredRows()) {{
+    if (flag) mpSelectedKeys.add(m.key);
+    else mpSelectedKeys.delete(m.key);
+  }}
+  renderMatchPicker();
+}}
+
+async function pollMatchPicker() {{
+  try {{
+    const r = await apiFetch('api/bot/matches');
+    const d = await r.json();
+    if (!d.ok) return;
+    mpLoading = !!d.loading;
+    mpMatches = d.matches || [];
+    const st = document.getElementById('mpStatus');
+    const refBtn = document.getElementById('mpRefreshBtn');
+    if (refBtn) refBtn.disabled = mpLoading;
+    if (st) {{
+      if (mpLoading) {{
+        st.className = 'status';
+        st.textContent = '⏳ Đang đọc nhanh danh sách trận từ AiScore (chỉ cuộn nhẹ 3 lần, ~3-5s)...';
+      }} else if (d.error) {{
+        st.className = 'status err';
+        st.textContent = `⚠️ ${{d.error}}`;
+      }} else if (mpMatches.length) {{
+        const liveCnt = mpMatches.filter(m => m.is_live).length;
+        const upCnt = mpMatches.length - liveCnt;
+        const twoHCnt = mpMatches.filter(m => !m.is_live && m.mins_until_kickoff !== null && m.mins_until_kickoff !== undefined && m.mins_until_kickoff >= -5 && m.mins_until_kickoff <= 120).length;
+        st.className = 'status ok';
+        st.textContent = `✅ Đã tải ${{mpMatches.length}} trận (${{liveCnt}} Live, ${{twoHCnt}} sắp đá trong 2h tới, ${{upCnt}} tổng sắp đá) lúc ${{d.updated_at || ''}} | Giờ VN: ${{d.dev_clock || '-'}} — Tích chọn các trận cần quét rồi bấm "Quét (N) trận đã tích".`;
+      }} else {{
+        st.className = 'status';
+        st.textContent = 'Bấm "🔄 Tải DS trận từ AiScore" để lấy danh sách nhẹ (~3-5s), sau đó tích đúng các trận bạn muốn quét.';
+      }}
+    }}
+    renderMatchPicker();
+  }} catch (e) {{}}
+}}
+
+async function refreshMatchPicker() {{
+  const refBtn = document.getElementById('mpRefreshBtn');
+  if (refBtn) refBtn.disabled = true;
+  try {{
+    const r = await apiFetch('api/bot/refresh-matches', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ max_swipes: 12 }})
+    }});
+    const d = await r.json();
+    if (!d.ok) alert(d.error || 'Không thể tải danh sách trận từ AiScore');
+    else mpLoading = true;
+    await pollMatchPicker();
+  }} finally {{
+    if (refBtn && !mpLoading) refBtn.disabled = false;
+  }}
+}}
+
+async function scanSelectedMatches() {{
+  const keys = Array.from(mpSelectedKeys);
+  if (!keys.length) {{ alert('Vui lòng tích chọn ít nhất 1 trận để quét.'); return; }}
+  const btn = document.getElementById('mpScanBtn');
+  if (btn) btn.disabled = true;
+  try {{
+    const r = await apiFetch('api/bot/scan-selected', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ selected_keys: keys, fast_mode: true, auto_push: true }})
+    }});
+    const d = await r.json();
+    if (!d.ok) alert(d.error || 'Không thể bắt đầu quét các trận đã chọn');
+    else {{
+      const st = document.getElementById('mpStatus');
+      if (st) {{
+        st.className = 'status';
+        st.textContent = `🚀 Đang quét đúng ${{keys.length}} trận bạn đã tích (sẽ tự đẩy lên Fair_Odds_Python → AISCORE_LDPLAYER & chạy Bot chốt kèo)...`;
+      }}
+    }}
+    await pollLdplayerJob();
+    await pollBotStatus();
+  }} finally {{
+    updateMpScanBtn();
+  }}
+}}
+
+function copyBotReport() {{
+  if (!lastBotReportText) {{ alert('Chưa có báo cáo dự đoán nào.'); return; }}
+  copyTextSafe(lastBotReportText, 'Đã copy toàn bộ báo cáo Bot Dự Đoán League-DNA!');
 }}
 
 async function saveUrl() {{
@@ -2377,282 +3507,6 @@ async function saveUrl() {{
     el.className = 'status err';
     el.textContent = d.error || 'Lỗi lưu URL';
   }}
-}}
-
-function copySnippet() {{
-  copyTextSafe(SNIPPET, 'Đã copy đoạn JS! Vào aiscore.com -> F12 -> Console -> Ctrl+V -> Enter.');
-}}
-
-function openMissingMatches() {{
-  const missing = parsedRows.filter(r => r.Link_Tran && r.Trang_Thai_Du_Lieu !== 'Đã có diễn biến đầy đủ').slice(0, 4);
-  if (!missing.length) {{ alert('Tất cả trận Live trong bảng đã có diễn biến đầy đủ!'); return; }}
-  for (const r of missing) window.open(r.Link_Tran, '_blank');
-}}
-
-async function copySummary() {{
-  if (!parsedRows.length) {{ alert('Chưa có dữ liệu trận đấu.'); return; }}
-  const r = await apiFetch('api/summary-text', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{rows:parsedRows}}) }});
-  const d = await r.json();
-  if (d.text) {{
-    await copyTextSafe(d.text, 'Đã copy bản tóm tắt diễn biến & góc vào Clipboard!');
-  }}
-}}
-
-function renderRows(rows) {{
-  parsedRows = rows || [];
-  const p3 = document.getElementById('stepPill3');
-  if (p3) {{
-    p3.className = 'step-pill ' + (parsedRows.length ? 'ok' : '');
-    p3.textContent = parsedRows.length + ' trận';
-  }}
-  const box = document.getElementById('previewBox');
-  const head = document.getElementById('previewHead');
-  const body = document.getElementById('previewBody');
-  const btn = document.getElementById('pushBtn');
-  const ob = document.getElementById('openMissingBtn');
-  head.innerHTML = '';
-  body.innerHTML = '';
-  if (!parsedRows.length) {{
-    box.style.display = 'none';
-    btn.disabled = true;
-    ob.disabled = true;
-    return;
-  }}
-  const htr = document.createElement('tr');
-  for (const c of COLS) {{
-    const th = document.createElement('th');
-    th.textContent = c === 'CALC_BTN' ? 'Phân tích v2.0' : c;
-    htr.appendChild(th);
-  }}
-  head.appendChild(htr);
-
-  parsedRows.forEach((row, idx) => {{
-    const tr = document.createElement('tr');
-    for (const k of COLS) {{
-      const td = document.createElement('td');
-      if (k === 'CALC_BTN') {{
-        const cb = document.createElement('button');
-        cb.textContent = '🧮 Tính góc';
-        cb.style.cssText = 'padding:4px 9px;font-size:12px;min-height:30px;';
-        cb.onclick = () => loadRowToCalc(idx, true);
-        td.appendChild(cb);
-      }} else if (k === 'Link_Tran' && row[k]) {{
-        const a = document.createElement('a');
-        a.href = row[k];
-        a.target = '_blank';
-        a.textContent = 'Mở trận ↗';
-        a.style.color = '#38bdf8';
-        td.appendChild(a);
-      }} else if (k === 'Khuyen_Nghi_Goc_V2') {{
-        const v = String(row[k] || '');
-        const sp = document.createElement('span');
-        sp.className = 'badge ' + (v.startsWith('TÀI GÓC') ? 'b-over' : (v.startsWith('XỈU GÓC') ? 'b-under' : 'b-nobet'));
-        sp.textContent = v || '-';
-        td.appendChild(sp);
-      }} else if (k === 'Cua_So_Goc_V2') {{
-        const v = String(row[k] || '');
-        if (v.includes('Cửa sổ vàng')) {{
-          const sp = document.createElement('span');
-          sp.className = 'badge b-gold';
-          sp.textContent = v;
-          td.appendChild(sp);
-        }} else {{
-          td.textContent = v;
-        }}
-      }} else {{
-        td.textContent = row[k] ?? '';
-        if (k === 'Trang_Thai_Du_Lieu') {{
-          td.style.color = row[k] === 'Đã có diễn biến đầy đủ' ? '#4ade80' : '#fbbf24';
-        }}
-      }}
-      tr.appendChild(td);
-    }}
-    body.appendChild(tr);
-  }});
-  box.style.display = 'block';
-  btn.disabled = false;
-  ob.disabled = !parsedRows.some(r => r.Link_Tran && r.Trang_Thai_Du_Lieu !== 'Đã có diễn biến đầy đủ');
-}}
-
-function fillCalcForm(p) {{
-  const setV = (id, v) => {{ document.getElementById(id).value = (v === null || v === undefined) ? '' : v; }};
-  setV('c_match', p.tran_dau || '');
-  setV('c_min', p.minute ?? '');
-  setV('c_curr', p.total_corners ?? '');
-  setV('c_h1', p.goc_h1 ?? '');
-  setV('c_hs', p.home_score ?? 0);
-  setV('c_as', p.away_score ?? 0);
-  setV('c_line', p.line_live ?? '');
-  setV('c_oo', p.odds_over ?? '');
-  setV('c_ou', p.odds_under ?? '');
-  setV('c_shots', p.total_shots ?? '');
-  setV('c_blk', p.blocked_shots ?? '');
-  setV('c_dapm', p.da_per_min ?? '');
-  setV('c_rh', p.red_home ?? 0);
-  setV('c_ra', p.red_away ?? 0);
-  document.getElementById('c_fav').value = p.favorite || 'even';
-  document.getElementById('c_deep').value = p.deep_handicap ? '1' : '0';
-  document.getElementById('c_moti').value = String(p.k_moti || '1.00');
-  document.getElementById('c_inte').value = p.h2_manual_inte || 'auto';
-  document.getElementById('c_b2').value = p.b2_state_override || 'auto';
-  document.getElementById('c_var').value = p.extra_stoppage ? '1' : '0';
-}}
-
-function renderCalcResult(a) {{
-  const out = document.getElementById('calcOutput');
-  out.style.display = 'block';
-  const vd = document.getElementById('calcVerdict');
-  const rec = String(a.recommendation || 'NO-BET');
-  vd.className = 'status ' + ((rec.startsWith('TÀI GÓC') || rec.startsWith('XỈU GÓC')) ? 'ok' : 'err');
-  vd.textContent = `[${{a.window_label || ''}}] → KHUYẾN NGHỊ: ${{rec}} | Xác suất Poisson: ${{a.win_rate_pct !== '' ? a.win_rate_pct + '%' : '-'}} | Tin cậy: ${{a.confidence_score || '-'}}/10`;
-
-  const fb = a.factor_breakdown || {{}};
-  const kpis = [
-    ['Dự phóng nổ thêm (λ_rem)', a.lambda_rem !== '' ? a.lambda_rem + ' góc' : '-'],
-    ['Tổng góc dự phóng', a.exp_corners !== '' ? a.exp_corners : '-'],
-    ['Khoảng cách kèo (D_line)', a.d_line !== '' ? a.d_line : '-'],
-    ['Biên lợi thế (Δ_edge)', a.delta_edge !== '' ? (a.delta_edge > 0 ? '+' + a.delta_edge : a.delta_edge) : '-'],
-    ['Poisson Tài / Xỉu (ex-Push)', a.prob_over_pct != null ? `${{a.win_rate_pct}}% (O:${{a.prob_over_pct}}% / U:${{a.prob_under_pct}}% / P:${{a.prob_push_pct}}%)` : '-'],
-    ['Tần suất R & Hệ số', a.r_base != null ? `R=${{a.r_base}} | ${{fb.loai === 'H1' ? 'α' : 'β'}}=${{a.multiplier}}` : '-'],
-  ];
-  const kbox = document.getElementById('calcKpis');
-  kbox.innerHTML = '';
-  for (const [kl, kv] of kpis) {{
-    const div = document.createElement('div');
-    div.className = 'kpi';
-    div.innerHTML = `<div class="kl"></div><div class="kv"></div>`;
-    div.querySelector('.kl').textContent = kl;
-    div.querySelector('.kv').textContent = kv;
-    kbox.appendChild(div);
-  }}
-
-  const fl = document.getElementById('calcFilters');
-  fl.innerHTML = '';
-  for (const f of (a.hard_filters || [])) {{
-    const div = document.createElement('div');
-    div.className = 'f-item f-' + (f.status || 'WARN');
-    div.textContent = `[${{f.status}}] ${{f.name}}: ${{f.detail}}`;
-    fl.appendChild(div);
-  }}
-  lastCalcReport = a.report_text || '';
-  document.getElementById('calcReport').textContent = lastCalcReport;
-}}
-
-async function loadRowToCalc(idx, scroll) {{
-  const row = parsedRows[idx];
-  if (!row) return;
-  const r = await apiFetch('api/analyze-corner', {{
-    method: 'POST',
-    headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ row }})
-  }});
-  const d = await r.json();
-  if (d.ok) {{
-    fillCalcForm(d.params);
-    renderCalcResult(d.analysis);
-    if (scroll) {{
-      switchStep(4);
-      document.getElementById('calcCard').scrollIntoView({{ behavior: 'smooth', block: 'start' }});
-    }}
-  }}
-}}
-
-async function runManualAnalyze() {{
-  const payload = {{
-    tran_dau: document.getElementById('c_match').value.trim() || 'Phân tích thủ công',
-    minute: document.getElementById('c_min').value,
-    total_corners: document.getElementById('c_curr').value,
-    goc_h1: document.getElementById('c_h1').value,
-    home_score: document.getElementById('c_hs').value,
-    away_score: document.getElementById('c_as').value,
-    line_live: document.getElementById('c_line').value,
-    odds_over: document.getElementById('c_oo').value,
-    odds_under: document.getElementById('c_ou').value,
-    total_shots: document.getElementById('c_shots').value,
-    blocked_shots: document.getElementById('c_blk').value,
-    da_per_min: document.getElementById('c_dapm').value,
-    red_home: document.getElementById('c_rh').value,
-    red_away: document.getElementById('c_ra').value,
-    favorite: document.getElementById('c_fav').value,
-    deep_handicap: document.getElementById('c_deep').value === '1',
-    k_moti: document.getElementById('c_moti').value,
-    h2_manual_inte: document.getElementById('c_inte').value,
-    b2_state_override: document.getElementById('c_b2').value,
-    extra_stoppage: document.getElementById('c_var').value === '1',
-  }};
-  const r = await apiFetch('api/analyze-corner', {{
-    method: 'POST',
-    headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ params: payload }})
-  }});
-  const d = await r.json();
-  if (d.ok) renderCalcResult(d.analysis);
-}}
-
-function copyReport() {{
-  if (!lastCalcReport) {{ alert('Hãy bấm Tính góc hoặc Tính Toán Mô Hình trước.'); return; }}
-  copyTextSafe(lastCalcReport, 'Đã copy báo cáo Phân Tích Góc v2.0!');
-}}
-
-async function loadClipboard() {{
-  const st = document.getElementById('syncStatus');
-  st.className = 'status';
-  st.textContent = 'Đang đọc Clipboard...';
-  const r = await apiFetch('api/parse-clipboard', {{ method:'POST' }});
-  const d = await r.json();
-  if (d.raw_preview) document.getElementById('rawInput').value = d.raw_preview;
-  if (d.ok && d.rows.length) {{
-    st.className = 'status ok';
-    st.textContent = `Đã gộp ${{d.rows.length}} trận Live từ Clipboard.`;
-    renderRows(d.rows);
-  }} else {{
-    st.className = 'status err';
-    st.textContent = d.error || 'Không tìm thấy trận đang diễn ra trong Clipboard.';
-  }}
-}}
-
-async function parseTextarea() {{
-  const raw = document.getElementById('rawInput').value;
-  const st = document.getElementById('syncStatus');
-  const r = await apiFetch('api/parse', {{ method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{raw_content:raw}}) }});
-  const d = await r.json();
-  if (d.ok && d.rows.length) {{
-    st.className = 'status ok';
-    st.textContent = `Đã gộp ${{d.rows.length}} trận Live.`;
-    renderRows(d.rows);
-  }} else {{
-    st.className = 'status err';
-    st.textContent = d.error || 'Không tìm thấy trận đang diễn ra hợp lệ.';
-  }}
-}}
-
-async function pushSheet() {{
-  if (!parsedRows.length) return;
-  const st = document.getElementById('syncStatus');
-  st.className = 'status';
-  st.textContent = 'Đang đẩy lên Google Sheet...';
-  const r = await apiFetch('api/push', {{
-    method:'POST',
-    headers:{{'Content-Type':'application/json'}},
-    body:JSON.stringify({{
-      sheet_name: document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}',
-      rows: parsedRows
-    }})
-  }});
-  const d = await r.json();
-  if (d.ok) {{
-    st.className = 'status ok';
-    st.textContent = 'Đồng bộ thành công (' + d.sheet_name + '): ' + d.response;
-  }} else {{
-    st.className = 'status err';
-    st.textContent = 'Lỗi đồng bộ: ' + (d.error || 'Không rõ lỗi');
-  }}
-}}
-
-async function clearCache() {{
-  await apiFetch('api/clear', {{ method:'POST' }});
-  lastSeenUpdate = '';
-  await refreshLatest(true);
 }}
 
 let ldRows = [];
@@ -2807,7 +3661,7 @@ async function startLdplayerCollect(resume = false, overrideSource = '') {{
     document.getElementById('ldSourceMode').value = overrideSource;
   }}
   const autoPush = document.getElementById('ldAutoPush').checked;
-  const useGemini = document.getElementById('ldUseGemini') ? document.getElementById('ldUseGemini').checked : true;
+  const useGemini = false; // Mặc định thuần XML (không lưu PNG, reset app sau mỗi 4 trận)
   const r = await apiFetch('api/ldplayer/collect', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -2873,7 +3727,10 @@ async function copyLdplayerPrompt() {{
   }});
   const d = await r.json();
   if (d.text) {{
-    await copyTextSafe(d.text, `Đã copy toàn bộ dữ kiện 7 tab từ ${{DEVICE_NAME}} để dán hỏi AI phân tích!`);
+    const msg = (d.dropped_past > 0)
+      ? `Đã copy ${{d.kept_count}} trận sắp đá/đang đá (đã tự cắt bỏ ${{d.dropped_past}} trận đã diễn ra)!`
+      : `Đã copy ${{d.kept_count || ldRows.length}} trận từ ${{DEVICE_NAME}} để dán hỏi AI phân tích!`;
+    await copyTextSafe(d.text, msg);
   }}
 }}
 
@@ -2887,6 +3744,197 @@ LATEST_STATE = _load_live_cache()
 LDPLAYER_STATE = ldp.load_ldplayer_cache()
 LDPLAYER_JOB = {"running": False, "stop": False, "progress": "", "error": ""}
 LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
+BOT_JOB = {"running": False, "progress": "", "error": ""}
+BOT_GRADE_JOB = {"running": False, "progress": "", "result": None, "error": ""}
+MATCH_LIST_STATE = {"matches": [], "updated_at": "", "dev_clock": "", "loading": False, "error": ""}
+PREMATCH_LEDGER_FILE = os.path.join(BASE_DIR, "prematch_scanned.json")
+PREMATCH_LEDGER_TTL_SEC = 20 * 3600   # nhớ 20 giờ (qua cả mốc 00:00), mỗi trận chỉ quét đúng 1 lần
+_PREMATCH_LEDGER_LOCK = threading.Lock()
+_PREMATCH_RECENT_SCANS = {}
+PREMATCH_BACKLOG = {"pending": False}
+
+
+def _load_prematch_ledger():
+    """Sổ ghi nhớ bền vững các trận đã quét trước 45p (lưu file, không mất khi restart VPS)."""
+    with _PREMATCH_LEDGER_LOCK:
+        if not _PREMATCH_RECENT_SCANS and os.path.exists(PREMATCH_LEDGER_FILE):
+            try:
+                data = json.load(open(PREMATCH_LEDGER_FILE, "r", encoding="utf-8"))
+                if isinstance(data, dict):
+                    for k, v in data.items():
+                        _PREMATCH_RECENT_SCANS[str(k)] = float(v)
+            except Exception:
+                pass
+        now = time.time()
+        for k in list(_PREMATCH_RECENT_SCANS.keys()):
+            if now - _PREMATCH_RECENT_SCANS.get(k, 0.0) > PREMATCH_LEDGER_TTL_SEC:
+                _PREMATCH_RECENT_SCANS.pop(k, None)
+        return dict(_PREMATCH_RECENT_SCANS)
+
+
+def _mark_prematch_scanned(tran_dau):
+    mk = str(tran_dau or "").strip().lower()
+    if not mk:
+        return
+    _load_prematch_ledger()
+    with _PREMATCH_LEDGER_LOCK:
+        _PREMATCH_RECENT_SCANS[mk] = time.time()
+        try:
+            with open(PREMATCH_LEDGER_FILE, "w", encoding="utf-8") as f:
+                json.dump(_PREMATCH_RECENT_SCANS, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+
+def _run_refresh_matches_job(max_swipes=3):
+    try:
+        MATCH_LIST_STATE["error"] = ""
+        collector = ldp.LDPlayerAiScoreCollector()
+        matches, dev_clock = collector.list_current_matches(max_swipes=max_swipes, include_live=True, include_upcoming=True)
+        MATCH_LIST_STATE["matches"] = matches
+        MATCH_LIST_STATE["dev_clock"] = dev_clock
+        MATCH_LIST_STATE["updated_at"] = _now_vn("%H:%M:%S")
+    except Exception as ex:
+        MATCH_LIST_STATE["error"] = str(ex)
+    finally:
+        MATCH_LIST_STATE["loading"] = False
+
+
+def _prune_prematch_recent(ttl_sec=None):
+    _load_prematch_ledger()
+
+
+DAILY_FT_STATE_FILE = os.path.join(BASE_DIR, "daily_ft_scan_state.json")
+
+
+def _load_daily_ft_date():
+    try:
+        if os.path.exists(DAILY_FT_STATE_FILE):
+            return str((json.load(open(DAILY_FT_STATE_FILE, "r", encoding="utf-8")) or {}).get("last_date") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _save_daily_ft_date(dt_str, note=""):
+    try:
+        with open(DAILY_FT_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"last_date": dt_str, "ran_at": _now_vn("%Y-%m-%d %H:%M:%S"), "note": note}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _run_bot_grade_job(push_to_sheet=True, send_telegram=True, scan_aiscore_ft=False):
+    try:
+        BOT_GRADE_JOB["error"] = ""
+        aiscore_ft_note = ""
+        if scan_aiscore_ft:
+            BOT_GRADE_JOB["progress"] = "Đang quét ngược các trận ĐÃ KẾT THÚC (Hết giờ) trên AiScore (XML-only)..."
+            try:
+                dev = ldp.LDPlayerAiScoreCollector()
+                added, total_cached, scanned_rows = dev.scan_finished_matches(max_swipes=14, reset_app=True)
+                aiscore_ft_note = f"AiScore FT: quét {len(scanned_rows)} trận, thêm mới {added}, cache {total_cached} trận."
+            except Exception as ex:
+                aiscore_ft_note = f"Cảnh báo quét AiScore FT: {ex}"
+        BOT_GRADE_JOB["progress"] = (aiscore_ft_note + " | " if aiscore_ft_note else "") + "Đang đối soát kết quả thực tế (AiScore FT + ESPN + LiveScore) & tích lũy ADN 4 chiều..."
+        res = fbot.grade_finished_predictions_and_accumulate_dna(
+            push_to_sheet=push_to_sheet,
+            send_telegram=send_telegram,
+        )
+        if aiscore_ft_note:
+            res["aiscore_ft_note"] = aiscore_ft_note
+        BOT_GRADE_JOB["result"] = res
+        BOT_GRADE_JOB["progress"] = f"Hoàn tất đối soát! {aiscore_ft_note}".strip()
+    except Exception as ex:
+        BOT_GRADE_JOB["error"] = str(ex)
+    finally:
+        BOT_GRADE_JOB["running"] = False
+
+
+def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram=True, min_score_telegram=0.0, dedup_telegram=False):
+    try:
+        BOT_JOB["error"] = ""
+        BOT_JOB["progress"] = "Đang đồng bộ Kho ADN League-DNA Tracker & chấm điểm định lượng..."
+        fbot.run_football_prediction(
+            source=source,
+            sync_sheet_first=sync_sheet_first,
+            send_telegram=send_telegram,
+            live_rows=LATEST_STATE.get("rows") or [],
+            ldplayer_rows=LDPLAYER_STATE.get("rows") or [],
+            min_score_telegram=min_score_telegram,
+            dedup_telegram=dedup_telegram,
+        )
+        BOT_JOB["progress"] = "Hoàn tất dự đoán!"
+    except Exception as ex:
+        BOT_JOB["error"] = str(ex)
+    finally:
+        BOT_JOB["running"] = False
+
+
+def _bot_scheduler_loop():
+    boot_ts = time.time()
+    last_sheet_run_ts = boot_ts
+    last_prematch_ts = boot_ts - 600.0   # đợi ~5 phút sau khi khởi động rồi mới tự quét 45p đầu tiên
+    last_grade_ts = boot_ts - 10500.0    # đợi ~5 phút sau khi khởi động rồi mới tự đối soát đầu tiên
+    while True:
+        time.sleep(30)
+        try:
+            now = time.time()
+            cfg = fbot.load_bot_config()
+
+            # 1) Tự động quét toàn bộ trận sắp đá trong <= 45 phút trên AiScore Android (mặc định mỗi 15 phút)
+            if cfg.get("auto_prematch_45m", True) and not LDPLAYER_JOB.get("running") and not BOT_JOB.get("running"):
+                pm_interval_sec = max(5, int(cfg.get("prematch_interval_min") or 15)) * 60
+                # Nếu lượt trước còn tồn trận chưa quét (ngày nhiều trận) → quét lượt kế tiếp sớm sau 4 phút
+                if PREMATCH_BACKLOG.get("pending"):
+                    pm_interval_sec = min(pm_interval_sec, 240)
+                if (now - last_prematch_ts) >= pm_interval_sec:
+                    last_prematch_ts = now
+                    win_min = max(15, min(120, int(cfg.get("prematch_window_min") or 45)))
+                    LDPLAYER_JOB["running"] = True
+                    LDPLAYER_JOB["stop"] = False
+                    LDPLAYER_JOB["error"] = ""
+                    LDPLAYER_JOB["progress"] = f"[Auto 24/7] Đang quét các trận sắp đá trong {win_min} phút tới..."
+                    _run_ldplayer_collect_job(
+                        max_matches=4,
+                        sheet_name=DEFAULT_LIVE_SHEET,
+                        auto_push=True,
+                        fast_mode=True,
+                        resume=False,
+                        source_mode="prematch_45m",
+                        use_gemini=False,
+                        prematch_window_min=win_min,
+                        dedup_prematch=True,
+                    )
+
+            # 2) ĐÃ TẮT TỰ ĐỘNG CHỐT KẾT QUẢ & TÍCH LŨY DNA NGẦM CỦA BOT (theo yêu cầu người dùng):
+            # Tránh chấm nhầm trận đang đá (VD: Bengaluru U21 3-1 bị chấm nhầm FT 0-0).
+            # Người dùng chủ động đối soát qua web aiscore.com (tab Finished) hoặc bấm nút thủ công "Chấm điểm trận FT ngay".
+            if cfg.get("auto_grade_enabled", False) and not BOT_GRADE_JOB.get("running"):
+                grade_interval_sec = max(1, int(cfg.get("auto_grade_hours") or 6)) * 3600
+                if (now - last_grade_ts) >= grade_interval_sec:
+                    last_grade_ts = now
+                    BOT_GRADE_JOB["running"] = True
+                    BOT_GRADE_JOB["error"] = ""
+                    _run_bot_grade_job(push_to_sheet=True, send_telegram=False, scan_aiscore_ft=False)
+
+            # 3) Tùy chọn: tự chạy Bot định kỳ tổng hợp từ Fair_Odds_Python
+            if cfg.get("auto_enabled") and not BOT_JOB.get("running"):
+                interval_sec = max(15, int(cfg.get("interval_min") or 60)) * 60
+                if (now - last_sheet_run_ts) >= interval_sec:
+                    last_sheet_run_ts = now
+                    BOT_JOB["running"] = True
+                    BOT_JOB["error"] = ""
+                    BOT_JOB["progress"] = "Đang tự chạy Bot Dự Đoán định kỳ..."
+                    _run_bot_predict_job(
+                        source=cfg.get("default_source") or "combined",
+                        sync_sheet_first=True,
+                        send_telegram=bool(cfg.get("auto_send_telegram", True)),
+                        min_score_telegram=float(cfg.get("min_score_telegram") or 7.2),
+                        dedup_telegram=True,
+                    )
+        except Exception:
+            pass
 
 
 def _set_windows_keep_awake(active):
@@ -2902,16 +3950,90 @@ def _set_windows_keep_awake(active):
         pass
 
 
-def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites", use_gemini=True):
+def _prune_past_ldplayer_rows(rows, max_age_min=150, grace_kickoff_min=15):
+    """Tự động loại bỏ các trận đã kết thúc / đã diễn ra quá giờ để bảng & prompt hỏi Gemini luôn gọn nhẹ."""
+    now_vn = datetime.now(timezone(timedelta(hours=7)))
+    out = []
+    for r in (rows or []):
+        if not isinstance(r, dict):
+            continue
+        st_low = str(r.get("Trang_Thai_Tran") or "").lower()
+        if any(k in st_low for k in ("hết giờ", "kết thúc", "hoãn", "hủy", "ft", "aet", "ap", "finished", "ended", "postpon", "cancel")):
+            continue
+        # Kiểm tra thời gian quét (YYYY-MM-DD HH:MM)
+        scanned_str = str(r.get("Thoi_Gian_Quet_VN") or "").strip()[:16]
+        is_live = bool(r.get("Phut_Live") or "đang diễn ra" in st_low or "live" in st_low)
+        if scanned_str and not is_live:
+            try:
+                sc_dt = datetime.strptime(scanned_str, "%Y-%m-%d %H:%M").replace(tzinfo=timezone(timedelta(hours=7)))
+                age_min = (now_vn - sc_dt).total_seconds() / 60.0
+                if age_min > max_age_min:
+                    continue
+                # Nếu có "(còn Xp)" thì tính đúng mốc bóng lăn = lúc quét + X phút
+                m_rem = re.search(r"còn\s*(\d+)\s*p", st_low)
+                if m_rem:
+                    ko_dt = sc_dt + timedelta(minutes=int(m_rem.group(1)))
+                    if (now_vn - ko_dt).total_seconds() / 60.0 > grace_kickoff_min:
+                        continue
+            except Exception:
+                pass
+        # Nếu không có "(còn Xp)" nhưng có giờ đá HH:MM (chỉ áp cho trận sắp diễn ra)
+        if not is_live:
+            ko_raw = str(r.get("Gio_Da_VN") or r.get("Trang_Thai_Tran") or "")
+            m_hm = re.search(r"\b(\d{1,2}):(\d{2})\b", ko_raw)
+            if m_hm and scanned_str:
+                try:
+                    sc_date = datetime.strptime(scanned_str[:10], "%Y-%m-%d").replace(tzinfo=timezone(timedelta(hours=7)))
+                    ko_dt = sc_date.replace(hour=int(m_hm.group(1)), minute=int(m_hm.group(2)))
+                    if (now_vn - ko_dt).total_seconds() / 60.0 > grace_kickoff_min:
+                        # Tránh cắt nhầm trận rạng sáng hôm sau (00:00-05:59) vừa quét tối hôm trước
+                        if (now_vn - ko_dt).total_seconds() / 3600.0 < 18:
+                            continue
+                except Exception:
+                    pass
+        out.append(r)
+    return out
+
+
+def _merge_ldplayer_rows(base_rows, new_rows, max_rows=30):
+    """Gộp trận mới quét lên đầu bảng AISCORE_LDPLAYER, tự cắt bỏ các trận đã diễn ra/kết thúc."""
+    merged = []
+    seen = set()
+    for r in (new_rows or []):
+        k = str(r.get("Tran_Dau") or "").strip().lower()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        merged.append(r)
+    for r in _prune_past_ldplayer_rows(base_rows or []):
+        k = str(r.get("Tran_Dau") or "").strip().lower()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        merged.append(r)
+        if len(merged) >= max_rows:
+            break
+    return _prune_past_ldplayer_rows(merged)[:max_rows]
+
+
+def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites", use_gemini=False, prematch_window_min=45, dedup_prematch=False, only_keys=None):
     push_lock = threading.Lock()
     target_sheet = sheet_name or DEFAULT_LIVE_SHEET
     url = resolve_webapp_url()
     is_live_tab = source_mode == "live"
+    is_prematch_45m = source_mode == "prematch_45m"
+    is_selected = source_mode == "selected"
+    merge_preserve = is_prematch_45m or is_selected
+    preserved_base_rows = list(LDPLAYER_STATE.get("rows") or []) if (merge_preserve and not is_live_tab) else []
     existing_rows = list(LDPLAYER_STATE.get("rows") or []) if (resume and not is_live_tab) else []
     prior_count = len(existing_rows)
     live_quick = bool(is_live_tab and fast_mode)
     live_batch_rows = list(LATEST_STATE.get("rows") or []) if (resume or not is_live_tab) else []
     dev_lbl = "Android VPS (Redroid)" if ldp.IS_LINUX else "LDPlayer9"
+
+    skip_keys = None
+    if is_prematch_45m and dedup_prematch:
+        skip_keys = set(_load_prematch_ledger().keys())
 
     collector = ldp.LDPlayerAiScoreCollector(
         log_cb=lambda msg: LDPLAYER_JOB.__setitem__("progress", msg),
@@ -2920,16 +4042,19 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
 
     def _on_match_done(row, rows_so_far):
         nonlocal live_batch_rows
+        if is_prematch_45m:
+            _mark_prematch_scanned(row.get("Tran_Dau"))
         with push_lock:
             if not is_live_tab:
-                LDPLAYER_STATE["rows"] = rows_so_far
+                out_rows = _merge_ldplayer_rows(preserved_base_rows, rows_so_far) if merge_preserve else rows_so_far
+                LDPLAYER_STATE["rows"] = out_rows
                 LDPLAYER_STATE["sheet_name"] = target_sheet
-                LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                if auto_push and url and rows_so_far:
+                LDPLAYER_STATE["updated_at"] = _now_vn("%Y-%m-%d %H:%M:%S")
+                if auto_push and url and out_rows:
                     try:
-                        LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, rows_so_far)
+                        LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, out_rows)
                     except Exception as push_ex:
-                        LDPLAYER_JOB["progress"] = f"Đã gom {len(rows_so_far)} trận (lỗi đẩy Sheet: {push_ex})"
+                        LDPLAYER_JOB["progress"] = f"Đã gom {len(out_rows)} trận (lỗi đẩy Sheet: {push_ex})"
                 ldp.save_ldplayer_cache(LDPLAYER_STATE)
 
             ld_det = collector.live_details_by_match.get(row.get("Tran_Dau"))
@@ -2950,7 +4075,9 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
     _set_windows_keep_awake(True)
     try:
         LDPLAYER_JOB["error"] = ""
-        if is_live_tab:
+        if is_prematch_45m:
+            LDPLAYER_JOB["progress"] = f"Đang kết nối {dev_lbl} ADB để quét toàn bộ trận sắp đá trong {prematch_window_min} phút tới..."
+        elif is_live_tab:
             LDPLAYER_JOB["progress"] = f"Đang kết nối {dev_lbl} ADB để quét các trận Đang diễn ra (Trực tiếp)..."
         elif resume:
             LDPLAYER_JOB["progress"] = f"Đang kết nối {dev_lbl} ADB để tiếp tục quét (giữ nguyên {prior_count} trận đã gom)..."
@@ -2965,27 +4092,49 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
             source_mode=source_mode,
             live_quick=live_quick,
             use_gemini=use_gemini,
+            prematch_window_min=prematch_window_min,
+            skip_keys=skip_keys,
+            only_keys=only_keys,
         )
         if not rows:
-            LDPLAYER_JOB["error"] = (
-                f"Hiện không có trận bóng đá nào Đang diễn ra (Live) trên {dev_lbl}."
-                if is_live_tab
-                else f"Không tìm thấy trận nào trong mục Yêu thích trên màn hình AiScore "
-                f"(hãy chắc chắn bạn đã mở app AiScore trên {dev_lbl} và đánh sao ★ các trận cần thu thập)."
-            )
+            if is_prematch_45m and dedup_prematch:
+                PREMATCH_BACKLOG["pending"] = False
+                LDPLAYER_JOB["progress"] = f"Không còn trận mới nào trong {prematch_window_min} phút tới (các trận khác đã quét 1 lần, không quét lại — chờ chu kỳ tiếp theo)."
+            elif is_selected:
+                LDPLAYER_JOB["error"] = (
+                    "Không tìm thấy trận đã tích chọn trên màn hình AiScore "
+                    "(có thể trận đã kết thúc hoặc vừa đổi tên/giờ đá — hãy bấm 'Tải DS trận từ AiScore' để làm mới rồi chọn lại)."
+                )
+            elif is_prematch_45m:
+                LDPLAYER_JOB["progress"] = f"Hiện tại chưa có trận bóng đá nào bắt đầu trong {prematch_window_min} phút tới trên AiScore."
+            else:
+                LDPLAYER_JOB["error"] = (
+                    f"Hiện không có trận bóng đá nào Đang diễn ra (Live) trên {dev_lbl}."
+                    if is_live_tab
+                    else f"Không tìm thấy trận nào trong mục Yêu thích trên màn hình AiScore "
+                    f"(hãy chắc chắn bạn đã mở app AiScore trên {dev_lbl} và đánh sao ★ các trận cần thu thập)."
+                )
             return
 
+        if is_prematch_45m:
+            PREMATCH_BACKLOG["pending"] = bool(len(rows) >= max_matches)
+            for r in rows:
+                _mark_prematch_scanned(r.get("Tran_Dau"))
+
         added_count = max(0, len(rows) - prior_count)
+        final_rows = _merge_ldplayer_rows(preserved_base_rows, rows) if merge_preserve else rows
         with push_lock:
             if not is_live_tab:
-                LDPLAYER_STATE["rows"] = rows
+                LDPLAYER_STATE["rows"] = final_rows
                 LDPLAYER_STATE["sheet_name"] = target_sheet
-                LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                LDPLAYER_STATE["updated_at"] = _now_vn("%Y-%m-%d %H:%M:%S")
                 if auto_push and url and (added_count > 0 or not resume):
-                    LDPLAYER_JOB["progress"] = f"Đang chốt đẩy {len(rows)} trận Yêu thích vào {target_sheet}..."
-                    LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, rows)
+                    LDPLAYER_JOB["progress"] = f"Đang chốt đẩy {len(final_rows)} trận vào {target_sheet}..."
+                    LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, final_rows)
                 ldp.save_ldplayer_cache(LDPLAYER_STATE)
-        if is_live_tab:
+        if is_prematch_45m:
+            LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận sắp đá trước {prematch_window_min}p (đã lấy đội hình & đồng bộ {target_sheet}) → đang chuyển sang Bot chốt kèo..."
+        elif is_live_tab:
             LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận Đang diễn ra → Đã đồng bộ Bảng Live & {target_sheet} (AISCORE_LIVE)."
         elif resume and added_count == 0:
             LDPLAYER_JOB["progress"] = f"Không có trận mới nào thêm — giữ nguyên {len(rows)} trận đã gom trước đó."
@@ -2993,6 +4142,26 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
             LDPLAYER_JOB["progress"] = f"Tiếp tục hoàn tất: +{added_count} trận mới (tổng {len(rows)} trận, đã đồng bộ {target_sheet})."
         else:
             LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận (đã đồng bộ {target_sheet})."
+        # Tự động kích hoạt Bot Dự Đoán & gửi Telegram sau khi thu thập App AiScore xong (luôn chạy với prematch_45m hoặc khi auto_after_scan bật)
+        try:
+            bcfg = fbot.load_bot_config()
+            if (is_prematch_45m or bcfg.get("auto_after_scan")) and not BOT_JOB.get("running"):
+                BOT_JOB["running"] = True
+                BOT_JOB["error"] = ""
+                BOT_JOB["progress"] = f"Đang chạy Bot Dự Đoán trên {len(rows)} trận vừa quét..."
+                threading.Thread(
+                    target=_run_bot_predict_job,
+                    kwargs={
+                        "source": "prematch_45m_final" if is_prematch_45m else ("live" if is_live_tab else "favorites"),
+                        "sync_sheet_first": True,
+                        "send_telegram": bool(bcfg.get("auto_send_telegram", True)),
+                        "min_score_telegram": float(bcfg.get("min_score_telegram") or 8.0),
+                        "dedup_telegram": bool(dedup_prematch),
+                    },
+                    daemon=True,
+                ).start()
+        except Exception:
+            pass
     except Exception as ex:
         LDPLAYER_JOB["error"] = str(ex)
     finally:
@@ -3124,6 +4293,51 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
         if route_path == "/api/latest":
             self._send_json(200, LATEST_STATE)
             return
+        if route_path == "/api/bot/matches":
+            self._send_json(200, {
+                "ok": True,
+                "matches": list(MATCH_LIST_STATE.get("matches") or []),
+                "updated_at": MATCH_LIST_STATE.get("updated_at", ""),
+                "dev_clock": MATCH_LIST_STATE.get("dev_clock", ""),
+                "loading": bool(MATCH_LIST_STATE.get("loading")),
+                "error": MATCH_LIST_STATE.get("error", ""),
+            })
+            return
+        if route_path == "/api/dna/list":
+            from urllib.parse import parse_qs
+            qs = parse_qs(query or "")
+            q = (qs.get("q") or [""])[0]
+            src = (qs.get("source") or ["all"])[0]
+            try:
+                lim = int((qs.get("limit") or ["250"])[0])
+            except Exception:
+                lim = 250
+            res = fbot.list_team_dna_records(search=q, source=src, limit=lim)
+            self._send_json(200, {"ok": True, **res})
+            return
+        if route_path == "/api/bot/status":
+            wh = fbot.load_dna_cache()
+            tg_cfg = fbot.resolve_telegram_config()
+            self._send_json(200, {
+                "ok": True,
+                "job": dict(BOT_JOB),
+                "grade_job": dict(BOT_GRADE_JOB),
+                "ldplayer_running": bool(LDPLAYER_JOB.get("running")),
+                "dna_updated_at": wh.get("updated_at", ""),
+                "dna_stats": wh.get("stats") or {},
+                "telegram": {
+                    "configured": tg_cfg["configured"],
+                    "source": tg_cfg["source"],
+                    "chat_id": tg_cfg["chat_id"],
+                    "extra_count": len(tg_cfg["extra_chat_ids"]),
+                    "recipients": fbot.get_telegram_recipients_overview(),
+                },
+                "config": fbot.load_bot_config(),
+                "state": fbot.load_bot_state(),
+                "performance": fbot.get_bot_performance_summary(limit=25),
+                "breakdown": fbot.get_bot_performance_breakdown(),
+            })
+            return
         if route_path == "/api/ldplayer/status":
             if "fast=1" not in query:
                 LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
@@ -3133,7 +4347,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
             payload = dict(LDPLAYER_LAST_ADB)
             payload.update({
                 "job": dict(LDPLAYER_JOB),
-                "rows": LDPLAYER_STATE.get("rows", []),
+                "rows": _prune_past_ldplayer_rows(LDPLAYER_STATE.get("rows", [])),
                 "updated_at": LDPLAYER_STATE.get("updated_at", ""),
                 "last_push": LDPLAYER_STATE.get("last_push", ""),
                 "sheet_name": LDPLAYER_STATE.get("sheet_name", DEFAULT_LIVE_SHEET),
@@ -3300,7 +4514,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 fast_mode = bool(data.get("fast_mode", True))
                 resume = bool(data.get("resume", False))
                 source_mode = str(data.get("source_mode") or "favorites").strip()
-                use_gemini = bool(data.get("use_gemini", True))
+                use_gemini = False
                 LDPLAYER_JOB["running"] = True
                 LDPLAYER_JOB["stop"] = False
                 LDPLAYER_JOB["error"] = ""
@@ -3358,8 +4572,230 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
 
             if route_path == "/api/ldplayer/prompt-text":
                 data = self._read_json()
-                rows = data.get("rows") or LDPLAYER_STATE.get("rows") or []
-                self._send_json(200, {"ok": True, "text": ldp.format_ldplayer_ai_prompt(rows)})
+                raw_rows = data.get("rows") or LDPLAYER_STATE.get("rows") or []
+                clean_rows = _prune_past_ldplayer_rows(raw_rows)
+                dropped = max(0, len(raw_rows) - len(clean_rows))
+                self._send_json(200, {
+                    "ok": True,
+                    "text": ldp.format_ldplayer_ai_prompt(clean_rows),
+                    "kept_count": len(clean_rows),
+                    "dropped_past": dropped,
+                })
+                return
+
+            if route_path == "/api/dna/save":
+                data = self._read_json()
+                saved = fbot.upsert_team_dna_record(data)
+                sheet_pushed = 0
+                if data.get("push_to_sheet"):
+                    pr = fbot.push_dna_to_google_sheet()
+                    sheet_pushed = int(pr.get("pushed") or 0)
+                self._send_json(200, {"ok": True, "saved": saved, "sheet_pushed": sheet_pushed})
+                return
+
+            if route_path == "/api/dna/delete":
+                data = self._read_json()
+                res = fbot.delete_team_dna_record(data.get("norm_name"), data.get("source"))
+                self._send_json(200, res)
+                return
+
+            if route_path == "/api/dna/push-sheet":
+                res = fbot.push_dna_to_google_sheet()
+                self._send_json(200, res)
+                return
+
+            if route_path == "/api/bot/sync-dna":
+                wh = fbot.sync_dna_warehouse()
+                self._send_json(200, {"ok": True, "updated_at": wh.get("updated_at", ""), "stats": wh.get("stats") or {}})
+                return
+
+            if route_path == "/api/bot/predict":
+                if BOT_JOB.get("running"):
+                    self._send_json(400, {"ok": False, "error": "Bot Dự Đoán đang chạy, vui lòng đợi vài giây."})
+                    return
+                data = self._read_json()
+                src = str(data.get("source") or "combined").strip()
+                sync_first = bool(data.get("sync_sheet_first", True))
+                send_tg = bool(data.get("send_telegram", True))
+                BOT_JOB["running"] = True
+                BOT_JOB["error"] = ""
+                BOT_JOB["progress"] = "Đang khởi tạo Bot Dự Đoán League-DNA..."
+                threading.Thread(
+                    target=_run_bot_predict_job,
+                    args=(src, sync_first, send_tg, 0.0, False),
+                    daemon=True,
+                ).start()
+                self._send_json(200, {"ok": True})
+                return
+
+            if route_path == "/api/bot/send-telegram":
+                st = fbot.load_bot_state()
+                tg_html = st.get("telegram_html") or ""
+                if not tg_html:
+                    self._send_json(400, {"ok": False, "error": "Chưa có kết quả dự đoán nào để gửi Telegram."})
+                    return
+                res = fbot.send_telegram_html(tg_html)
+                st["last_telegram_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                st["last_telegram_status"] = f"Đã gửi {res['messages_sent']} tin tới {res['targets']} chat Telegram"
+                fbot.save_bot_state(st)
+                self._send_json(200, {"ok": True, "result": res})
+                return
+
+            if route_path == "/api/bot/tg-recipients":
+                data = self._read_json()
+                act = str(data.get("action") or "").strip().lower()
+                cid = str(data.get("chat_id") or "").strip()
+                if not re.match(r"^-?\d{5,20}$", cid):
+                    self._send_json(400, {"ok": False, "error": "Chat ID Telegram không hợp lệ (chỉ gồm số)."})
+                    return
+                cur_cfg = fbot.load_bot_config()
+                perm = dict(cur_cfg.get("telegram_recipients") or {})
+                extras = list(cur_cfg.get("football_extra_chat_ids") or [])
+                if act == "toggle":
+                    perm[cid] = bool(data.get("enabled", True))
+                elif act == "add":
+                    lbl = str(data.get("label") or f"Khách {cid[-4:]}").strip()[:40]
+                    extras = [e for e in extras if str((e.get("chat_id") if isinstance(e, dict) else e) or "") != cid]
+                    extras.append({"chat_id": cid, "label": lbl})
+                    perm[cid] = True
+                elif act == "remove":
+                    extras = [e for e in extras if str((e.get("chat_id") if isinstance(e, dict) else e) or "") != cid]
+                    perm.pop(cid, None)
+                else:
+                    self._send_json(400, {"ok": False, "error": "Hành động không hợp lệ."})
+                    return
+                fbot.save_bot_config({"telegram_recipients": perm, "football_extra_chat_ids": extras})
+                self._send_json(200, {"ok": True, "recipients": fbot.get_telegram_recipients_overview()})
+                return
+
+            if route_path == "/api/bot/config":
+                data = self._read_json()
+                saved = fbot.save_bot_config({
+                    "auto_prematch_45m": bool(data.get("auto_prematch_45m", True)),
+                    "auto_after_scan": bool(data.get("auto_after_scan", True)),
+                    "auto_enabled": bool(data.get("auto_enabled", False)),
+                    "interval_min": max(15, min(360, int(data.get("interval_min") or 60))),
+                    "min_score_telegram": float(data.get("min_score_telegram") or 7.2),
+                    "default_source": str(data.get("default_source") or "combined").strip(),
+                })
+                self._send_json(200, {"ok": True, "config": saved})
+                return
+
+            if route_path == "/api/bot/aiscore-web-preview":
+                data = self._read_json()
+                res = fbot.match_and_grade_aiscore_web_text(data.get("text") or "", apply_changes=False, push_to_sheet=False)
+                self._send_json(200, res)
+                return
+
+            if route_path == "/api/bot/aiscore-web-apply":
+                data = self._read_json()
+                res = fbot.match_and_grade_aiscore_web_text(
+                    data.get("text") or "",
+                    apply_changes=True,
+                    push_to_sheet=bool(data.get("push_to_sheet", True)),
+                )
+                self._send_json(200, res)
+                return
+
+            if route_path == "/api/bot/grade":
+                if BOT_GRADE_JOB.get("running"):
+                    self._send_json(400, {"ok": False, "error": "Đang chạy đối soát kết quả trận đã kết thúc."})
+                    return
+                data = self._read_json()
+                push_sh = bool(data.get("push_to_sheet", True))
+                send_tg = bool(data.get("send_telegram", True))
+                scan_ft = bool(data.get("scan_aiscore_ft", False))
+                BOT_GRADE_JOB["running"] = True
+                BOT_GRADE_JOB["error"] = ""
+                BOT_GRADE_JOB["progress"] = "Đang khởi tạo đối soát kết quả & tích lũy ADN..."
+                threading.Thread(
+                    target=_run_bot_grade_job,
+                    kwargs={"push_to_sheet": push_sh, "send_telegram": send_tg, "scan_aiscore_ft": scan_ft},
+                    daemon=True,
+                ).start()
+                self._send_json(200, {"ok": True})
+                return
+
+            if route_path == "/api/bot/refresh-matches":
+                if LDPLAYER_JOB.get("running"):
+                    self._send_json(400, {"ok": False, "error": "App AiScore đang bận quét trận, vui lòng đợi xong rồi tải lại DS."})
+                    return
+                if MATCH_LIST_STATE.get("loading"):
+                    self._send_json(200, {"ok": True, "already_loading": True})
+                    return
+                data = self._read_json()
+                max_sw = max(1, min(16, int(data.get("max_swipes") or 12)))
+                MATCH_LIST_STATE["loading"] = True
+                MATCH_LIST_STATE["error"] = ""
+                threading.Thread(target=_run_refresh_matches_job, args=(max_sw,), daemon=True).start()
+                self._send_json(200, {"ok": True})
+                return
+
+            if route_path == "/api/bot/scan-selected":
+                if LDPLAYER_JOB.get("running"):
+                    self._send_json(400, {"ok": False, "error": "Đang chạy thu thập trên thiết bị Android."})
+                    return
+                if MATCH_LIST_STATE.get("loading"):
+                    self._send_json(400, {"ok": False, "error": "Đang tải danh sách trận từ AiScore, đợi vài giây rồi thử lại."})
+                    return
+                data = self._read_json()
+                sel = [str(k).strip().lower() for k in (data.get("selected_keys") or []) if str(k).strip()]
+                if not sel:
+                    self._send_json(400, {"ok": False, "error": "Vui lòng tích chọn ít nhất 1 trận để quét."})
+                    return
+                fast_mode = bool(data.get("fast_mode", True))
+                auto_push = bool(data.get("auto_push", True))
+                LDPLAYER_JOB["running"] = True
+                LDPLAYER_JOB["stop"] = False
+                LDPLAYER_JOB["error"] = ""
+                LDPLAYER_JOB["progress"] = f"Đang quét đúng {len(sel)} trận bạn đã tích..."
+                threading.Thread(
+                    target=_run_ldplayer_collect_job,
+                    kwargs={
+                        "max_matches": len(sel),
+                        "sheet_name": DEFAULT_LIVE_SHEET,
+                        "auto_push": auto_push,
+                        "fast_mode": fast_mode,
+                        "resume": False,
+                        "source_mode": "selected",
+                        "use_gemini": False,
+                        "prematch_window_min": 45,
+                        "dedup_prematch": False,
+                        "only_keys": sel,
+                    },
+                    daemon=True,
+                ).start()
+                self._send_json(200, {"ok": True, "count": len(sel)})
+                return
+
+            if route_path == "/api/bot/run-prematch-45m":
+                if LDPLAYER_JOB.get("running"):
+                    self._send_json(400, {"ok": False, "error": "Đang chạy thu thập trên thiết bị Android."})
+                    return
+                data = self._read_json()
+                win_min = max(15, min(120, int(data.get("window_minutes") or 45)))
+                max_m = max(1, min(30, int(data.get("max_matches") or 8)))
+                force_rescan = bool(data.get("force", False))
+                LDPLAYER_JOB["running"] = True
+                LDPLAYER_JOB["stop"] = False
+                LDPLAYER_JOB["error"] = ""
+                LDPLAYER_JOB["progress"] = f"Đang quét các trận sắp đá trong {win_min} phút tới (bỏ qua trận đã quét 1 lần)..."
+                threading.Thread(
+                    target=_run_ldplayer_collect_job,
+                    kwargs={
+                        "max_matches": max_m,
+                        "sheet_name": DEFAULT_LIVE_SHEET,
+                        "auto_push": True,
+                        "fast_mode": True,
+                        "resume": False,
+                        "source_mode": "prematch_45m",
+                        "use_gemini": False,
+                        "prematch_window_min": win_min,
+                        "dedup_prematch": not force_rescan,
+                    },
+                    daemon=True,
+                ).start()
+                self._send_json(200, {"ok": True})
                 return
 
             self.send_error(404)
@@ -3389,6 +4825,7 @@ def start_ui_server(port=8765, open_browser=True, host="127.0.0.1", base_path=""
         return
     print(f">>> Giao diện AiScore Live & Góc đang chạy tại: {url}")
     print(">>> Nhấn Ctrl+C trong cửa sổ này để tắt khi dùng xong.")
+    threading.Thread(target=_bot_scheduler_loop, daemon=True).start()
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

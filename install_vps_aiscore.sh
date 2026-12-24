@@ -14,7 +14,7 @@ BACKUP_DIR="${APP_ROOT}/backups"
 ENV_FILE="${APP_ROOT}/.env"
 REPO_URL="${AISCORE_REPO_URL:-https://github.com/haihoangbui287/du-doan-bong-da-cloud.git}"
 AISCORE_PORT="${AISCORE_PORT:-8765}"
-SCREEN_PORT="${SCREEN_PORT:-8000}"
+SCREEN_PORT="${SCREEN_PORT:-8766}"
 REDROID_CONTAINER="aiscore-redroid"
 REDROID_IMAGE="${REDROID_IMAGE:-redroid/redroid:12.0.0_64only-latest}"
 INJECT_TRADING_BTN="${INJECT_TRADING_BTN:-1}"
@@ -180,7 +180,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 ADB_SERIAL = os.environ.get("ADB_SERIAL", "127.0.0.1:5555")
-PORT = int(os.environ.get("SCREEN_PORT", "8000"))
+PORT = int(os.environ.get("SCREEN_PORT", "8766"))
 APP_DIR = os.environ.get("APP_DIR", "/opt/aiscore/app")
 AISCORE_PKG = "com.onesports.score"
 SESSION_COOKIE_NAME = "aiscore_sess"
