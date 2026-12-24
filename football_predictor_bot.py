@@ -2189,11 +2189,12 @@ def load_db_team_dna():
             conn.close()
 
 
-def list_team_dna_records(search="", source="all", limit=250):
-    """Lấy danh sách hồ sơ ADN đội bóng từ SQLite để hiển thị/lọc/sửa trên tab Kho ADN."""
+def list_team_dna_records(search="", source="all", limit=250, sort_by="updated"):
+    """Lấy danh sách hồ sơ ADN đội bóng từ SQLite để hiển thị/lọc/sửa/xếp hạng trên tab Kho ADN."""
     init_dna_db()
     q = str(search or "").strip().lower()
     src = str(source or "all").strip().lower()
+    sort_mode = str(sort_by or "updated").strip().lower()
     with _DB_LOCK:
         conn = _get_db_conn()
         try:
@@ -2201,6 +2202,21 @@ def list_team_dna_records(search="", source="all", limit=250):
                 r["source"]: r["cnt"]
                 for r in conn.execute("SELECT source, COUNT(*) AS cnt FROM team_dna GROUP BY source").fetchall()
             }
+            pred_stats = {}
+            for pr in conn.execute(
+                "SELECT home_team, away_team, status FROM bot_predictions WHERE status IN ('WIN','HALF_WIN','LOSS','HALF_LOSS')"
+            ).fetchall():
+                is_win = pr["status"] in ("WIN", "HALF_WIN")
+                for t_raw in (pr["home_team"], pr["away_team"]):
+                    tn = normalize_team_name(canonicalize_team_name(t_raw))
+                    if not tn:
+                        continue
+                    wl = pred_stats.setdefault(tn, [0, 0])
+                    if is_win:
+                        wl[0] += 1
+                    else:
+                        wl[1] += 1
+
             where = []
             params = []
             if src in ("curated", "auto", "bot_accumulated"):
@@ -2212,16 +2228,74 @@ def list_team_dna_records(search="", source="all", limit=250):
                 params,
             ).fetchall()
             items_all = [dict(r) for r in rows_all]
+
+            # Tính điểm độ ổn định hồ sơ ADN (0..100) dựa trên số trận tích lũy, độ đầy đủ 4 chiều & tỷ lệ kiểm chứng
+            for it in items_all:
+                try:
+                    mt = max(0, int(it.get("matches_tracked") or 1))
+                except Exception:
+                    mt = 1
+                pts_sample = min(45, mt * 9)
+
+                hdp_s = str(it.get("handicap_dna") or "").strip()
+                goal_s = str(it.get("goal_tempo_dna") or "").strip()
+                cor_s = str(it.get("corner_dna") or "").strip()
+                rule_s = str(it.get("next_match_rule") or "").strip()
+                pts_4d = 0
+                if hdp_s:
+                    pts_4d += 8 + (2 if len(hdp_s) >= 40 else 0)
+                if goal_s:
+                    pts_4d += 8 + (2 if len(goal_s) >= 40 else 0)
+                if cor_s and "chưa có dữ liệu góc" not in cor_s.lower():
+                    pts_4d += 6
+                if rule_s:
+                    pts_4d += 4
+
+                pts_ver = 10 if it.get("source") == "curated" else 0
+                ev_cnt = len([ln for ln in str(it.get("evidence_log") or "").splitlines() if ln.strip()])
+                pts_ver += min(10, ev_cnt * 3)
+                wl = pred_stats.get(it.get("norm_name") or "", [0, 0])
+                pw, pl = wl[0], wl[1]
+                if pw + pl >= 2:
+                    wr = pw / (pw + pl)
+                    if wr >= 0.60:
+                        pts_ver += 5
+                    elif wr < 0.40:
+                        pts_ver -= 5
+
+                stab = max(0, min(100, pts_sample + pts_4d + pts_ver))
+                if stab >= 75 and mt >= 3:
+                    stab_lbl = "Rất ổn định"
+                elif stab >= 55 and mt >= 2:
+                    stab_lbl = "Ổn định"
+                elif stab >= 35:
+                    stab_lbl = "Trung bình"
+                else:
+                    stab_lbl = "Mới"
+                it["stability_score"] = stab
+                it["stability_label"] = stab_lbl
+                it["pred_wins"] = pw
+                it["pred_losses"] = pl
+
             if q:
                 q_ascii = _strip_accents(q)
                 def _match(it):
                     blob = " ".join(str(it.get(k) or "") for k in ("team_name", "league", "handicap_dna", "goal_tempo_dna", "corner_dna", "next_match_rule")).lower()
                     return (q in blob) or (q_ascii in _strip_accents(blob))
                 items_all = [it for it in items_all if _match(it)]
+
+            if sort_mode == "matches_desc":
+                items_all.sort(key=lambda x: (-int(x.get("matches_tracked") or 0), -int(x.get("stability_score") or 0), str(x.get("team_name") or "").lower()))
+            elif sort_mode == "stable_desc":
+                items_all.sort(key=lambda x: (-int(x.get("stability_score") or 0), -int(x.get("matches_tracked") or 0), str(x.get("team_name") or "").lower()))
+            elif sort_mode == "name_asc":
+                items_all.sort(key=lambda x: str(x.get("team_name") or "").lower())
+
             total_matched = len(items_all)
             lim = max(1, min(600, int(limit or 250)))
             return {
                 "total": total_matched,
+                "sort": sort_mode,
                 "counts": {
                     "curated": counts.get("curated", 0),
                     "auto": counts.get("auto", 0),

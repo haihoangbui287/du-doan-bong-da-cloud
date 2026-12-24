@@ -2441,8 +2441,8 @@ def build_ui_html():
       </div>
     </div>
 
-    <div class="row" style="margin-top:12px;gap:8px;">
-      <input id="dnaSearch" type="text" style="flex:1;min-width:220px;" placeholder="Tìm tên đội, giải đấu, ADN..." oninput="debouncedLoadDna()" />
+    <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap;">
+      <input id="dnaSearch" type="text" style="flex:1;min-width:200px;" placeholder="Tìm tên đội, giải đấu, ADN..." oninput="debouncedLoadDna()" />
       <select id="dnaSourceFilter" class="ctrl-select" style="width:auto;" onchange="loadDnaList()">
         <option value="all">Tất cả nguồn</option>
         <option value="curated">Tuyển chọn (curated)</option>
@@ -2450,12 +2450,18 @@ def build_ui_html():
         <option value="auto">Tự động (auto)</option>
       </select>
       <button class="sec" onclick="loadDnaList()">🔍 Lọc</button>
+      <button id="dnaSortMatchesBtn" class="sec" onclick="setDnaSort('matches_desc')" title="Xếp hạng đội tích lũy nhiều trận nhất">🏆 Nhiều trận nhất</button>
+      <button id="dnaSortStableBtn" class="sec" onclick="setDnaSort('stable_desc')" title="Xếp hạng đội có hồ sơ DNA 4 chiều đầy đủ &amp; ổn định nhất">🛡️ DNA ổn định nhất</button>
+      <button id="dnaSortUpdatedBtn" class="blue" onclick="setDnaSort('updated')" title="Mặc định mới cập nhật">🕒 Mới nhất</button>
     </div>
     <div class="table-box" style="max-height:460px;margin-top:8px;">
       <table>
         <thead>
           <tr>
-            <th>Đội bóng</th><th>Nguồn</th><th>Giải đấu</th><th>Số T</th><th>ADN Kèo Chấp</th><th>ADN Bàn/Nhịp</th><th>ADN Góc</th><th>Kim Chỉ Nam</th><th>Cập nhật</th><th>Thao tác</th>
+            <th>Đội bóng</th><th>Nguồn</th><th>Giải đấu</th>
+            <th style="cursor:pointer;white-space:nowrap;" onclick="setDnaSort('matches_desc')" title="Bấm để xếp hạng nhiều trận nhất">Số T ▾</th>
+            <th style="cursor:pointer;white-space:nowrap;" onclick="setDnaSort('stable_desc')" title="Bấm để xếp hạng DNA ổn định nhất">Ổn định ▾</th>
+            <th>ADN Kèo Chấp</th><th>ADN Bàn/Nhịp</th><th>ADN Góc</th><th>Kim Chỉ Nam</th><th>Cập nhật</th><th>Thao tác</th>
           </tr>
         </thead>
         <tbody id="dnaTableBody"></tbody>
@@ -3239,6 +3245,21 @@ async function syncBotDna() {{
 
 let dnaItemsCache = [];
 let dnaSearchTimer = null;
+let dnaSortBy = 'updated';
+
+function setDnaSort(mode) {{
+  dnaSortBy = mode || 'updated';
+  const btnMap = {{
+    matches_desc: 'dnaSortMatchesBtn',
+    stable_desc: 'dnaSortStableBtn',
+    updated: 'dnaSortUpdatedBtn',
+  }};
+  Object.entries(btnMap).forEach(([k, id]) => {{
+    const el = document.getElementById(id);
+    if (el) el.className = (k === dnaSortBy) ? 'blue' : 'sec';
+  }});
+  loadDnaList();
+}}
 
 function debouncedLoadDna() {{
   if (dnaSearchTimer) clearTimeout(dnaSearchTimer);
@@ -3248,8 +3269,9 @@ function debouncedLoadDna() {{
 async function loadDnaList() {{
   const q = encodeURIComponent(((document.getElementById('dnaSearch') || {{}}).value || '').trim());
   const src = encodeURIComponent(((document.getElementById('dnaSourceFilter') || {{}}).value || 'all').trim());
+  const srt = encodeURIComponent(dnaSortBy || 'updated');
   try {{
-    const r = await apiFetch(`api/dna/list?q=${{q}}&source=${{src}}&limit=250`);
+    const r = await apiFetch(`api/dna/list?q=${{q}}&source=${{src}}&sort=${{srt}}&limit=250`);
     const d = await r.json();
     if (!d.ok) return;
     const c = d.counts || {{}};
@@ -3299,7 +3321,24 @@ async function loadDnaList() {{
       tr.appendChild(tdName);
       tr.appendChild(tdSrc);
       tr.appendChild(shortCell(item.league, '160px'));
-      tr.appendChild(shortCell(item.matches_tracked));
+      const tdMatches = shortCell(item.matches_tracked);
+      if (Number(item.matches_tracked || 0) >= 3) {{
+        tdMatches.style.fontWeight = '700';
+        tdMatches.style.color = '#86efac';
+      }}
+      tr.appendChild(tdMatches);
+      const tdStab = document.createElement('td');
+      tdStab.style.whiteSpace = 'nowrap';
+      const scVal = Number(item.stability_score || 0);
+      const scLbl = String(item.stability_label || 'Mới');
+      const sb = document.createElement('span');
+      sb.className = 'badge ' + (scLbl === 'Rất ổn định' ? 'b-gold' : (scLbl === 'Ổn định' ? 'b-over' : (scLbl === 'Trung bình' ? 'b-under' : '')));
+      if (scLbl === 'Mới') sb.style.cssText = 'background:#1e293b;color:#94a3b8;';
+      sb.textContent = `${{scVal}} · ${{scLbl}}`;
+      const pw = Number(item.pred_wins || 0), pl = Number(item.pred_losses || 0);
+      sb.title = `Số trận: ${{item.matches_tracked || 0}} | Điểm ổn định: ${{scVal}}/100` + ((pw + pl) > 0 ? ` | Kèo Bot: ${{pw}}W-${{pl}}L` : '');
+      tdStab.appendChild(sb);
+      tr.appendChild(tdStab);
       tr.appendChild(shortCell(item.handicap_dna, '220px'));
       tr.appendChild(shortCell(item.goal_tempo_dna, '220px'));
       tr.appendChild(shortCell(item.corner_dna, '190px'));
@@ -4560,7 +4599,8 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 lim = int((qs.get("limit") or ["250"])[0])
             except Exception:
                 lim = 250
-            res = fbot.list_team_dna_records(search=q, source=src, limit=lim)
+            sort_by = (qs.get("sort") or ["updated"])[0]
+            res = fbot.list_team_dna_records(search=q, source=src, limit=lim, sort_by=sort_by)
             self._send_json(200, {"ok": True, **res})
             return
         if route_path == "/api/bot/status":
