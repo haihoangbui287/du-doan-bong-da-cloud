@@ -2285,6 +2285,14 @@ def build_ui_html():
       <div class="kpi"><div class="kl">Đang chờ kết quả</div><div class="kv" id="pfOverallPending">0</div></div>
     </div>
 
+    <div class="row" style="justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+      <div style="font-size:12px;color:var(--muted);" id="pfScopeHint">Đang xem: <b>Chỉ kèo BET ≥ 8.0</b> (khớp 100% KPI tổng quan ở trên).</div>
+      <select id="pfScopeSelect" style="width:310px;max-width:100%;" onchange="renderPerfBreakdown(lastBreakdown)">
+        <option value="bet" selected>🎯 Chỉ kèo BET ≥ 8.0 (Khớp KPI chuẩn)</option>
+        <option value="all">📊 Tất cả trận đã chấm (gồm theo dõi / &lt; 8.0)</option>
+      </select>
+    </div>
+
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;margin-top:14px;">
       <div>
         <h3 style="margin:0 0 6px;font-size:14px;color:var(--blue);">🎯 Theo thang điểm tin cậy</h3>
@@ -2330,26 +2338,11 @@ def build_ui_html():
       </div>
     </div>
 
-    <div style="margin-top:14px;">
-      <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-        <h3 style="margin:0;font-size:14px;color:var(--blue);">🏆 Theo từng giải đấu</h3>
-        <input id="pfLeagueSearch" type="text" style="width:240px;max-width:100%;" placeholder="Lọc tên giải đấu..." oninput="renderPerfBreakdown(lastBreakdown)" />
-      </div>
-      <div class="table-box" style="max-height:420px;">
-        <table>
-          <thead>
-            <tr><th>Giải đấu</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>Winrate</th><th>PnL (u)</th></tr>
-          </thead>
-          <tbody id="pfLeagueBody"></tbody>
-        </table>
-      </div>
-    </div>
-
     <div style="margin-top:16px;">
       <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
-        <h3 style="margin:0;font-size:14px;color:#fbbf24;">🎯 Chi tiết Thắng / Thua theo Giải đấu × Thang điểm</h3>
-        <div class="row" style="gap:8px;">
-          <input id="pfLgScSearch" type="text" style="width:210px;max-width:100%;" placeholder="Lọc tên giải đấu..." oninput="renderPerfBreakdown(lastBreakdown)" />
+        <h3 style="margin:0;font-size:14px;color:#fbbf24;">🏆 Hiệu suất theo Giải đấu × Thang điểm (Gộp gọn theo giải)</h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap;">
+          <input id="pfLgScSearch" type="text" style="width:220px;max-width:100%;" placeholder="Lọc tên giải đấu (không dấu ok)..." oninput="renderPerfBreakdown(lastBreakdown)" />
           <select id="pfLgScBand" style="width:170px;" onchange="renderPerfBreakdown(lastBreakdown)">
             <option value="">Tất cả thang điểm</option>
             <option value="9,0 trở lên">9,0 trở lên</option>
@@ -2362,7 +2355,7 @@ def build_ui_html():
           </select>
         </div>
       </div>
-      <div class="table-box" style="max-height:460px;">
+      <div class="table-box" style="max-height:520px;">
         <table>
           <thead>
             <tr><th>Giải đấu</th><th>Thang điểm</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>AH (W-L)</th><th>T/X (W-L)</th><th>Winrate</th><th>PnL (u)</th></tr>
@@ -2856,8 +2849,19 @@ function renderPerfBreakdown(bd) {{
     pillP.textContent = `${{Number(ov.win_rate_pct || 0).toFixed(1)}}%`;
   }}
 
-  _renderAggRows('pfScoreBody', bd.by_score || []);
-  _renderAggRows('pfMarketBody', bd.by_market || []);
+  const scopeVal = ((document.getElementById('pfScopeSelect') || {{}}).value || 'bet');
+  const sc = (bd.scopes && bd.scopes[scopeVal]) ? bd.scopes[scopeVal] : bd;
+  const hintEl = document.getElementById('pfScopeHint');
+  if (hintEl) {{
+    hintEl.innerHTML = scopeVal === 'bet'
+      ? `Đang xem: <b>Chỉ kèo BET ≥ 8.0</b> (khớp 100% KPI tổng quan: <b>${{ov.graded || 0}}</b> kèo).`
+      : `Đang xem: <b>Tất cả trận đã chấm</b> (gồm cả <b>${{ov.tracked_under8 || 0}}</b> kèo theo dõi / &lt; 8.0).`;
+  }}
+
+  const betOnlyBands = new Set(['9,0 trở lên', '8,5 – 8,9', '8,0 – 8,4']);
+  const scoreRows = (sc.by_score || []).filter(r => scopeVal !== 'bet' || betOnlyBands.has(r.label));
+  _renderAggRows('pfScoreBody', scoreRows);
+  _renderAggRows('pfMarketBody', sc.by_market || []);
 
   const tbSM = document.getElementById('pfScoreMarketBody');
   if (tbSM) {{
@@ -2878,7 +2882,7 @@ function renderPerfBreakdown(bd) {{
       const p = Number(b.pnl_units || 0);
       return p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1');
     }};
-    for (const row of (bd.by_score_market || [])) {{
+    for (const row of (sc.by_score_market || []).filter(r => scopeVal !== 'bet' || betOnlyBands.has(r.label))) {{
       const ah = row.ah || {{}}, ou = row.ou || {{}};
       const tr = document.createElement('tr');
       tr.innerHTML = `
@@ -2893,40 +2897,56 @@ function renderPerfBreakdown(bd) {{
       tbSM.appendChild(tr);
     }}
   }}
-  const q = ((document.getElementById('pfLeagueSearch') || {{}}).value || '').trim().toLowerCase();
-  const lgs = (bd.by_league || []).filter(x => !q || String(x.label || '').toLowerCase().includes(q));
-  _renderAggRows('pfLeagueBody', lgs);
 
-  const q2 = ((document.getElementById('pfLgScSearch') || {{}}).value || '').trim().toLowerCase();
+  const _normTxt = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  const q2 = _normTxt(((document.getElementById('pfLgScSearch') || {{}}).value || '').trim());
   const b2 = ((document.getElementById('pfLgScBand') || {{}}).value || '').trim();
-  const lsRows = (bd.by_league_score || []).filter(x => (!q2 || String(x.league || '').toLowerCase().includes(q2)) && (!b2 || String(x.score_band || '') === b2));
+  const _esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const _mkLSRow = (firstCellHtml, bandLabel, bandStyle, r, isGroupHead) => {{
+    const p = Number(r.pnl_units || 0);
+    const wr = Number(r.win_rate_pct || 0);
+    const ahW = Number(r.ah_wins || 0), ahL = Number(r.ah_losses || 0), ahG = Number(r.ah_graded || 0);
+    const ouW = Number(r.ou_wins || 0), ouL = Number(r.ou_losses || 0), ouG = Number(r.ou_graded || 0);
+    const tr = document.createElement('tr');
+    if (isGroupHead) tr.style.background = 'rgba(30,41,59,0.55)';
+    tr.innerHTML = `
+      <td>${{firstCellHtml}}</td>
+      <td style="white-space:nowrap;${{bandStyle}}">${{_esc(bandLabel)}}</td>
+      <td>${{r.graded || 0}}</td>
+      <td style="color:#86efac;font-weight:700;">${{r.wins || 0}}</td>
+      <td style="color:#fca5a5;">${{r.losses || 0}}</td>
+      <td>${{r.pushes || 0}}</td>
+      <td style="white-space:nowrap;color:${{ahG ? (ahW >= ahL ? '#93c5fd' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ahG ? `${{ahW}}W-${{ahL}}L` : '—'}}</td>
+      <td style="white-space:nowrap;color:${{ouG ? (ouW >= ouL ? '#86efac' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ouG ? `${{ouW}}W-${{ouL}}L` : '—'}}</td>
+      <td style="color:${{wr >= 55 ? '#86efac' : (wr >= 48 ? '#fde68a' : '#fca5a5')}};font-weight:600;">${{wr.toFixed(1)}}%</td>
+      <td style="color:${{p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1')}};font-weight:600;">${{p >= 0 ? '+' : ''}}${{p.toFixed(2)}}u</td>
+    `;
+    return tr;
+  }};
+
   const tbLS = document.getElementById('pfLeagueScoreBody');
   if (tbLS) {{
     tbLS.innerHTML = '';
-    if (!lsRows.length) {{
-      tbLS.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:12px;">Chưa có dữ liệu phù hợp bộ lọc.</td></tr>';
-    }} else {{
-      const _esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      for (const r of lsRows) {{
-        const p = Number(r.pnl_units || 0);
-        const wr = Number(r.win_rate_pct || 0);
-        const ahW = Number(r.ah_wins || 0), ahL = Number(r.ah_losses || 0), ahG = Number(r.ah_graded || 0);
-        const ouW = Number(r.ou_wins || 0), ouL = Number(r.ou_losses || 0), ouG = Number(r.ou_graded || 0);
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td><b>${{_esc(r.league || '')}}</b></td>
-          <td style="white-space:nowrap;color:#fbbf24;font-weight:600;">${{_esc(r.score_band || '')}}</td>
-          <td>${{r.graded || 0}}</td>
-          <td style="color:#86efac;font-weight:700;">${{r.wins || 0}}</td>
-          <td style="color:#fca5a5;">${{r.losses || 0}}</td>
-          <td>${{r.pushes || 0}}</td>
-          <td style="white-space:nowrap;color:${{ahG ? (ahW >= ahL ? '#93c5fd' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ahG ? `${{ahW}}W-${{ahL}}L` : '—'}}</td>
-          <td style="white-space:nowrap;color:${{ouG ? (ouW >= ouL ? '#86efac' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ouG ? `${{ouW}}W-${{ouL}}L` : '—'}}</td>
-          <td style="color:${{wr >= 55 ? '#86efac' : (wr >= 48 ? '#fde68a' : '#fca5a5')}};font-weight:600;">${{wr.toFixed(1)}}%</td>
-          <td style="color:${{p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1')}};font-weight:600;">${{p >= 0 ? '+' : ''}}${{p.toFixed(2)}}u</td>
-        `;
-        tbLS.appendChild(tr);
+    const grouped = (sc.by_league_grouped || []).filter(g => !q2 || _normTxt(g.league).includes(q2));
+    let rendered = 0;
+    for (const g of grouped) {{
+      const bands = (g.bands || []).filter(b => !b2 || b.score_band === b2);
+      if (!bands.length) continue;
+      if (b2 || bands.length === 1) {{
+        const b = bands[0];
+        tbLS.appendChild(_mkLSRow(`<b>${{_esc(g.league)}}</b>`, b.score_band, 'color:#fbbf24;font-weight:600;', b, false));
+        rendered++;
+      }} else {{
+        tbLS.appendChild(_mkLSRow(`<b>${{_esc(g.league)}}</b>`, `Tổng (${{bands.length}} mốc)`, 'color:#93c5fd;font-weight:700;', g.total || {{}}, true));
+        rendered++;
+        for (const b of bands) {{
+          tbLS.appendChild(_mkLSRow('<span style="color:#64748b;padding-left:14px;">↳</span>', b.score_band, 'color:#fbbf24;font-weight:600;', b, false));
+          rendered++;
+        }}
       }}
+    }}
+    if (!rendered) {{
+      tbLS.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:12px;">Chưa có dữ liệu phù hợp bộ lọc.</td></tr>';
     }}
   }}
 }}

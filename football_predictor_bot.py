@@ -164,51 +164,65 @@ _TEAM_ALIAS_MAP = {
     "giao huu": "",
 }
 
-# Bảng chuẩn hóa tên giải đấu về mã ESPN/PitchQuant thống nhất (tránh phân mảnh Championship vs ENG-Championship)
+# Bảng chuẩn hóa tên giải đấu về mã ESPN/PitchQuant thống nhất (quy tắc cụ thể đặt TRƯỚC quy tắc chung)
 _LEAGUE_CANON_RULES = [
     (("championship", "hang nhat anh"), "ENG-Championship"),
-    (("premier league", "ngoai hang anh"), "ENG-Premier League"),
+    (("eng-premier league", "english premier league", "ngoai hang anh"), "ENG-Premier League"),
     (("league one", "hang nhi anh"), "ENG-League One"),
     (("league two", "hang tu anh"), "ENG-League Two"),
+    (("giai bong da sieu cap u21 anh 2", "u21 anh"), "Anh - U21 Premier League 2"),
+    (("giai bong da hang nhat mien nam nuoc anh", "hang nhat nam anh"), "Anh - Hạng Nhất Nam"),
     (("2. bundesliga", "ger-2. bundesliga", "hang hai duc"), "GER-2. Bundesliga"),
     (("frauen bundesliga", "nu duc"), "GER-Frauen Bundesliga"),
     (("bundesliga",), "GER-Bundesliga"),
     (("serie b", "hang nhi y"), "ITA-Serie B"),
     (("serie a", "vdqg y"), "ITA-Serie A"),
-    (("la liga 2", "segunda"), "ESP-La Liga 2"),
-    (("spain td", "hang tu tay ban nha"), "ESP-Tercera Division"),
-    (("rfef tay ban nha", "la liga royal spanish"), "ESP-Segunda RFEF"),
+    (("rfef tay ban nha", "la liga royal spanish", "segunda rfef"), "ESP-Segunda RFEF"),
+    (("spain td", "hang tu tay ban nha", "hang 4 tay ban nha"), "ESP-Tercera Division"),
+    (("la liga 2", "segunda", "hang nhi tay ban nha"), "ESP-La Liga 2"),
     (("la liga",), "ESP-La Liga"),
     (("division 1 feminine", "nu phap"), "FRA-Division 1 Feminine"),
     (("coupe de france", "cup bong da phap"), "FRA-Coupe de France"),
     (("national 2 phap", "championnat national 2"), "FRA-National 2"),
+    (("algeria", "alg-"), "ALG-Ligue 1"),
     (("ligue 2", "hang nhi phap"), "FRA-Ligue 2"),
     (("ligue 1", "vdqg phap"), "FRA-Ligue 1"),
     (("thuy si", "swiss super league", "sui-"), "SUI-Super League"),
     (("j-league", "j.league", "j1", "vdqg nhat ban", "quoc gia nhat ban"), "JPN-J1 League"),
     (("k-league", "k league", "han quoc"), "KOR-K League 1"),
+    (("hang nhat quoc gia viet nam", "hang nhat qg viet nam", "giai hang nhat viet nam"), "VNM-V.League 2"),
     (("v.league", "v-league", "quoc gia viet nam", "vdqg viet nam"), "VNM-V.League 1"),
-    (("hang nhat quoc gia viet nam",), "VNM-V.League 2"),
     (("tho nhi ky", "super lig", "süper lig", "tur-"), "TUR-Super Lig"),
     (("scotland", "scottish", "sco-"), "SCO-Premiership"),
     (("a-league", "quoc gia uc", "aus-"), "AUS-A-League"),
-    (("sieu giai dau hy lap 2", "hy lap 2"), "GRE-Super League 2"),
+    (("sieu giai dau hy lap 2", "hy lap 2", "super league 2"), "GRE-Super League 2"),
     (("hy lap", "greece", "gre-"), "GRE-Super League"),
-    (("algeria", "alg-"), "ALG-Ligue 1"),
+    (("liga 2 indonesia", "idn-liga 2"), "IDN-Liga 2"),
     (("liga 1 indonesia", "idn-"), "IDN-Liga 1"),
-    (("liga 2 indonesia",), "IDN-Liga 2"),
     (("romania", "rou-"), "ROU-Liga 1"),
     (("na uy", "eliteserien", "nor-"), "NOR-Eliteserien"),
-    (("hang nhat a rap xe ut",), "KSA-Division 1"),
+    (("hang nhat a rap xe ut", "ksa-division 1"), "KSA-Division 1"),
     (("a rap xe ut", "a-rap xe-ut", "ksa-"), "KSA-Pro League"),
     (("hang nhi israel",), "ISR-Liga Leumit"),
     (("hang ba israel", "liga alef"), "ISR-Liga Alef"),
     (("hang c israel",), "ISR-Liga Bet"),
     (("hang hai uae",), "UAE-Division 1"),
-    (("cao cap wales",), "WAL-Cymru Premier"),
+    (("giai bong da vo dich wales", "cao cap wales"), "WAL-Cymru Premier"),
     (("du bi bac ireland",), "NIR-Reserve League"),
     (("campionato primavera 2",), "ITA-Primavera 2"),
+    (("giai hang 2 ai cap",), "Ai Cập - Hạng 2"),
+    (("giai ngoai hang ai cap",), "Ai Cập - Ngoại hạng"),
+    (("giai bong da vo dich quoc gia bo dao nha", "giai vdqg bo dao nha", "primeira liga"), "Bồ Đào Nha - Primeira Liga"),
+    (("giai hang hai bo dao nha", "hang hai bo dao nha", "hang nhi bo dao nha"), "Bồ Đào Nha - Hạng 2"),
+    (("u23 bo dao nha",), "Bồ Đào Nha - U23"),
+    (("giai bong da nu cao cap mexico",), "Mexico - Liga MX Nữ"),
+    (("sieu giai dau bong da nu bi", "bong da nu bi"), "Bỉ - VĐQG Nữ"),
+    (("giai vdqg kuwait", "vdqg kuwait"), "Kuwait - VĐQG"),
+    (("giai bong da hang nhat angola", "giai hang nhat angola"), "Angola - Hạng Nhất"),
+    (("giai vo dich malaysia",), "Malaysia - Super League"),
 ]
+
+_CANON_LEAGUE_TARGETS = {canon for _, canon in _LEAGUE_CANON_RULES}
 
 SYNCED_JOURNAL_LEDGER_FILE = os.path.join(BASE_DIR, "synced_journal_keys.json")
 
@@ -252,14 +266,23 @@ def canonicalize_league_name(raw_league):
     s = str(raw_league or "").strip()
     if not s:
         return "UNKNOWN"
-    low = s.lower()
+    # Cắt hậu tố vòng đấu / giai đoạn (VD: " - Vòng 17", " - Round 12", " - League", " - Apertura Semifinals")
+    s_clean = re.sub(
+        r"\s*[-–]\s*(?:vòng\s*\d+|round\s*\d+|league|apertura\b.*|clausura\b.*)$",
+        "",
+        s,
+        flags=re.I,
+    ).strip() or s
+    if s_clean in _CANON_LEAGUE_TARGETS:
+        return s_clean
+    low = s_clean.lower()
     low_ascii = _strip_accents(low)
     for kws, canon in _LEAGUE_CANON_RULES:
         for kw in kws:
             kw_ascii = _strip_accents(kw.lower())
             if kw in low or kw_ascii in low_ascii:
                 return canon
-    return s
+    return s_clean
 
 
 def build_match_key(match_date, home_team, away_team, market_type=""):
@@ -2267,9 +2290,10 @@ def record_bot_predictions(picks, source=""):
                 # Nếu trận đã có trong hôm nay:
                 # - Nếu chưa đá (PENDING / WATCH_LIVE): đồng bộ lại điểm, Edge, Odds, Kelly mới nhất để thẻ trên & bảng dưới luôn khớp 100%
                 # - Nếu đã chấm xong (WIN/LOSS/...): bỏ qua không ghi đè lịch sử
+                yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
                 existing_rows = conn.execute(
-                    "SELECT pred_id, home_team, away_team, status, keo_chinh, source FROM bot_predictions WHERE match_date=?",
-                    (today,),
+                    "SELECT pred_id, home_team, away_team, status, keo_chinh, source FROM bot_predictions WHERE match_date IN (?, ?) ORDER BY pred_id DESC",
+                    (today, yesterday),
                 ).fetchall()
                 matched_ex = next(
                     (
@@ -3207,34 +3231,6 @@ def get_bot_performance_breakdown():
     overall["pending"] = pending_cnt
     overall["tracked_under8"] = len(graded_rows) - len(eligible_overall_rows)
 
-    score_tiers = [
-        ("9,0 trở lên", [r for r in graded_rows if float(r.get("diem_tin_cay") or 0) >= 9.0]),
-        ("8,5 – 8,9", [r for r in graded_rows if 8.5 <= float(r.get("diem_tin_cay") or 0) < 9.0]),
-        ("8,0 – 8,4", [r for r in graded_rows if 8.0 <= float(r.get("diem_tin_cay") or 0) < 8.5]),
-        ("7,5 – 7,9", [r for r in graded_rows if 7.5 <= float(r.get("diem_tin_cay") or 0) < 8.0]),
-        ("7,0 – 7,4", [r for r in graded_rows if 7.0 <= float(r.get("diem_tin_cay") or 0) < 7.5]),
-        ("6,5 – 6,9", [r for r in graded_rows if 6.5 <= float(r.get("diem_tin_cay") or 0) < 7.0]),
-        ("Dưới 6,5", [r for r in graded_rows if float(r.get("diem_tin_cay") or 0) < 6.5]),
-    ]
-    by_score = [{"label": lbl, **_agg_bucket(rs)} for lbl, rs in score_tiers]
-
-    market_buckets = {}
-    for r in graded_rows:
-        mt = _classify_market_type(r.get("keo_chinh"))
-        market_buckets.setdefault(mt, []).append(r)
-    market_order = ["Handicap (Châu Á)", "Tài Xỉu bàn thắng (O/U)", "BTTS (Hai đội ghi bàn)", "Phạt góc", "1X2 / Khác"]
-    by_market = []
-    for mt in market_order:
-        if mt in market_buckets:
-            by_market.append({"label": mt, **_agg_bucket(market_buckets[mt])})
-
-    league_buckets = {}
-    for r in graded_rows:
-        lg = canonicalize_league_name(r.get("giai_dau") or "Chưa rõ giải")
-        league_buckets.setdefault(lg, []).append(r)
-    by_league = [{"label": lg, **_agg_bucket(rs)} for lg, rs in league_buckets.items()]
-    by_league.sort(key=lambda x: (-x["graded"], -x["pnl_units"], x["label"]))
-
     def _score_band_label(sc_val):
         try:
             sc = float(sc_val or 0)
@@ -3254,6 +3250,10 @@ def get_bot_performance_breakdown():
             return "6,5 – 6,9"
         return "Dưới 6,5"
 
+    band_order = ["9,0 trở lên", "8,5 – 8,9", "8,0 – 8,4", "7,5 – 7,9", "7,0 – 7,4", "6,5 – 6,9", "Dưới 6,5"]
+    band_rank = {lbl: i for i, lbl in enumerate(band_order)}
+    market_order = ["Handicap (Châu Á)", "Tài Xỉu bàn thắng (O/U)", "BTTS (Hai đội ghi bàn)", "Phạt góc", "1X2 / Khác"]
+
     def _agg_ls_bucket(rs):
         base = _agg_bucket(rs)
         ah_rs = [x for x in rs if _classify_market_type(x.get("keo_chinh")) == "Handicap (Châu Á)"]
@@ -3272,34 +3272,84 @@ def get_bot_performance_breakdown():
         })
         return base
 
-    lg_sc_buckets = {}
-    for r in graded_rows:
-        lg = canonicalize_league_name(r.get("giai_dau") or "Chưa rõ giải")
-        sb = _score_band_label(r.get("diem_tin_cay"))
-        lg_sc_buckets.setdefault((lg, sb), []).append(r)
-    by_league_score = [
-        {"league": lg, "score_band": sb, **_agg_ls_bucket(rs)}
-        for (lg, sb), rs in lg_sc_buckets.items()
-    ]
-    by_league_score.sort(key=lambda x: (-x["wins"], -x["graded"], -x["pnl_units"], x["league"], x["score_band"]))
+    def _build_scope_breakdown(src_rows):
+        score_tiers = [
+            ("9,0 trở lên", [r for r in src_rows if float(r.get("diem_tin_cay") or 0) >= 9.0]),
+            ("8,5 – 8,9", [r for r in src_rows if 8.5 <= float(r.get("diem_tin_cay") or 0) < 9.0]),
+            ("8,0 – 8,4", [r for r in src_rows if 8.0 <= float(r.get("diem_tin_cay") or 0) < 8.5]),
+            ("7,5 – 7,9", [r for r in src_rows if 7.5 <= float(r.get("diem_tin_cay") or 0) < 8.0]),
+            ("7,0 – 7,4", [r for r in src_rows if 7.0 <= float(r.get("diem_tin_cay") or 0) < 7.5]),
+            ("6,5 – 6,9", [r for r in src_rows if 6.5 <= float(r.get("diem_tin_cay") or 0) < 7.0]),
+            ("Dưới 6,5", [r for r in src_rows if float(r.get("diem_tin_cay") or 0) < 6.5]),
+        ]
+        s_by_score = [{"label": lbl, **_agg_bucket(rs)} for lbl, rs in score_tiers]
 
-    by_score_market = []
-    for lbl, rs in score_tiers:
-        ah_rs = [x for x in rs if _classify_market_type(x.get("keo_chinh")) == "Handicap (Châu Á)"]
-        ou_rs = [x for x in rs if _classify_market_type(x.get("keo_chinh")) == "Tài Xỉu bàn thắng (O/U)"]
-        by_score_market.append({
-            "label": lbl,
-            "ah": _agg_bucket(ah_rs),
-            "ou": _agg_bucket(ou_rs),
-        })
+        market_buckets = {}
+        for r in src_rows:
+            mt = _classify_market_type(r.get("keo_chinh"))
+            market_buckets.setdefault(mt, []).append(r)
+        s_by_market = [{"label": mt, **_agg_bucket(market_buckets[mt])} for mt in market_order if mt in market_buckets]
+
+        s_by_score_market = []
+        for lbl, rs in score_tiers:
+            ah_rs = [x for x in rs if _classify_market_type(x.get("keo_chinh")) == "Handicap (Châu Á)"]
+            ou_rs = [x for x in rs if _classify_market_type(x.get("keo_chinh")) == "Tài Xỉu bàn thắng (O/U)"]
+            s_by_score_market.append({"label": lbl, "ah": _agg_bucket(ah_rs), "ou": _agg_bucket(ou_rs)})
+
+        league_buckets = {}
+        lg_sc_buckets = {}
+        for r in src_rows:
+            lg = canonicalize_league_name(r.get("giai_dau") or "Chưa rõ giải")
+            sb = _score_band_label(r.get("diem_tin_cay"))
+            league_buckets.setdefault(lg, []).append(r)
+            lg_sc_buckets.setdefault((lg, sb), []).append(r)
+
+        s_by_league = [{"label": lg, **_agg_bucket(rs)} for lg, rs in league_buckets.items()]
+        s_by_league.sort(key=lambda x: (-x["graded"], -x["pnl_units"], x["label"]))
+
+        s_by_league_score = [
+            {"league": lg, "score_band": sb, **_agg_ls_bucket(rs)}
+            for (lg, sb), rs in lg_sc_buckets.items()
+        ]
+        s_by_league_score.sort(
+            key=lambda x: (
+                -league_buckets.get(x["league"], []).__len__(),
+                x["league"].lower(),
+                band_rank.get(x["score_band"], 99),
+            )
+        )
+
+        grouped_map = {}
+        for item in s_by_league_score:
+            grouped_map.setdefault(item["league"], []).append({k: v for k, v in item.items() if k != "league"})
+        s_by_league_grouped = [
+            {
+                "league": lg,
+                "total": _agg_ls_bucket(league_buckets[lg]),
+                "bands": sorted(grouped_map.get(lg, []), key=lambda b: band_rank.get(b["score_band"], 99)),
+            }
+            for lg in [x["label"] for x in s_by_league]
+        ]
+
+        return {
+            "by_score": s_by_score,
+            "by_market": s_by_market,
+            "by_score_market": s_by_score_market,
+            "by_league": s_by_league,
+            "by_league_score": s_by_league_score,
+            "by_league_grouped": s_by_league_grouped,
+        }
+
+    bet_scope = _build_scope_breakdown(eligible_overall_rows)
+    all_scope = _build_scope_breakdown(graded_rows)
 
     return {
         "overall": overall,
-        "by_score": by_score,
-        "by_market": by_market,
-        "by_score_market": by_score_market,
-        "by_league": by_league[:40],
-        "by_league_score": by_league_score,
+        **all_scope,
+        "scopes": {
+            "bet": bet_scope,
+            "all": all_scope,
+        },
     }
 
 
