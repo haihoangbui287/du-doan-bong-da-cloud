@@ -120,11 +120,29 @@ LEAGUE_DNA_GROUPS = [
 ]
 
 
+_LATIN_TRANSLIT = str.maketrans({
+    "đ": "d", "Đ": "D",
+    "ø": "o", "Ø": "O",
+    "ł": "l", "Ł": "L",
+    "ı": "i", "İ": "I",
+    "ß": "ss",
+    "æ": "ae", "Æ": "AE",
+    "œ": "oe", "Œ": "OE",
+})
+
+
 def _strip_accents(text):
-    s = str(text or "")
-    s = s.replace("đ", "d").replace("Đ", "D")
+    s = str(text or "").translate(_LATIN_TRANSLIT)
     nf = unicodedata.normalize("NFD", s)
     return "".join(ch for ch in nf if unicodedata.category(ch) != "Mn")
+
+
+def _collapse_dotted_abbr(s):
+    """Gộp chữ viết tắt có dấu chấm (F.C. -> fc, S.S. -> ss, U.S. -> us, St.- -> saint )."""
+    out = str(s or "")
+    out = re.sub(r"\b([a-z])\.([a-z])\.(?:([a-z])\.)?", lambda m: "".join(g for g in m.groups() if g), out)
+    out = re.sub(r"\bst\.[\s\-]*", "saint ", out)
+    return out
 
 
 # Bảng chuẩn hóa tên đội bị dịch máy từ AiScore tiếng Việt → tên gốc tiếng Anh (ESPN/Flashscore/Sofascore)
@@ -161,6 +179,12 @@ _TEAM_ALIAS_MAP = {
     "nu sampaio correa": "Sampaio Correa Women",
     "khu bao ton linfield": "Linfield Reserves",
     "khu bao ton dungannon swifts": "Dungannon Swifts Reserves",
+    "kifisias": "Kifisia",
+    "clermont foot 63": "Clermont Foot",
+    "union st gilloise": "Union Saint-Gilloise",
+    "hamburg sv": "Hamburger SV",
+    "real sociedad ii": "Real Sociedad B",
+    "sporting": "Sporting CP",
     "giao huu": "",
 }
 
@@ -357,11 +381,28 @@ def _save_synced_journal_keys(keys_set):
         pass
 
 
+_TEAM_STOPWORDS = {
+    "clb", "fc", "cf", "ac", "sc", "fk", "sk", "nk", "bk", "cd", "ud", "sd",
+    "rc", "us", "as", "ss", "afc", "cfc", "rfc", "sfc", "club", "de", "la",
+    "the", "ksv", "vfb", "vfl", "tsv", "fsv", "tsg", "bsc", "sv",
+    "jk", "bc", "osc", "spvgg", "sg", "cp", "ogc", "rcd", "kv", "krc", "rsc",
+    "gnk", "hnk", "pfk", "pfc", "el", "al",
+}
+
+
 def normalize_team_name(name):
-    s = _strip_accents(name).lower().strip()
+    s = _collapse_dotted_abbr(_strip_accents(name).lower().strip())
     s = re.sub(r"\([^)]*\)", " ", s)
     s = re.sub(r"[^a-z0-9\s]", " ", s)
-    tokens = [t for t in s.split() if t not in {"clb", "fc", "cf", "ac", "sc", "fk", "sk", "nk", "bk", "cd", "ud", "sd", "rc", "us", "as", "ss", "afc", "cfc", "club", "de", "la", "the", "ksv", "vfb", "vfl", "tsv", "fsv", "tsg", "bsc", "sv"}]
+    # Chuẩn hóa hậu tố "nu" / "phu nu" -> "women" để Arsenal Nữ === Arsenal Women
+    s = re.sub(r"\bphu\s+nu\b", "women", s)
+    tokens = []
+    for t in s.split():
+        if t in _TEAM_STOPWORDS:
+            continue
+        if t in ("nu", "woman"):
+            t = "women"
+        tokens.append(t)
     return " ".join(tokens).strip()
 
 
@@ -1996,20 +2037,43 @@ def persist_warehouse_to_db(warehouse):
         conn = _get_db_conn()
         try:
             for r in (warehouse.get("dna_curated") or []):
-                name = str(r.get("Tên Đội Bóng") or "").strip()
+                name_raw = str(r.get("Tên Đội Bóng") or "").strip()
                 g_dna = str(r.get("ADN Bàn Thắng & Nhịp Độ Hiệp Đấu (Goal & Tempo DNA)") or "").strip()
                 c_dna = str(r.get("ADN Phạt Góc (Corner DNA)") or "").strip()
-                if _is_non_team_tactic_row(name, g_dna, c_dna):
+                if _is_non_team_tactic_row(name_raw, g_dna, c_dna):
                     continue
+                name = canonicalize_team_name(name_raw)
                 norm = normalize_team_name(name)
                 if not norm:
                     continue
-                # Nếu đội đã có bản 'bot_accumulated' thì giữ 1 bản ghi duy nhất (chỉ bổ sung nếu thiếu trường)
-                ex_bot = conn.execute(
-                    "SELECT handicap_dna, goal_tempo_dna, corner_dna, next_match_rule, evidence_log FROM team_dna WHERE norm_name=? AND source='bot_accumulated'",
+                lg_canon = canonicalize_league_name(str(r.get("Giải Đấu") or "").strip())
+                h_dna = str(r.get("ADN Kèo Chấp (Handicap DNA)") or "").strip()
+                rule_dna = str(r.get("Kim Chỉ Nam Lần Tới (Kèo Nên Đánh & Kèo Cần Tránh)") or "").strip()
+                ev_dna = str(r.get("Trận Đấu Đã Kiểm Chứng & Kết Quả Chi Tiết (FT, HT, Góc, Thẻ/Diễn biến)") or "").strip()[:500]
+                # Giữ đúng 1 bản ghi duy nhất theo norm_name (nếu đã có curated hoặc bot_accumulated thì gộp tại chỗ, KHÔNG tạo dòng trùng)
+                ex_any = conn.execute(
+                    "SELECT source, team_name, matches_tracked, handicap_dna, goal_tempo_dna, corner_dna, next_match_rule, evidence_log FROM team_dna WHERE norm_name=? ORDER BY CASE source WHEN 'curated' THEN 1 WHEN 'bot_accumulated' THEN 2 ELSE 3 END LIMIT 1",
                     (norm,),
                 ).fetchone()
-                if ex_bot is not None:
+                if ex_any is not None:
+                    ex_src = ex_any[0]
+                    if ex_src == "bot_accumulated":
+                        continue
+                    old_h, old_g, old_c, old_r, old_ev = ex_any[3] or "", ex_any[4] or "", ex_any[5] or "", ex_any[6] or "", ex_any[7] or ""
+                    pick_h = h_dna if len(h_dna) >= len(old_h) else old_h
+                    pick_g = g_dna if len(g_dna) >= len(old_g) else old_g
+                    pick_c = c_dna if (c_dna and "chưa có dữ liệu góc" not in c_dna.lower() and (len(c_dna) >= len(old_c) or "chưa có dữ liệu góc" in old_c.lower())) else old_c
+                    pick_r = rule_dna if len(rule_dna) >= len(old_r) else old_r
+                    merged_ev = old_ev
+                    if ev_dna and ev_dna[:40] not in old_ev:
+                        merged_ev = (ev_dna + ("\n" + old_ev if old_ev else ""))[:1200]
+                    conn.execute(
+                        """UPDATE team_dna
+                           SET league=COALESCE(NULLIF(?, ''), league),
+                               handicap_dna=?, goal_tempo_dna=?, corner_dna=?, next_match_rule=?, evidence_log=?, updated_at=?
+                           WHERE norm_name=? AND source=?""",
+                        (lg_canon, pick_h, pick_g, pick_c, pick_r, merged_ev, now_str, norm, ex_src),
+                    )
                     continue
                 conn.execute(
                     """INSERT INTO team_dna (norm_name, source, team_name, league, matches_tracked, handicap_dna, goal_tempo_dna, corner_dna, next_match_rule, evidence_log, updated_at)
@@ -2019,21 +2083,12 @@ def persist_warehouse_to_db(warehouse):
                          handicap_dna=excluded.handicap_dna, goal_tempo_dna=excluded.goal_tempo_dna,
                          corner_dna=excluded.corner_dna, next_match_rule=excluded.next_match_rule,
                          evidence_log=excluded.evidence_log, updated_at=excluded.updated_at""",
-                    (
-                        norm,
-                        name,
-                        str(r.get("Giải Đấu") or "").strip(),
-                        str(r.get("ADN Kèo Chấp (Handicap DNA)") or "").strip(),
-                        str(r.get("ADN Bàn Thắng & Nhịp Độ Hiệp Đấu (Goal & Tempo DNA)") or "").strip(),
-                        str(r.get("ADN Phạt Góc (Corner DNA)") or "").strip(),
-                        str(r.get("Kim Chỉ Nam Lần Tới (Kèo Nên Đánh & Kèo Cần Tránh)") or "").strip(),
-                        str(r.get("Trận Đấu Đã Kiểm Chứng & Kết Quả Chi Tiết (FT, HT, Góc, Thẻ/Diễn biến)") or "").strip()[:500],
-                        now_str,
-                    ),
+                    (norm, name, lg_canon, h_dna, g_dna, c_dna, rule_dna, ev_dna, now_str),
                 )
 
             for r in (warehouse.get("dna_auto") or []):
-                name = str(r.get("team_name") or "").strip()
+                name_raw = str(r.get("team_name") or "").strip()
+                name = canonicalize_team_name(name_raw)
                 norm = normalize_team_name(name)
                 if not norm:
                     continue
@@ -2041,10 +2096,12 @@ def persist_warehouse_to_db(warehouse):
                     mt = int(float(r.get("matches_tracked") or 1))
                 except Exception:
                     mt = 1
+                new_cor = str(r.get("corner_dna") or "").strip()
+                safe_cor = "" if "chưa có dữ liệu góc" in new_cor.lower() else new_cor
                 # Đảm bảo MỖI ĐỘI CHỈ CÓ 1 BẢN GHI DNA duy nhất:
                 # Nếu đội đã tồn tại dưới nguồn bất kỳ (bot_accumulated / curated / auto), so sánh & cập nhật tại chỗ thay vì nhân đôi
                 existing_any = conn.execute(
-                    "SELECT source, matches_tracked, updated_at FROM team_dna WHERE norm_name=? ORDER BY CASE source WHEN 'bot_accumulated' THEN 3 WHEN 'curated' THEN 2 ELSE 1 END DESC LIMIT 1",
+                    "SELECT source, matches_tracked, updated_at FROM team_dna WHERE norm_name=? ORDER BY CASE source WHEN 'curated' THEN 3 WHEN 'bot_accumulated' THEN 2 ELSE 1 END DESC LIMIT 1",
                     (norm,),
                 ).fetchone()
                 if existing_any is not None:
@@ -2066,7 +2123,7 @@ def persist_warehouse_to_db(warehouse):
                                 canonicalize_league_name(str(r.get("league") or "").strip()) if str(r.get("league") or "").strip() else "",
                                 str(r.get("handicap_dna") or "").strip(),
                                 str(r.get("goal_tempo_dna") or "").strip(),
-                                str(r.get("corner_dna") or "").strip(),
+                                safe_cor,
                                 str(r.get("next_match_rule") or "").strip(),
                                 new_upd or now_str, new_upd or now_str,
                                 norm, ex_src,
@@ -3277,7 +3334,7 @@ def match_and_grade_aiscore_web_text(raw_text, apply_changes=False, push_to_shee
 
 
 def _team_tag(name):
-    s = _strip_accents(name).lower()
+    s = _collapse_dotted_abbr(_strip_accents(name).lower())
     s_clean = re.sub(r"[^a-z0-9\s]", " ", s)
     s_clean = " ".join(s_clean.split())
     is_w = bool(re.search(r"\b(women|woman|nu|femenino|feminin|frauen|femminile|w)\b", s_clean))
