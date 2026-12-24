@@ -3963,18 +3963,34 @@ def _prune_past_ldplayer_rows(rows, max_age_min=150, grace_kickoff_min=15):
         # Kiểm tra thời gian quét (YYYY-MM-DD HH:MM)
         scanned_str = str(r.get("Thoi_Gian_Quet_VN") or "").strip()[:16]
         is_live = bool(r.get("Phut_Live") or "đang diễn ra" in st_low or "live" in st_low)
-        if scanned_str and not is_live:
+        if scanned_str:
             try:
                 sc_dt = datetime.strptime(scanned_str, "%Y-%m-%d %H:%M").replace(tzinfo=timezone(timedelta(hours=7)))
                 age_min = (now_vn - sc_dt).total_seconds() / 60.0
-                if age_min > max_age_min:
-                    continue
-                # Nếu có "(còn Xp)" thì tính đúng mốc bóng lăn = lúc quét + X phút
-                m_rem = re.search(r"còn\s*(\d+)\s*p", st_low)
-                if m_rem:
-                    ko_dt = sc_dt + timedelta(minutes=int(m_rem.group(1)))
-                    if (now_vn - ko_dt).total_seconds() / 60.0 > grace_kickoff_min:
+                if is_live:
+                    # Ước lượng phút thi đấu hiện tại để cắt ngay trận LIVE đã đá xong (~108' tính cả HT & bù giờ)
+                    ph_raw = str(r.get("Phut_Live") or "").strip().lower()
+                    cur_min = None
+                    if "ht" in ph_raw or "nghỉ" in ph_raw:
+                        cur_min = 45.0
+                    else:
+                        m_ph = re.search(r"(\d{1,3})", ph_raw)
+                        if m_ph:
+                            cur_min = float(m_ph.group(1))
+                    if cur_min is not None:
+                        if (cur_min + age_min) >= 115.0 or age_min > 125.0:
+                            continue
+                    elif age_min > 120.0:
                         continue
+                else:
+                    if age_min > max_age_min:
+                        continue
+                    # Nếu có "(còn Xp)" thì tính đúng mốc bóng lăn = lúc quét + X phút
+                    m_rem = re.search(r"còn\s*(\d+)\s*p", st_low)
+                    if m_rem:
+                        ko_dt = sc_dt + timedelta(minutes=int(m_rem.group(1)))
+                        if (now_vn - ko_dt).total_seconds() / 60.0 > grace_kickoff_min:
+                            continue
             except Exception:
                 pass
         # Nếu không có "(còn Xp)" nhưng có giờ đá HH:MM (chỉ áp cho trận sắp diễn ra)
@@ -4024,7 +4040,15 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
     is_prematch_45m = source_mode == "prematch_45m"
     is_selected = source_mode == "selected"
     merge_preserve = is_prematch_45m or is_selected
-    preserved_base_rows = list(LDPLAYER_STATE.get("rows") or []) if (merge_preserve and not is_live_tab) else []
+    raw_base_rows = list(LDPLAYER_STATE.get("rows") or []) if (merge_preserve and not is_live_tab) else []
+    if is_prematch_45m:
+        # Không giữ lẫn các trận Đang diễn ra (LIVE) cũ vào bảng quét trước 45 phút
+        preserved_base_rows = [
+            r for r in _prune_past_ldplayer_rows(raw_base_rows)
+            if not (r.get("Phut_Live") or "đang diễn ra" in str(r.get("Trang_Thai_Tran") or "").lower() or "live" in str(r.get("Trang_Thai_Tran") or "").lower())
+        ]
+    else:
+        preserved_base_rows = _prune_past_ldplayer_rows(raw_base_rows)
     existing_rows = list(LDPLAYER_STATE.get("rows") or []) if (resume and not is_live_tab) else []
     prior_count = len(existing_rows)
     live_quick = bool(is_live_tab and fast_mode)
@@ -4117,6 +4141,11 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
             return
 
         if is_prematch_45m:
+            # Nếu trong lúc mở xem trận đã kịp đá (LIVE), không giữ lẫn vào bảng Sắp diễn ra 45p
+            rows = [
+                r for r in rows
+                if not (r.get("Phut_Live") or "đang diễn ra" in str(r.get("Trang_Thai_Tran") or "").lower() or "live" in str(r.get("Trang_Thai_Tran") or "").lower())
+            ]
             PREMATCH_BACKLOG["pending"] = bool(len(rows) >= max_matches)
             for r in rows:
                 _mark_prematch_scanned(r.get("Tran_Dau"))
