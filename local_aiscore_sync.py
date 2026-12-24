@@ -2380,10 +2380,25 @@ def build_ui_html():
           </select>
         </div>
       </div>
+      <div class="row" style="gap:6px;margin-bottom:8px;flex-wrap:wrap;align-items:center;">
+        <span style="font-size:12px;color:var(--muted);">Xếp hạng giải đấu:</span>
+        <button id="pfSortGradedBtn" class="blue" style="padding:5px 10px;font-size:12px;" onclick="setPfLgSort('graded_desc')">📊 Nhiều trận</button>
+        <button id="pfSortAhBtn" class="sec" style="padding:5px 10px;font-size:12px;" onclick="setPfLgSort('ah_wins_desc')" title="Xếp hạng giải đấu đoán đúng kèo Handicap (Châu Á) nhiều nhất">🏆 Top Handicap (AH)</button>
+        <button id="pfSortOuBtn" class="sec" style="padding:5px 10px;font-size:12px;" onclick="setPfLgSort('ou_wins_desc')" title="Xếp hạng giải đấu đoán đúng kèo Tài/Xỉu bàn thắng (O/U) nhiều nhất">⚽ Top Tài/Xỉu (O/U)</button>
+        <button id="pfSortPnlBtn" class="sec" style="padding:5px 10px;font-size:12px;" onclick="setPfLgSort('pnl_desc')" title="Xếp hạng giải đấu lãi PnL cao nhất">💰 Lãi PnL cao nhất</button>
+      </div>
       <div class="table-box" style="max-height:520px;">
         <table>
           <thead>
-            <tr><th>Giải đấu</th><th>Thang điểm</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>AH (W-L)</th><th>T/X (W-L)</th><th>Winrate</th><th>PnL (u)</th></tr>
+            <tr>
+              <th>Giải đấu</th><th>Thang điểm</th>
+              <th style="cursor:pointer;white-space:nowrap;" onclick="setPfLgSort('graded_desc')" title="Xếp theo số trận đã chấm">Đã chấm ▾</th>
+              <th>Thắng</th><th>Thua</th><th>Hòa</th>
+              <th style="cursor:pointer;white-space:nowrap;" onclick="setPfLgSort('ah_wins_desc')" title="Xếp theo giải đoán đúng Handicap nhiều nhất">AH (W-L) ▾</th>
+              <th style="cursor:pointer;white-space:nowrap;" onclick="setPfLgSort('ou_wins_desc')" title="Xếp theo giải đoán đúng Tài/Xỉu bàn thắng nhiều nhất">T/X (W-L) ▾</th>
+              <th>Winrate</th>
+              <th style="cursor:pointer;white-space:nowrap;" onclick="setPfLgSort('pnl_desc')" title="Xếp theo lãi PnL cao nhất">PnL (u) ▾</th>
+            </tr>
           </thead>
           <tbody id="pfLeagueScoreBody"></tbody>
         </table>
@@ -2937,7 +2952,19 @@ function renderPerfBreakdown(bd) {{
     const p = Number(r.pnl_units || 0);
     const wr = Number(r.win_rate_pct || 0);
     const ahW = Number(r.ah_wins || 0), ahL = Number(r.ah_losses || 0), ahG = Number(r.ah_graded || 0);
+    const ahP = Math.max(0, ahG - ahW - ahL);
+    const ahPnl = Number(r.ah_pnl || 0);
+    const ahWr = (ahW + ahL) > 0 ? (ahW * 100 / (ahW + ahL)).toFixed(1) + '%' : '—';
     const ouW = Number(r.ou_wins || 0), ouL = Number(r.ou_losses || 0), ouG = Number(r.ou_graded || 0);
+    const ouP = Math.max(0, ouG - ouW - ouL);
+    const ouPnl = Number(r.ou_pnl || 0);
+    const ouWr = (ouW + ouL) > 0 ? (ouW * 100 / (ouW + ouL)).toFixed(1) + '%' : '—';
+    const ahTxt = ahG ? (`${{ahW}}W-${{ahL}}L` + (ahP > 0 ? `-${{ahP}}P` : '')) : '—';
+    const ouTxt = ouG ? (`${{ouW}}W-${{ouL}}L` + (ouP > 0 ? `-${{ouP}}P` : '')) : '—';
+    const ahTip = ahG ? `AH WR: ${{ahWr}} | AH PnL: ${{ahPnl >= 0 ? '+' : ''}}${{ahPnl.toFixed(2)}}u` : '';
+    const ouTip = ouG ? `O/U WR: ${{ouWr}} | O/U PnL: ${{ouPnl >= 0 ? '+' : ''}}${{ouPnl.toFixed(2)}}u` : '';
+    const ahBg = (pfLgSort === 'ah_wins_desc' && ahG) ? 'background:rgba(59,130,246,0.16);' : '';
+    const ouBg = (pfLgSort === 'ou_wins_desc' && ouG) ? 'background:rgba(34,197,94,0.16);' : '';
     const tr = document.createElement('tr');
     if (isGroupHead) tr.style.background = 'rgba(30,41,59,0.55)';
     tr.innerHTML = `
@@ -2947,8 +2974,8 @@ function renderPerfBreakdown(bd) {{
       <td style="color:#86efac;font-weight:700;">${{r.wins || 0}}</td>
       <td style="color:#fca5a5;">${{r.losses || 0}}</td>
       <td>${{r.pushes || 0}}</td>
-      <td style="white-space:nowrap;color:${{ahG ? (ahW >= ahL ? '#93c5fd' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ahG ? `${{ahW}}W-${{ahL}}L` : '—'}}</td>
-      <td style="white-space:nowrap;color:${{ouG ? (ouW >= ouL ? '#86efac' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ouG ? `${{ouW}}W-${{ouL}}L` : '—'}}</td>
+      <td title="${{_esc(ahTip)}}" style="white-space:nowrap;${{ahBg}}color:${{ahG ? (ahW >= ahL ? '#93c5fd' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ahTxt}}</td>
+      <td title="${{_esc(ouTip)}}" style="white-space:nowrap;${{ouBg}}color:${{ouG ? (ouW >= ouL ? '#86efac' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ouTxt}}</td>
       <td style="color:${{wr >= 55 ? '#86efac' : (wr >= 48 ? '#fde68a' : '#fca5a5')}};font-weight:600;">${{wr.toFixed(1)}}%</td>
       <td style="color:${{p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1')}};font-weight:600;">${{p >= 0 ? '+' : ''}}${{p.toFixed(2)}}u</td>
     `;
@@ -2958,11 +2985,42 @@ function renderPerfBreakdown(bd) {{
   const tbLS = document.getElementById('pfLeagueScoreBody');
   if (tbLS) {{
     tbLS.innerHTML = '';
-    const grouped = (sc.by_league_grouped || []).filter(g => !q2 || _normTxt(g.league).includes(q2));
-    let rendered = 0;
-    for (const g of grouped) {{
+    const entries = [];
+    for (const g of (sc.by_league_grouped || [])) {{
+      if (q2 && !_normTxt(g.league).includes(q2)) continue;
       const bands = (g.bands || []).filter(b => !b2 || b.score_band === b2);
       if (!bands.length) continue;
+      const m = b2 ? bands[0] : (g.total || {{}});
+      if (pfLgSort === 'ah_wins_desc' && Number(m.ah_graded || 0) <= 0) continue;
+      if (pfLgSort === 'ou_wins_desc' && Number(m.ou_graded || 0) <= 0) continue;
+      entries.push({{ g, bands, m }});
+    }}
+    const _rate = (w, l) => (w + l) > 0 ? (w / (w + l)) : -1;
+    entries.sort((a, b) => {{
+      const ma = a.m, mb = b.m;
+      if (pfLgSort === 'ah_wins_desc') {{
+        return (Number(mb.ah_wins || 0) - Number(ma.ah_wins || 0))
+          || (_rate(Number(mb.ah_wins || 0), Number(mb.ah_losses || 0)) - _rate(Number(ma.ah_wins || 0), Number(ma.ah_losses || 0)))
+          || (Number(mb.ah_pnl || 0) - Number(ma.ah_pnl || 0))
+          || (Number(mb.ah_graded || 0) - Number(ma.ah_graded || 0));
+      }}
+      if (pfLgSort === 'ou_wins_desc') {{
+        return (Number(mb.ou_wins || 0) - Number(ma.ou_wins || 0))
+          || (_rate(Number(mb.ou_wins || 0), Number(mb.ou_losses || 0)) - _rate(Number(ma.ou_wins || 0), Number(ma.ou_losses || 0)))
+          || (Number(mb.ou_pnl || 0) - Number(ma.ou_pnl || 0))
+          || (Number(mb.ou_graded || 0) - Number(ma.ou_graded || 0));
+      }}
+      if (pfLgSort === 'pnl_desc') {{
+        return (Number(mb.pnl_units || 0) - Number(ma.pnl_units || 0))
+          || (Number(mb.wins || 0) - Number(ma.wins || 0))
+          || (Number(mb.graded || 0) - Number(ma.graded || 0));
+      }}
+      return (Number(mb.graded || 0) - Number(ma.graded || 0))
+        || (Number(mb.pnl_units || 0) - Number(ma.pnl_units || 0));
+    }});
+
+    let rendered = 0;
+    for (const {{ g, bands }} of entries) {{
       if (b2 || bands.length === 1) {{
         const b = bands[0];
         tbLS.appendChild(_mkLSRow(`<b>${{_esc(g.league)}}</b>`, b.score_band, 'color:#fbbf24;font-weight:600;', b, false));
@@ -2980,6 +3038,22 @@ function renderPerfBreakdown(bd) {{
       tbLS.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:12px;">Chưa có dữ liệu phù hợp bộ lọc.</td></tr>';
     }}
   }}
+}}
+
+let pfLgSort = 'graded_desc';
+function setPfLgSort(mode) {{
+  pfLgSort = mode || 'graded_desc';
+  const map = {{
+    graded_desc: 'pfSortGradedBtn',
+    ah_wins_desc: 'pfSortAhBtn',
+    ou_wins_desc: 'pfSortOuBtn',
+    pnl_desc: 'pfSortPnlBtn',
+  }};
+  Object.entries(map).forEach(([k, id]) => {{
+    const el = document.getElementById(id);
+    if (el) el.className = (k === pfLgSort) ? 'blue' : 'sec';
+  }});
+  if (lastBreakdown) renderPerfBreakdown(lastBreakdown);
 }}
 
 async function pollBotStatus() {{
