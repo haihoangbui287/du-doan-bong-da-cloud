@@ -2271,7 +2271,7 @@ def build_ui_html():
 
       <div id="aiscoreImgDropZone" tabindex="0" style="margin-bottom:10px;padding:10px 12px;border:1.5px dashed #38bdf899;border-radius:8px;background:#0f172a;text-align:center;cursor:pointer;" onclick="document.getElementById('aiscoreWebImgInput').click()">
         <div style="font-size:12.5px;color:#7dd3fc;font-weight:600;">📸 Cách chuẩn nhất: Bấm chọn nhiều ảnh, kéo thả, hoặc bấm vào đây rồi <code>Ctrl+V</code> dán ảnh tab Finished</div>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Gemini Vision tự đọc chính xác <b>FT + HT + Góc</b> (tự nén nhẹ ảnh dưới 250KB trước khi gửi) rồi điền vào ô xem trước bên dưới.</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Gemini Vision tự đọc chính xác <b>FT + HT + Góc</b> (tự nén nhẹ ảnh dưới 250KB). <b>Không lưu ảnh lên ổ đĩa VPS</b> — xử lý trực tiếp trên RAM &amp; tự giải phóng ngay sau khi đọc.</div>
         <input type="file" id="aiscoreWebImgInput" accept="image/*" multiple style="display:none;" onchange="handleAiscoreImages(this.files)" />
       </div>
       <div id="aiscoreOcrStatus" class="status" style="display:none;margin-bottom:8px;"></div>
@@ -3199,6 +3199,12 @@ async function applyAiscoreWeb() {{
   const d = await r.json();
   _renderAiscoreWebMsg(d);
   if (d.ok && d.applied) {{
+    if ((d.matched || []).length > 0) {{
+      const ta = document.getElementById('aiscoreWebText');
+      if (ta) ta.value = '';
+      const ocrSt = document.getElementById('aiscoreOcrStatus');
+      if (ocrSt) ocrSt.style.display = 'none';
+    }}
     if (d.breakdown) renderPerfBreakdown(d.breakdown);
     await loadOpenPredictions();
     await pollBotStatus();

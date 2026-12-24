@@ -2931,27 +2931,34 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
     resp = None
     used_model = ""
     last_err = None
-    for cand_model in active_cands:
+    try:
+        for cand_model in active_cands:
+            try:
+                resp = client.models.generate_content(
+                    model=cand_model,
+                    contents=[prompt, pil_img],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.0,
+                    ),
+                )
+                used_model = cand_model
+                break
+            except Exception as ex:
+                last_err = ex
+                err_s = str(ex)
+                if ldp._is_retryable_model_error(err_s):
+                    cd = ldp._cooldown_seconds_for_error(err_s)
+                    with ldp._GEMINI_LOCK:
+                        ldp._GEMINI_MODEL_COOLDOWN[(key_sig, cand_model)] = time.time() + cd
+                    continue
+                return {"ok": False, "error": f"Lỗi Gemini Vision ({cand_model}): {ex}"}
+    finally:
         try:
-            resp = client.models.generate_content(
-                model=cand_model,
-                contents=[prompt, pil_img],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.0,
-                ),
-            )
-            used_model = cand_model
-            break
-        except Exception as ex:
-            last_err = ex
-            err_s = str(ex)
-            if ldp._is_retryable_model_error(err_s):
-                cd = ldp._cooldown_seconds_for_error(err_s)
-                with ldp._GEMINI_LOCK:
-                    ldp._GEMINI_MODEL_COOLDOWN[(key_sig, cand_model)] = time.time() + cd
-                continue
-            return {"ok": False, "error": f"Lỗi Gemini Vision ({cand_model}): {ex}"}
+            pil_img.close()
+        except Exception:
+            pass
+        del pil_img, img_bytes
     if resp is None:
         return {"ok": False, "error": ldp._short_gemini_err(last_err)}
 
