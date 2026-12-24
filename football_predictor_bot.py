@@ -880,18 +880,97 @@ def sync_dna_warehouse(webapp_url=""):
     return warehouse
 
 
+def _compute_dna_stability(rec, pred_wl=(0, 0)):
+    """Tính điểm độ ổn định hồ sơ ADN (0..100) dùng chung cho cả UI Kho ADN lẫn luồng dự đoán của Bot."""
+    if not isinstance(rec, dict):
+        return 0, "Mới"
+    try:
+        mt = max(1, int(rec.get("matches_tracked") or 1))
+    except Exception:
+        mt = 1
+    pts_sample = min(45, mt * 9)
+
+    hdp_s = str(rec.get("handicap_dna") or "").strip()
+    goal_s = str(rec.get("goal_tempo_dna") or rec.get("goal_dna") or "").strip()
+    cor_s = str(rec.get("corner_dna") or "").strip()
+    rule_s = str(rec.get("next_match_rule") or rec.get("rule") or "").strip()
+    pts_4d = 0
+    if hdp_s:
+        pts_4d += 8 + (2 if len(hdp_s) >= 40 else 0)
+    if goal_s:
+        pts_4d += 8 + (2 if len(goal_s) >= 40 else 0)
+    if cor_s and "chưa có dữ liệu góc" not in cor_s.lower():
+        pts_4d += 6
+    if rule_s:
+        pts_4d += 4
+
+    src = str(rec.get("source") or rec.get("kind") or "").lower()
+    pts_ver = 10 if src == "curated" else 0
+    ev_txt = str(rec.get("evidence_log") or rec.get("evidence") or "")
+    ev_cnt = len([ln for ln in ev_txt.splitlines() if ln.strip()])
+    pts_ver += min(10, ev_cnt * 3)
+    pw, pl = (pred_wl or (0, 0))[0], (pred_wl or (0, 0))[1]
+    if pw + pl >= 2:
+        wr = pw / (pw + pl)
+        if wr >= 0.60:
+            pts_ver += 5
+        elif wr < 0.40:
+            pts_ver -= 5
+
+    stab = max(0, min(100, pts_sample + pts_4d + pts_ver))
+    if stab >= 75 and mt >= 3:
+        stab_lbl = "Rất ổn định"
+    elif stab >= 55 and mt >= 2:
+        stab_lbl = "Ổn định"
+    elif stab >= 35:
+        stab_lbl = "Trung bình"
+    else:
+        stab_lbl = "Mới"
+    return stab, stab_lbl
+
+
 def _build_dna_index(warehouse):
-    """Tạo chỉ mục tra cứu nhanh ADN từng đội (gộp cả bảng 250 đội tuyển chọn & bảng tự động)."""
+    """Tạo chỉ mục tra cứu nhanh ADN từng đội (gộp cả bảng 250 đội tuyển chọn, tự động & điểm ổn định từ SQLite)."""
     idx = {}
+    pred_stats = {}
+    try:
+        if os.path.exists(DNA_DB_FILE):
+            with _DB_LOCK:
+                conn = _get_db_conn()
+                try:
+                    for pr in conn.execute(
+                        "SELECT home_team, away_team, status FROM bot_predictions WHERE status IN ('WIN','HALF_WIN','LOSS','HALF_LOSS')"
+                    ).fetchall():
+                        is_win = pr["status"] in ("WIN", "HALF_WIN")
+                        for t_raw in (pr["home_team"], pr["away_team"]):
+                            tn = normalize_team_name(canonicalize_team_name(t_raw))
+                            if not tn:
+                                continue
+                            wl = pred_stats.setdefault(tn, [0, 0])
+                            if is_win:
+                                wl[0] += 1
+                            else:
+                                wl[1] += 1
+                finally:
+                    conn.close()
+    except Exception:
+        pred_stats = {}
 
     def _upsert(team_raw, rec):
-        norm = normalize_team_name(team_raw)
+        canon = canonicalize_team_name(team_raw)
+        norm = normalize_team_name(canon)
         if not norm:
             return
-        cur = idx.setdefault(norm, {"team_name": team_raw, "curated": None, "auto": None})
+        pw, pl = pred_stats.get(norm, [0, 0])
+        stab_sc, stab_lbl = _compute_dna_stability(rec, (pw, pl))
+        rec["stability_score"] = stab_sc
+        rec["stability_label"] = stab_lbl
+        rec["pred_wins"] = pw
+        rec["pred_losses"] = pl
+        cur = idx.setdefault(norm, {"team_name": canon or team_raw, "curated": None, "auto": None})
         if rec["kind"] == "curated":
             cur["curated"] = rec
-            cur["team_name"] = team_raw
+            cur["team_name"] = canon or team_raw
         else:
             cur["auto"] = rec
 
@@ -902,6 +981,7 @@ def _build_dna_index(warehouse):
         _upsert(name, {
             "kind": "curated",
             "league": str(r.get("Giải Đấu") or "").strip(),
+            "matches_tracked": "1",
             "evidence": str(r.get("Trận Đấu Đã Kiểm Chứng & Kết Quả Chi Tiết (FT, HT, Góc, Thẻ/Diễn biến)") or "").strip(),
             "handicap_dna": str(r.get("ADN Kèo Chấp (Handicap DNA)") or "").strip(),
             "goal_dna": str(r.get("ADN Bàn Thắng & Nhịp Độ Hiệp Đấu (Goal & Tempo DNA)") or "").strip(),
@@ -916,39 +996,31 @@ def _build_dna_index(warehouse):
         _upsert(name, {
             "kind": "auto",
             "league": str(r.get("league") or "").strip(),
-            "matches_tracked": str(r.get("matches_tracked") or "").strip(),
+            "matches_tracked": str(r.get("matches_tracked") or "1").strip(),
             "handicap_dna": str(r.get("handicap_dna") or "").strip(),
             "goal_dna": str(r.get("goal_tempo_dna") or "").strip(),
             "corner_dna": str(r.get("corner_dna") or "").strip(),
             "rule": str(r.get("next_match_rule") or "").strip(),
         })
 
-    # Kẹp thêm hồ sơ ADN tích lũy thực chiến sau các trận đã chấm từ SQLite cục bộ
+    # Kẹp thêm hồ sơ ADN tích lũy thực chiến sau các trận đã chấm từ SQLite cục bộ (ưu tiên số trận & bằng chứng mới nhất)
     for r in load_db_team_dna():
         name = str(r.get("team_name") or "").strip()
         if not name:
             continue
         src = str(r.get("source") or "")
-        if src == "bot_accumulated":
-            _upsert(name, {
-                "kind": "auto",
-                "league": str(r.get("league") or "").strip(),
-                "matches_tracked": str(r.get("matches_tracked") or "1"),
-                "handicap_dna": str(r.get("handicap_dna") or "").strip(),
-                "goal_dna": str(r.get("goal_tempo_dna") or "").strip(),
-                "corner_dna": str(r.get("corner_dna") or "").strip(),
-                "rule": str(r.get("next_match_rule") or "").strip(),
-            })
-        elif normalize_team_name(name) not in idx:
-            _upsert(name, {
-                "kind": "curated" if src == "curated" else "auto",
-                "league": str(r.get("league") or "").strip(),
-                "matches_tracked": str(r.get("matches_tracked") or "1"),
-                "handicap_dna": str(r.get("handicap_dna") or "").strip(),
-                "goal_dna": str(r.get("goal_tempo_dna") or "").strip(),
-                "corner_dna": str(r.get("corner_dna") or "").strip(),
-                "rule": str(r.get("next_match_rule") or "").strip(),
-            })
+        rec_db = {
+            "kind": "curated" if src == "curated" else "auto",
+            "league": str(r.get("league") or "").strip(),
+            "matches_tracked": str(r.get("matches_tracked") or "1"),
+            "evidence": str(r.get("evidence_log") or "").strip(),
+            "handicap_dna": str(r.get("handicap_dna") or "").strip(),
+            "goal_dna": str(r.get("goal_tempo_dna") or "").strip(),
+            "corner_dna": str(r.get("corner_dna") or "").strip(),
+            "rule": str(r.get("next_match_rule") or "").strip(),
+        }
+        if src == "bot_accumulated" or src == "curated" or normalize_team_name(canonicalize_team_name(name)) not in idx:
+            _upsert(name, rec_db)
     return idx
 
 
@@ -1017,10 +1089,36 @@ def lookup_team_dna(team_name, dna_index):
 
 def _format_team_dna_brief(dna_entry):
     if not dna_entry:
-        return "Chưa có hồ sơ ADN trong kho."
-    parts = []
+        return "Chưa có hồ sơ ADN trong kho (MẪU MỎNG — chỉ bám số liệu thị trường & phong độ 10T)."
     c = dna_entry.get("curated")
     a = dna_entry.get("auto")
+    # Lấy mức độ ổn định cao nhất giữa bản curated và auto
+    best_rec = None
+    best_score = -1
+    best_lbl = "Mới"
+    best_mt = 1
+    for rec in (c, a):
+        if not isinstance(rec, dict):
+            continue
+        if "stability_score" in rec:
+            sc, lbl = int(rec.get("stability_score") or 0), str(rec.get("stability_label") or "Mới")
+        else:
+            sc, lbl = _compute_dna_stability(rec, (int(rec.get("pred_wins") or 0), int(rec.get("pred_losses") or 0)))
+        try:
+            mt = max(1, int(rec.get("matches_tracked") or 1))
+        except Exception:
+            mt = 1
+        if sc > best_score:
+            best_score, best_lbl, best_mt, best_rec = sc, lbl, mt, rec
+
+    parts = []
+    if best_score >= 75 and best_mt >= 3:
+        parts.append(f"[Độ tin cậy ADN: Rất ổn định {best_score}/100 ({best_mt}T) — Ưu tiên bám ADN]")
+    elif best_score >= 55 and best_mt >= 2:
+        parts.append(f"[Độ tin cậy ADN: Ổn định {best_score}/100 ({best_mt}T)]")
+    else:
+        parts.append(f"[Độ tin cậy ADN: {best_lbl} {best_score}/100 ({best_mt}T) — MẪU MỎNG, CHỈ THAM KHẢO, KHÔNG DÙNG ĐỂ CÃI THỊ TRƯỜNG]")
+
     if c:
         parts.append(
             f"[ADN Tuyển Chọn - {dna_entry['team_name']}] "
@@ -1644,6 +1742,9 @@ NGUYÊN TẮC BẮT BUỘC:
    - Nếu kèo chấp (AH) ép sâu hơn (VD: 0 -> -0/0.5 hoặc -0.5/1 -> -1/1.5) nhưng odds 1X2 của cùng cửa đó lại TĂNG ngược (VD: 1.57 -> 1.62 hoặc 1.97 -> 2.20): đây là bẫy dòng tiền. TUYỆT ĐỐI KHÔNG tự tin vào kèo chấp pre-match — phải hạ xuống WATCH_LIVE hoặc chuyển sang đánh giá O/U.
 11. PHONG ĐỘ HIỆN TẠI & ODDS THỜI GIAN THỰC CAO HƠN ADN CŨ:
    - Không bám máy móc rule cứng trong kho ADN cũ nếu phong độ sân nhà/khách hiện tại đang trái ngược mạnh (VD: đối thủ thắng kèo sân nhà >= 70% hoặc chuỗi bất bại >= 5 trận). Phong độ gần đây + biến động dòng tiền thực tế luôn được ưu tiên kiểm định lại trước khi chốt kèo.
+12. TRỌNG SỐ THEO ĐỘ ỔN ĐỊNH ADN (CHỐNG BẪY MẪU MỎNG):
+   - Nếu đội bóng gắn nhãn "MẪU MỎNG, CHỈ THAM KHẢO" (< 55/100 hoặc 1T): KHÔNG dùng ADN 1 trận để cãi kèo thị trường/dòng tiền hay đẩy điểm lên >= 8.0; bám chủ yếu vào Shin Fair %, biến động odds và phong độ 10T AiScore.
+   - Chỉ đặt trọng số cao cho ADN Kèo Chấp / Bàn / Góc / Kim Chỉ Nam khi hồ sơ đạt "Ổn định" (>= 55/100, >= 2T) hoặc "Rất ổn định" (>= 75/100, >= 3T).
 
 MỘT SỐ QUY TẮC VÀNG ĐÚC KẾT TỪ KHO LỊCH SỬ:
 {json.dumps(rules_brief, ensure_ascii=False)}
@@ -2229,53 +2330,14 @@ def list_team_dna_records(search="", source="all", limit=250, sort_by="updated")
             ).fetchall()
             items_all = [dict(r) for r in rows_all]
 
-            # Tính điểm độ ổn định hồ sơ ADN (0..100) dựa trên số trận tích lũy, độ đầy đủ 4 chiều & tỷ lệ kiểm chứng
+            # Tính điểm độ ổn định hồ sơ ADN (0..100) dùng chung helper _compute_dna_stability()
             for it in items_all:
-                try:
-                    mt = max(0, int(it.get("matches_tracked") or 1))
-                except Exception:
-                    mt = 1
-                pts_sample = min(45, mt * 9)
-
-                hdp_s = str(it.get("handicap_dna") or "").strip()
-                goal_s = str(it.get("goal_tempo_dna") or "").strip()
-                cor_s = str(it.get("corner_dna") or "").strip()
-                rule_s = str(it.get("next_match_rule") or "").strip()
-                pts_4d = 0
-                if hdp_s:
-                    pts_4d += 8 + (2 if len(hdp_s) >= 40 else 0)
-                if goal_s:
-                    pts_4d += 8 + (2 if len(goal_s) >= 40 else 0)
-                if cor_s and "chưa có dữ liệu góc" not in cor_s.lower():
-                    pts_4d += 6
-                if rule_s:
-                    pts_4d += 4
-
-                pts_ver = 10 if it.get("source") == "curated" else 0
-                ev_cnt = len([ln for ln in str(it.get("evidence_log") or "").splitlines() if ln.strip()])
-                pts_ver += min(10, ev_cnt * 3)
                 wl = pred_stats.get(it.get("norm_name") or "", [0, 0])
-                pw, pl = wl[0], wl[1]
-                if pw + pl >= 2:
-                    wr = pw / (pw + pl)
-                    if wr >= 0.60:
-                        pts_ver += 5
-                    elif wr < 0.40:
-                        pts_ver -= 5
-
-                stab = max(0, min(100, pts_sample + pts_4d + pts_ver))
-                if stab >= 75 and mt >= 3:
-                    stab_lbl = "Rất ổn định"
-                elif stab >= 55 and mt >= 2:
-                    stab_lbl = "Ổn định"
-                elif stab >= 35:
-                    stab_lbl = "Trung bình"
-                else:
-                    stab_lbl = "Mới"
+                stab, stab_lbl = _compute_dna_stability(it, (wl[0], wl[1]))
                 it["stability_score"] = stab
                 it["stability_label"] = stab_lbl
-                it["pred_wins"] = pw
-                it["pred_losses"] = pl
+                it["pred_wins"] = wl[0]
+                it["pred_losses"] = wl[1]
 
             if q:
                 q_ascii = _strip_accents(q)
@@ -3642,8 +3704,23 @@ def accumulate_team_dna_from_result(pred_row, res_obj, outcome_status):
                     (norm,),
                 ).fetchone()
                 old_ev = (cur_row["evidence_log"] or "") if cur_row else ""
-                ev_sig = f"[{now_str[:10]}] {pred_row['tran_dau']} FT {res_obj['score_ft']}"
-                already_logged = (ev_sig in old_ev)
+                # Chống cộng trùng matches_tracked / evidence_log kể cả khi lệch ngày hoặc khác nội dung kèo
+                new_nh = normalize_team_name(canonicalize_team_name(pred_row["home_team"]))
+                new_na = normalize_team_name(canonicalize_team_name(pred_row["away_team"]))
+                new_ft = str(res_obj["score_ft"]).strip()
+                already_logged = False
+                for ex_ln in old_ev.splitlines():
+                    m_ex = re.search(r"\]\s*(.+?)\s+FT\s+(\d{1,2}-\d{1,2})", ex_ln)
+                    if not m_ex:
+                        continue
+                    ex_h, ex_a = _split_home_away(m_ex.group(1))
+                    if (
+                        normalize_team_name(canonicalize_team_name(ex_h)) == new_nh
+                        and normalize_team_name(canonicalize_team_name(ex_a)) == new_na
+                        and m_ex.group(2) == new_ft
+                    ):
+                        already_logged = True
+                        break
                 merged_ev = old_ev if already_logged else (ev_line + ("\n" + old_ev if old_ev else ""))[:1500]
                 old_cnt = int(cur_row["matches_tracked"] or 0) if cur_row else 0
                 new_cnt = old_cnt if (cur_row and already_logged) else (old_cnt + 1)
