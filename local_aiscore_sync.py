@@ -2265,17 +2265,42 @@ def build_ui_html():
 
     <div id="aiscoreWebPanel" style="display:none;margin:10px 0 14px;padding:12px;background:#0b1220;border:1px solid #f59e0b66;border-radius:10px;">
       <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-        <div style="font-size:13.5px;font-weight:700;color:#fbbf24;">🌐 Nhập nhanh kết quả từ tab Finished trên aiscore.com</div>
+        <div style="font-size:13.5px;font-weight:700;color:#fbbf24;">🌐 Đối chiếu &amp; Chấm kết quả từ aiscore.com (Ảnh chụp / Văn bản / Chấm tay)</div>
         <a href="https://www.aiscore.com/" target="_blank" style="color:#60a5fa;font-size:12px;text-decoration:none;">↗ Mở aiscore.com</a>
       </div>
-      <p style="margin:0 0 8px;font-size:12px;color:var(--muted);"><b>Khuyên dùng:</b> bấm nút <b>📊 Chấm điểm trận FT ngay</b> ở góc phải trước — hệ thống tự quét <b>LiveScore + ESPN + AiScore FT</b> (tự khớp tên lệch chính tả &amp; đảo sân trung lập). Ô dán dưới đây dùng bổ sung cho <b>giải trẻ/giải nhỏ</b> chưa có trên LiveScore/ESPN: gõ gọn từng dòng kiểu <code>Bengaluru U21 3-1 FC Madras U21 HT 2-1 3-2</code> (hoặc dán từ tab Finished, đã tự lọc bỏ cookie/URL rác).</p>
-      <textarea id="aiscoreWebText" rows="5" style="width:100%;box-sizing:border-box;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px;font-size:12px;font-family:monospace;" placeholder="Dán nội dung từ tab Finished của aiscore.com vào đây..."></textarea>
+
+      <div id="aiscoreImgDropZone" tabindex="0" style="margin-bottom:10px;padding:10px 12px;border:1.5px dashed #38bdf899;border-radius:8px;background:#0f172a;text-align:center;cursor:pointer;" onclick="document.getElementById('aiscoreWebImgInput').click()">
+        <div style="font-size:12.5px;color:#7dd3fc;font-weight:600;">📸 Cách chuẩn nhất: Bấm chọn nhiều ảnh, kéo thả, hoặc bấm vào đây rồi <code>Ctrl+V</code> dán ảnh tab Finished</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Gemini Vision tự đọc chính xác <b>FT + HT + Góc</b> (tự nén nhẹ ảnh dưới 250KB trước khi gửi) rồi điền vào ô xem trước bên dưới.</div>
+        <input type="file" id="aiscoreWebImgInput" accept="image/*" multiple style="display:none;" onchange="handleAiscoreImages(this.files)" />
+      </div>
+      <div id="aiscoreOcrStatus" class="status" style="display:none;margin-bottom:8px;"></div>
+
+      <p style="margin:0 0 6px;font-size:12px;color:var(--muted);"><b>Hoặc dán text:</b> gõ gọn từng dòng kiểu <code>Bengaluru U21 3-1 FC Madras U21 HT 2-1 3-2</code> (hoặc dán khối text từ tab Finished).</p>
+      <textarea id="aiscoreWebText" rows="4" style="width:100%;box-sizing:border-box;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px;font-size:12px;font-family:monospace;" placeholder="Kết quả đọc từ ảnh chụp hoặc nội dung dán từ aiscore.com sẽ hiện tại đây..."></textarea>
       <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;">
         <button class="blue" onclick="previewAiscoreWeb()">🔎 Xem trước khớp kèo</button>
         <button onclick="applyAiscoreWeb()">✅ Chốt kết quả &amp; Cập nhật DNA</button>
-        <button class="sec" onclick="document.getElementById('aiscoreWebText').value='';document.getElementById('aiscoreWebStatus').style.display='none';">Xóa ô dán</button>
+        <button class="sec" onclick="document.getElementById('aiscoreWebText').value='';document.getElementById('aiscoreWebStatus').style.display='none';document.getElementById('aiscoreOcrStatus').style.display='none';">Xóa ô dán</button>
       </div>
       <div id="aiscoreWebStatus" class="status" style="display:none;margin-top:8px;"></div>
+
+      <div id="openPredsBox" style="margin-top:12px;border-top:1px solid #1e293b;padding-top:10px;">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+          <div style="font-size:12.5px;font-weight:700;color:#93c5fd;">📋 Danh sách trận đang mở (PENDING / WATCH_LIVE) — Chấm nhanh hoặc Bỏ qua</div>
+          <button class="sec" style="padding:4px 9px;font-size:11.5px;" onclick="loadOpenPredictions()">↻ Tải lại DS</button>
+        </div>
+        <div class="table-box" style="max-height:290px;">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Kèo</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
+            </thead>
+            <tbody id="openPredsBody">
+              <tr><td colspan="9" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
     <div class="kpi-grid">
       <div class="kpi"><div class="kl">Tổng kèo đã chấm</div><div class="kv" id="pfOverallGraded">0</div></div>
@@ -2965,7 +2990,171 @@ async function pollBotStatus() {{
 function toggleAiscoreWebPanel() {{
   const el = document.getElementById('aiscoreWebPanel');
   if (!el) return;
-  el.style.display = (el.style.display === 'none' || !el.style.display) ? 'block' : 'none';
+  const open = (el.style.display === 'none' || !el.style.display);
+  el.style.display = open ? 'block' : 'none';
+  if (open) loadOpenPredictions();
+}}
+
+function _compressImageToJpegB64(file, maxWidth = 1400, quality = 0.82) {{
+  return new Promise((resolve, reject) => {{
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Không đọc được file ảnh.'));
+    reader.onload = () => {{
+      const img = new Image();
+      img.onerror = () => reject(new Error('File không phải ảnh hợp lệ.'));
+      img.onload = () => {{
+        let w = img.width, h = img.height;
+        if (w > maxWidth) {{
+          h = Math.round(h * maxWidth / w);
+          w = maxWidth;
+        }}
+        const cv = document.createElement('canvas');
+        cv.width = w;
+        cv.height = h;
+        const ctx = cv.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(cv.toDataURL('image/jpeg', quality));
+      }};
+      img.src = reader.result;
+    }};
+    reader.readAsDataURL(file);
+  }});
+}}
+
+async function handleAiscoreImages(fileList) {{
+  const files = Array.from(fileList || []).filter(f => f && String(f.type || '').startsWith('image/'));
+  if (!files.length) return;
+  const st = document.getElementById('aiscoreOcrStatus');
+  const ta = document.getElementById('aiscoreWebText');
+  if (st) {{
+    st.style.display = 'block';
+    st.className = 'status';
+    st.style.whiteSpace = 'pre-wrap';
+  }}
+  const collected = [];
+  let errs = [];
+  for (let i = 0; i < files.length; i++) {{
+    if (st) st.textContent = `⏳ Đang đọc ảnh ${{i + 1}}/${{files.length}} bằng Gemini Vision...`;
+    try {{
+      const dataUrl = await _compressImageToJpegB64(files[i], 1400, 0.82);
+      const r = await apiFetch('api/bot/aiscore-web-ocr', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ image_b64: dataUrl, mime_type: 'image/jpeg' }}),
+      }});
+      const d = await r.json();
+      if (!d.ok) {{
+        errs.push(`Ảnh ${{i + 1}}: ${{d.error || 'Lỗi OCR'}}`);
+      }} else {{
+        for (const ln of (d.lines || [])) collected.push(ln);
+      }}
+    }} catch (e) {{
+      errs.push(`Ảnh ${{i + 1}}: ${{e.message || e}}`);
+    }}
+  }}
+  const inp = document.getElementById('aiscoreWebImgInput');
+  if (inp) inp.value = '';
+  if (collected.length && ta) {{
+    const prev = (ta.value || '').trim();
+    const uniq = Array.from(new Set([...(prev ? prev.split('\\n').map(x => x.trim()).filter(Boolean) : []), ...collected]));
+    ta.value = uniq.join('\\n');
+  }}
+  if (st) {{
+    if (collected.length) {{
+      st.className = errs.length ? 'status warn' : 'status ok';
+      st.textContent = `✅ Đã đọc ${{collected.length}} trận từ ${{files.length}} ảnh.` + (errs.length ? ('\\nCảnh báo: ' + errs.join(' | ')) : '');
+      await previewAiscoreWeb();
+    }} else {{
+      st.className = 'status err';
+      st.textContent = errs.length ? errs.join('\\n') : 'Không nhận diện được trận FT nào trong ảnh.';
+    }}
+  }}
+}}
+
+document.addEventListener('paste', (ev) => {{
+  const panel = document.getElementById('aiscoreWebPanel');
+  if (!panel || panel.style.display === 'none') return;
+  const items = Array.from((ev.clipboardData && ev.clipboardData.items) || []);
+  const imgFiles = items.filter(it => it.type && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+  if (imgFiles.length) {{
+    ev.preventDefault();
+    handleAiscoreImages(imgFiles);
+  }}
+}});
+
+function _renderOpenPredictions(rows) {{
+  const tb = document.getElementById('openPredsBody');
+  if (!tb) return;
+  tb.innerHTML = '';
+  if (!rows || !rows.length) {{
+    tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#86efac;padding:10px;">✅ Không còn trận nào đang mở!</td></tr>';
+    return;
+  }}
+  const _esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  for (const r of rows) {{
+    const isPend = r.status === 'PENDING';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td style="font-weight:700;color:${{isPend ? '#fbbf24' : '#94a3b8'}};">#${{r.pred_id}}</td>
+      <td style="white-space:nowrap;font-size:11.5px;">${{_esc((r.match_date || '').slice(5))}}</td>
+      <td style="font-size:12px;"><b>${{_esc(r.tran_dau)}}</b></td>
+      <td style="font-size:11.5px;color:#93c5fd;">${{_esc(r.keo_chinh)}}</td>
+      <td style="font-size:11px;font-weight:700;color:${{isPend ? '#fde68a' : '#64748b'}};">${{isPend ? 'PENDING' : 'WATCH'}}</td>
+      <td><input id="mgFt_${{r.pred_id}}" type="text" placeholder="2-1" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
+      <td><input id="mgHt_${{r.pred_id}}" type="text" placeholder="1-0" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
+      <td><input id="mgCo_${{r.pred_id}}" type="text" placeholder="6-4" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
+      <td style="white-space:nowrap;">
+        <button style="padding:3px 7px;font-size:11px;" onclick="submitManualGrade(${{r.pred_id}}, false)">✅ Chấm</button>
+        <button class="sec" style="padding:3px 7px;font-size:11px;margin-left:3px;" onclick="submitManualGrade(${{r.pred_id}}, true)">✖ Bỏ</button>
+      </td>
+    `;
+    tb.appendChild(tr);
+  }}
+}}
+
+async function loadOpenPredictions() {{
+  try {{
+    const r = await apiFetch('api/bot/open-predictions');
+    const d = await r.json();
+    if (d.ok) _renderOpenPredictions(d.rows || []);
+  }} catch (e) {{}}
+}}
+
+async function submitManualGrade(pid, dismiss) {{
+  const ft = ((document.getElementById('mgFt_' + pid) || {{}}).value || '').trim();
+  const ht = ((document.getElementById('mgHt_' + pid) || {{}}).value || '').trim();
+  const co = ((document.getElementById('mgCo_' + pid) || {{}}).value || '').trim();
+  if (!dismiss && !ft) {{
+    alert('Hãy nhập tỷ số FT trước khi bấm Chấm (ví dụ: 2-1).');
+    return;
+  }}
+  if (dismiss && !confirm(`Bỏ qua kèo #${{pid}} (đánh dấu VOID, không tính Winrate/PnL/DNA)?`)) return;
+  const r = await apiFetch('api/bot/manual-grade', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ pred_id: pid, score_ft: ft, score_ht: ht, corners_ft: co, dismiss: !!dismiss, push_to_sheet: true }}),
+  }});
+  const d = await r.json();
+  const box = document.getElementById('aiscoreWebStatus');
+  if (box) {{
+    box.style.display = 'block';
+    box.className = d.ok ? 'status ok' : 'status err';
+    if (!d.ok) {{
+      box.textContent = d.error || 'Lỗi chấm thủ công.';
+    }} else if (d.dismissed) {{
+      box.textContent = `✅ Đã bỏ qua kèo #${{pid}} (VOID).`;
+    }} else {{
+      const g = d.graded || {{}};
+      box.textContent = `✅ Đã chấm [#${{pid}}] ${{g.tran_dau}} | FT ${{g.score_ft}} → ${{g.outcome}}${{g.tracked_only ? ' (DNA only)' : ` (${{Number(g.pnl_units || 0) >= 0 ? '+' : ''}}${{Number(g.pnl_units || 0).toFixed(2)}}u)`}}. ${{d.sheet_note || ''}}`;
+    }}
+  }}
+  if (d.ok) {{
+    if (d.open_predictions) _renderOpenPredictions(d.open_predictions);
+    if (d.breakdown) renderPerfBreakdown(d.breakdown);
+    await pollBotStatus();
+  }}
 }}
 
 function _renderAiscoreWebMsg(d) {{
@@ -3011,6 +3200,7 @@ async function applyAiscoreWeb() {{
   _renderAiscoreWebMsg(d);
   if (d.ok && d.applied) {{
     if (d.breakdown) renderPerfBreakdown(d.breakdown);
+    await loadOpenPredictions();
     await pollBotStatus();
   }}
 }}
@@ -4352,6 +4542,9 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 "error": MATCH_LIST_STATE.get("error", ""),
             })
             return
+        if route_path == "/api/bot/open-predictions":
+            self._send_json(200, {"ok": True, "rows": fbot.list_open_predictions()})
+            return
         if route_path == "/api/dna/list":
             from urllib.parse import parse_qs
             qs = parse_qs(query or "")
@@ -4728,6 +4921,28 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     "default_source": str(data.get("default_source") or "combined").strip(),
                 })
                 self._send_json(200, {"ok": True, "config": saved})
+                return
+
+            if route_path == "/api/bot/aiscore-web-ocr":
+                data = self._read_json()
+                res = fbot.extract_aiscore_finished_from_image_b64(
+                    data.get("image_b64") or "",
+                    mime_type=data.get("mime_type") or "image/jpeg",
+                )
+                self._send_json(200, res)
+                return
+
+            if route_path == "/api/bot/manual-grade":
+                data = self._read_json()
+                res = fbot.manual_grade_or_dismiss_prediction(
+                    data.get("pred_id"),
+                    score_ft=data.get("score_ft") or "",
+                    score_ht=data.get("score_ht") or "",
+                    corners_ft=data.get("corners_ft") or "",
+                    dismiss=bool(data.get("dismiss", False)),
+                    push_to_sheet=bool(data.get("push_to_sheet", True)),
+                )
+                self._send_json(200, res)
                 return
 
             if route_path == "/api/bot/aiscore-web-preview":

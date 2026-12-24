@@ -1967,6 +1967,27 @@ def init_dna_db():
             conn.close()
 
 
+_NON_TEAM_TACTIC_PREFIXES = (
+    "tên chiến thuật",
+    "động lực đua top",
+    "chống chấp sâu khi",
+    "kèo phạt góc định lượng",
+    "lọc xỉu bàn thắng tại",
+    "tránh bẫy tài bàn",
+)
+
+
+def _is_non_team_tactic_row(name, goal_dna="", corner_dna=""):
+    nm = str(name or "").strip().lower()
+    if not nm:
+        return True
+    if any(nm.startswith(p) for p in _NON_TEAM_TACTIC_PREFIXES):
+        return True
+    if not str(goal_dna or "").strip() and not str(corner_dna or "").strip() and len(nm) > 28:
+        return True
+    return False
+
+
 def persist_warehouse_to_db(warehouse):
     """Lưu toàn bộ dữ kiện ADN đội bóng & 43 Quy Tắc Vàng từ Google Sheet xuống SQLite cục bộ (không ghi đè ADN bot tự tích lũy)."""
     init_dna_db()
@@ -1976,6 +1997,10 @@ def persist_warehouse_to_db(warehouse):
         try:
             for r in (warehouse.get("dna_curated") or []):
                 name = str(r.get("Tên Đội Bóng") or "").strip()
+                g_dna = str(r.get("ADN Bàn Thắng & Nhịp Độ Hiệp Đấu (Goal & Tempo DNA)") or "").strip()
+                c_dna = str(r.get("ADN Phạt Góc (Corner DNA)") or "").strip()
+                if _is_non_team_tactic_row(name, g_dna, c_dna):
+                    continue
                 norm = normalize_team_name(name)
                 if not norm:
                     continue
@@ -2383,11 +2408,22 @@ def _grade_quarter_diff(diff):
     return "HALF_LOSS", -0.5
 
 
-def grade_pick_outcome(keo_chinh, home_team, away_team, home_goals, away_goals, odds=1.90, stake_units=1.0):
-    """Chấm tự động kết quả kèo (Tài/Xỉu, Chấp Châu Á kể cả 0.25/0.75, 1X2, BTTS) -> (status, pnl_units)."""
+def grade_pick_outcome(keo_chinh, home_team, away_team, home_goals, away_goals, odds=1.90, stake_units=1.0, score_ht=""):
+    """Chấm tự động kết quả kèo (Tài/Xỉu, Chấp Châu Á kể cả 0.25/0.75, H1/Hiệp 1 dùng score_ht, 1X2, BTTS) -> (status, pnl_units)."""
     k = str(keo_chinh or "").strip()
     k_low = k.lower()
     k_ascii = _strip_accents(k_low)
+
+    # Kèo Hiệp 1 (H1 / HT / 1H / Hiệp 1): BẮT BUỘC chấm theo tỷ số Hiệp 1 (score_ht), KHÔNG chấm bằng FT!
+    is_h1 = bool(re.search(r"\b(?:h1|ht|1h|hiep\s*1|1st\s*half)\b", k_ascii))
+    if is_h1:
+        ht_s = str(score_ht or "").strip()
+        m_ht_sc = re.match(r"^(\d{1,2})\s*[-:]\s*(\d{1,2})$", ht_s)
+        if not m_ht_sc:
+            return "PENDING", 0.0
+        home_goals = int(m_ht_sc.group(1))
+        away_goals = int(m_ht_sc.group(2))
+
     total_goals = int(home_goals) + int(away_goals)
     profit_mult = max(0.2, float(odds or 1.90) - 1.0)
 
@@ -2423,8 +2459,8 @@ def grade_pick_outcome(keo_chinh, home_team, away_team, home_goals, away_goals, 
         win = (not both) if want_no else both
         return _to_pnl("WIN" if win else "LOSS", 1.0 if win else -1.0)
 
-    # 3. Kèo Châu Á (Handicap: +0.5, -0.75, -1.5, 0:0, 0, DNB, đồng banh...)
-    m_ah = re.search(r"([+-]\s*\d+(?:[.,]\d+)?(?:/\d+(?:[.,]\d+)?)?|0\s*:\s*0|\b0(?:\.0)?\b|\bdnb\b|đồng banh|dong banh)", k_low)
+    # 3. Kèo Châu Á (Handicap: +0.5, -0.75, -0.5/-0.75, -1.5, 0:0, 0, DNB, đồng banh...)
+    m_ah = re.search(r"([+-]\s*\d+(?:[.,]\d+)?(?:/[+-]?\d+(?:[.,]\d+)?)?|0\s*:\s*0|\b0(?:\.0)?\b|\bdnb\b|đồng banh|dong banh)", k_low)
     if m_ah:
         raw_h = m_ah.group(1).replace(" ", "").replace(",", ".")
         if raw_h in ("0:0", "0", "0.0", "dnb", "đồngbanh", "dongbanh"):
@@ -2808,22 +2844,311 @@ def parse_aiscore_web_finished_text(raw_text):
             _add(m_mid.group(1), m_mid.group(4), int(m_mid.group(2)), int(m_mid.group(3)), m_mid.group(5) or "", m_mid.group(6) or "")
 
     # Dạng 2: Raw copy-paste nhiều dòng từ giao diện tab Finished của aiscore.com
+    # Hỗ trợ cả dòng thẻ đỏ đứng riêng ("1".."4" không kề dấu "-"), tên đội dài ngắt 2 dòng và "HT\n1-0"
     for i, ln in enumerate(lines):
         if ln.upper() not in ("FT", "AET", "AP", "HẾT GIỜ", "KẾT THÚC"):
             continue
-        window = lines[i + 1: min(len(lines), i + 12)]
-        joined = " | ".join(window)
-        m_sc = re.search(r"([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50}?)\s*\|\s*(\d{1,2})\s*-\s*(\d{1,2})\s*\|\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50})", joined)
+        win_slice = lines[i + 1: min(len(lines), i + 16)]
+        raw_win = []
+        for j, w in enumerate(win_slice):
+            ws = w.strip()
+            if re.match(r"^[1-4]$", ws):
+                prev_s = win_slice[j - 1].strip() if j > 0 else ""
+                next_s = win_slice[j + 1].strip() if j + 1 < len(win_slice) else ""
+                if prev_s != "-" and next_s != "-":
+                    continue
+            raw_win.append(w)
+        joined = " | ".join(raw_win)
+        # Ưu tiên dạng "Home | 3 | - | 1 | Away" trước để tránh dính nhầm "HT | 2-0 | 6-4"
+        m_sc = re.search(r"([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50}?)\s*\|\s*(\d{1,2})\s*\|\s*-\s*\|\s*(\d{1,2})\s*\|\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50})", joined)
         if not m_sc:
-            m_sc = re.search(r"([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50}?)\s*\|\s*(\d{1,2})\s*\|\s*-\s*\|\s*(\d{1,2})\s*\|\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50})", joined)
+            m_sc = re.search(r"([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50}?)\s*\|\s*(\d{1,2})\s*-\s*(\d{1,2})\s*\|\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50})", joined)
         if m_sc:
-            m_ht = re.search(r"HT\s*(\d{1,2}\s*-\s*\d{1,2})", joined, re.I)
+            m_ht = re.search(r"HT(?:\s*\|\s*|\s+)(\d{1,2}\s*-\s*\d{1,2})", joined, re.I)
             ht = m_ht.group(1).replace(" ", "") if m_ht else ""
             after_ht = joined[m_ht.end():] if m_ht else ""
             m_co = re.search(r"\b(\d{1,2}-\d{1,2})\b", after_ht) if after_ht else None
             _add(m_sc.group(1), m_sc.group(4), int(m_sc.group(2)), int(m_sc.group(3)), ht, m_co.group(1) if m_co else "")
 
     return results
+
+
+def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", api_key=""):
+    """Đọc ảnh chụp tab Finished của aiscore.com bằng Gemini Vision -> trả về danh sách trận FT + HT + Góc sạch."""
+    import base64 as _b64
+    from io import BytesIO
+    key = ldp.resolve_gemini_api_key(api_key)
+    if not key:
+        return {"ok": False, "error": "Chưa cấu hình GEMINI_API_KEY để đọc ảnh chụp."}
+    raw = str(image_b64 or "").strip()
+    if "," in raw and raw.lower().startswith("data:"):
+        hdr, raw = raw.split(",", 1)
+        m_mt = re.search(r"data:([^;]+);base64", hdr, re.I)
+        if m_mt:
+            mime_type = m_mt.group(1).strip()
+    try:
+        img_bytes = _b64.b64decode(raw)
+    except Exception as ex:
+        return {"ok": False, "error": f"Dữ liệu ảnh base64 không hợp lệ: {ex}"}
+    if not img_bytes or len(img_bytes) < 500:
+        return {"ok": False, "error": "Ảnh rỗng hoặc quá nhỏ."}
+
+    from google import genai
+    from google.genai import types
+    from PIL import Image
+
+    try:
+        pil_img = Image.open(BytesIO(img_bytes)).convert("RGB")
+        if pil_img.width > 1600 or pil_img.height > 1600:
+            pil_img.thumbnail((1600, 1600))
+    except Exception as ex:
+        return {"ok": False, "error": f"Không mở được ảnh: {ex}"}
+
+    prompt = (
+        "Bạn là bộ trích xuất dữ liệu bóng đá chính xác từ ảnh chụp tab Finished của trang web aiscore.com.\n"
+        "Hãy liệt kê TẤT CẢ các trận bóng đá đã kết thúc (FT / AET / AP) nhìn thấy trong ảnh.\n"
+        "Trả về DUY NHẤT 1 JSON array, mỗi phần tử có đúng cấu trúc:\n"
+        "{\"home\":\"Tên đội nhà\",\"away\":\"Tên đội khách\",\"hg\":3,\"ag\":1,\"ht\":\"1-1\",\"corners\":\"11-4\"}\n"
+        "Quy tắc BẮT BUỘC:\n"
+        "- Chỉ lấy số bàn thắng FT (tỷ số chính to, đậm), KHÔNG lấy odds hay số lượt xem.\n"
+        "- Bỏ số thẻ đỏ nhỏ dính cạnh tên đội (ví dụ '[1] Al-Adalah' -> 'Al-Adalah', '[1] Tre Phu Dong U19' -> 'Tre Phu Dong U19').\n"
+        "- Giữ nguyên ký hiệu đội trẻ/nữ/dự bị (U19, U21, U22, U23, Women, W, B, II, C, Reserves).\n"
+        "- 'ht': đọc từ mục 'HT x-y' (để '' nếu không thấy).\n"
+        "- 'corners': đọc từ biểu tượng cờ phạt góc 'x-y' (để '' nếu không thấy hoặc hiển thị '-')."
+    )
+
+    client = genai.Client(api_key=key)
+    now_ts = time.time()
+    key_sig = ldp.mask_secret(key)
+    with ldp._GEMINI_LOCK:
+        active_cands = [
+            m for m in ldp.GEMINI_VISION_MODELS
+            if ldp._GEMINI_MODEL_COOLDOWN.get((key_sig, m), 0.0) <= now_ts
+        ]
+    if not active_cands:
+        active_cands = list(ldp.GEMINI_VISION_MODELS[:3])
+
+    resp = None
+    used_model = ""
+    last_err = None
+    for cand_model in active_cands:
+        try:
+            resp = client.models.generate_content(
+                model=cand_model,
+                contents=[prompt, pil_img],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.0,
+                ),
+            )
+            used_model = cand_model
+            break
+        except Exception as ex:
+            last_err = ex
+            err_s = str(ex)
+            if ldp._is_retryable_model_error(err_s):
+                cd = ldp._cooldown_seconds_for_error(err_s)
+                with ldp._GEMINI_LOCK:
+                    ldp._GEMINI_MODEL_COOLDOWN[(key_sig, cand_model)] = time.time() + cd
+                continue
+            return {"ok": False, "error": f"Lỗi Gemini Vision ({cand_model}): {ex}"}
+    if resp is None:
+        return {"ok": False, "error": ldp._short_gemini_err(last_err)}
+
+    raw_json = str(getattr(resp, "text", "") or "").strip()
+    raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.I | re.S).strip()
+    try:
+        items = json.loads(raw_json)
+    except Exception:
+        m_arr = re.search(r"\[.*\]", raw_json, flags=re.S)
+        if not m_arr:
+            return {"ok": False, "error": "Gemini không trả về danh sách JSON hợp lệ."}
+        try:
+            items = json.loads(m_arr.group(0))
+        except Exception as ex:
+            return {"ok": False, "error": f"Lỗi đọc JSON từ Gemini: {ex}"}
+
+    if not isinstance(items, list):
+        return {"ok": False, "error": "Dữ liệu Gemini trả về không phải danh sách trận."}
+
+    matches = []
+    lines_out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        h = _clean_web_team_name(it.get("home") or "")
+        a = _clean_web_team_name(it.get("away") or "")
+        if not _is_valid_team_name(h) or not _is_valid_team_name(a) or h.lower() == a.lower():
+            continue
+        try:
+            hg = int(it.get("hg"))
+            ag = int(it.get("ag"))
+        except Exception:
+            continue
+        if hg < 0 or ag < 0 or hg > 25 or ag > 25:
+            continue
+        ht_s = str(it.get("ht") or "").strip().replace(" ", "").replace(":", "-")
+        if ht_s and not re.match(r"^\d{1,2}-\d{1,2}$", ht_s):
+            ht_s = ""
+        co_s = str(it.get("corners") or "").strip().replace(" ", "").replace(":", "-")
+        if co_s and not re.match(r"^\d{1,2}-\d{1,2}$", co_s):
+            co_s = ""
+        matches.append({"home": h, "away": a, "hg": hg, "ag": ag, "ht": ht_s, "corners": co_s})
+        ln = f"{h} {hg}-{ag} {a}"
+        if ht_s:
+            ln += f" HT {ht_s}"
+        if co_s:
+            ln += f" {co_s}"
+        lines_out.append(ln)
+
+    return {"ok": True, "model": used_model, "count": len(matches), "matches": matches, "lines": lines_out}
+
+
+def list_open_predictions(limit=80):
+    """Liệt kê toàn bộ kèo đang mở (PENDING ưu tiên trước, sau đó WATCH_LIVE) để chấm tay hoặc bỏ qua."""
+    init_dna_db()
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            rows = conn.execute(
+                """SELECT pred_id, match_date, giai_dau, tran_dau, home_team, away_team,
+                          keo_chinh, ty_le_odds, diem_tin_cay, stake_units, action, status
+                   FROM bot_predictions
+                   WHERE status IN ('PENDING', 'WATCH_LIVE')
+                   ORDER BY CASE status WHEN 'PENDING' THEN 0 ELSE 1 END, match_date DESC, pred_id DESC
+                   LIMIT ?""",
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def manual_grade_or_dismiss_prediction(pred_id, score_ft="", score_ht="", corners_ft="", dismiss=False, push_to_sheet=True):
+    """Chấm điểm thủ công 1 trận đang mở (đủ FT/HT/Góc) hoặc bỏ qua (VOID) không tính Winrate/PnL/DNA."""
+    init_dna_db()
+    try:
+        pid = int(pred_id)
+    except Exception:
+        return {"ok": False, "error": "Mã pred_id không hợp lệ."}
+
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            row = conn.execute("SELECT * FROM bot_predictions WHERE pred_id=?", (pid,)).fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return {"ok": False, "error": f"Không tìm thấy kèo #{pid}."}
+    pred = dict(row)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    if dismiss:
+        with _DB_LOCK:
+            conn = _get_db_conn()
+            try:
+                conn.execute(
+                    """UPDATE bot_predictions
+                       SET status='VOID', pnl_units=0.0, graded_at=?, source_verified=?
+                       WHERE pred_id=?""",
+                    (now_str, "Thủ công (Bỏ qua không tra được)", pid),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "dismissed": True,
+            "pred_id": pid,
+            "breakdown": get_bot_performance_breakdown(),
+            "open_predictions": list_open_predictions(),
+        }
+
+    ft_clean = str(score_ft or "").strip().replace(" ", "").replace(":", "-")
+    m_ft = re.match(r"^(\d{1,2})-(\d{1,2})$", ft_clean)
+    if not m_ft:
+        return {"ok": False, "error": "Hãy nhập tỷ số FT đúng định dạng, ví dụ: 2-1."}
+    hg, ag = int(m_ft.group(1)), int(m_ft.group(2))
+
+    ht_clean = str(score_ht or "").strip().replace(" ", "").replace(":", "-")
+    if ht_clean and not re.match(r"^\d{1,2}-\d{1,2}$", ht_clean):
+        return {"ok": False, "error": "Tỷ số HT không hợp lệ (ví dụ: 1-0)."}
+    co_clean = str(corners_ft or "").strip().replace(" ", "").replace(":", "-")
+    if co_clean and not re.match(r"^\d{1,2}-\d{1,2}$", co_clean):
+        return {"ok": False, "error": "Tỷ số Góc không hợp lệ (ví dụ: 6-4)."}
+
+    outcome, pnl_u = grade_pick_outcome(
+        pred["keo_chinh"], pred["home_team"], pred["away_team"],
+        hg, ag,
+        odds=pred.get("ty_le_odds") or 1.90,
+        stake_units=pred.get("stake_units") or 1.0,
+        score_ht=ht_clean,
+    )
+    if outcome == "PENDING":
+        return {"ok": False, "error": "Kèo Hiệp 1 (H1) bắt buộc nhập thêm tỷ số HT (ví dụ: 1-0)."}
+    is_tracked_only = (str(pred.get("action") or "BET").upper() != "BET" or float(pred.get("diem_tin_cay") or 0) < 8.0)
+    if is_tracked_only:
+        pnl_u = 0.0
+
+    res_obj = {
+        "slug": pred.get("giai_dau") or "aiscore.com",
+        "date": str(pred.get("match_date") or "").replace("-", ""),
+        "home": pred["home_team"], "away": pred["away_team"],
+        "hg": hg, "ag": ag, "score_ft": ft_clean, "score_ht": ht_clean,
+        "corners_ft": co_clean, "source": "aiscore.com (Thủ công)",
+    }
+    dna_summary = accumulate_team_dna_from_result(pred, res_obj, outcome)
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            conn.execute(
+                """UPDATE bot_predictions
+                   SET status=?, score_ht=?, score_ft=?, corners_ft=?, pnl_units=?, dna_extracted=?, graded_at=?, source_verified=?
+                   WHERE pred_id=?""",
+                (outcome, ht_clean, ft_clean, co_clean, pnl_u, dna_summary, now_str, "aiscore.com (Thủ công)", pid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    ldp.save_finished_cache([{
+        "date": res_obj["date"], "kickoff_vn": "", "status_raw": "FT",
+        "league": pred.get("giai_dau") or "",
+        "home": pred["home_team"], "away": pred["away_team"],
+        "hg": hg, "ag": ag, "score_ft": ft_clean, "score_ht": ht_clean, "corners_ft": co_clean,
+        "scanned_at": now_str, "source": "aiscore.com (Thủ công)",
+    }])
+
+    sheet_note = ""
+    if push_to_sheet:
+        url = ldp.resolve_webapp_url()
+        if url:
+            try:
+                if not is_tracked_only:
+                    jr = build_journal_row(pred, res_obj, outcome, pnl_u, now_str)
+                    synced_keys = _load_synced_journal_keys()
+                    jk = f"{jr.get('Pred_ID')}|{jr.get('Match_Key')}"
+                    if jk not in synced_keys:
+                        requests.post(url, json={"sheet_name": "Nhat_Ky_Tu_Dong", "mode": "append", "upsert_key": "Pred_ID", "rows": [jr]}, timeout=45)
+                        synced_keys.add(jk)
+                        _save_synced_journal_keys(synced_keys)
+                pr = push_dna_to_google_sheet(url)
+                sheet_note = f"Đã đẩy {pr.get('pushed', 0)} ADN lên Ho_So_ADN_Tu_Dong."
+            except Exception as ex:
+                sheet_note = f"Cảnh báo Sheet: {ex}"
+
+    return {
+        "ok": True,
+        "pred_id": pid,
+        "graded": {
+            "pred_id": pid, "tran_dau": pred["tran_dau"], "keo_chinh": pred["keo_chinh"],
+            "score_ft": ft_clean, "score_ht": ht_clean, "corners_ft": co_clean,
+            "outcome": outcome, "pnl_units": pnl_u, "tracked_only": is_tracked_only,
+        },
+        "sheet_note": sheet_note,
+        "breakdown": get_bot_performance_breakdown(),
+        "open_predictions": list_open_predictions(),
+    }
 
 
 def match_and_grade_aiscore_web_text(raw_text, apply_changes=False, push_to_sheet=True):
@@ -2863,7 +3188,10 @@ def match_and_grade_aiscore_web_text(raw_text, apply_changes=False, push_to_shee
             hit["hg"], hit["ag"],
             odds=pred.get("ty_le_odds") or 1.90,
             stake_units=pred.get("stake_units") or 1.0,
+            score_ht=hit.get("score_ht", ""),
         )
+        if outcome == "PENDING":
+            continue
         is_tracked_only = (str(pred.get("action") or "BET").upper() != "BET" or float(pred.get("diem_tin_cay") or 0) < 8.0)
         if is_tracked_only:
             pnl_u = 0.0
@@ -3070,21 +3398,53 @@ def accumulate_team_dna_from_result(pred_row, res_obj, outcome_status):
         except Exception:
             pass
 
-    # Phân tích nhịp độ H1 vs H2
+    # Phân tích nhịp độ H1 vs H2 (chỉ gắn "Bùng nổ H2" khi tổng bàn >= 3 & H2 >= 2, hoặc H2 >= 3)
     ht_note = ""
     if "-" in ht_str:
         try:
             hh, ah = map(int, ht_str.split("-", 1))
             h1_g = hh + ah
             h2_g = max(0, tot_g - h1_g)
-            if h2_g >= 2:
-                ht_note = f"Bùng nổ H2 ({h2_g} bàn H2)"
+            if h2_g >= 3 or (tot_g >= 3 and h2_g >= 2):
+                ht_note = f"Bùng nổ H2 ({h2_g} bàn H2, tổng {tot_g} bàn FT)"
+            elif h1_g == 0 and h2_g == 2 and tot_g == 2:
+                ht_note = "H1 chặt chẽ (0-0 HT), định đoạt H2 (tổng 2 bàn)"
             elif h1_g >= 2 and h2_g == 0:
                 ht_note = "Đánh phủ đầu H1, khóa chặt H2 (0-0)"
             elif tot_g <= 1:
                 ht_note = "Thực dụng chặt chẽ cả trận"
         except Exception:
             pass
+
+    def _summarize_ev_tag(merged_ev_text):
+        """Tổng hợp chỉ số lũy kế ngắn gọn từ evidence_log (không phá hủy nhận định gốc)."""
+        ev_lines = [ln.strip() for ln in str(merged_ev_text or "").splitlines() if ln.strip()]
+        goals_list = []
+        cor_list = []
+        for ln in ev_lines:
+            m_g = re.search(r"FT\s*(\d{1,2})-(\d{1,2})", ln)
+            if m_g:
+                goals_list.append(int(m_g.group(1)) + int(m_g.group(2)))
+            m_c = re.search(r"Góc\s*(?:FT\s*)?(\d{1,2})-(\d{1,2})", ln, re.I)
+            if m_c:
+                cor_list.append(int(m_c.group(1)) + int(m_c.group(2)))
+        if len(goals_list) < 2:
+            return ""
+        n = len(goals_list)
+        avg_g = sum(goals_list) / n
+        over25 = sum(1 for g in goals_list if g >= 3)
+        tag = f"[Lũy kế {n}T: TB {avg_g:.1f} bàn, Tài2.5 {over25}/{n}"
+        if cor_list:
+            tag += f", TB {sum(cor_list)/len(cor_list):.1f} góc"
+        tag += "]"
+        return tag
+
+    def _strip_luy_ke_tag(txt):
+        return re.sub(r"\s*\[Lũy kế[^\]]*\]\s*", " ", str(txt or "")).strip()
+
+    def _is_missing_corner_text(txt):
+        s = str(txt or "").strip().lower()
+        return (not s) or ("chưa có dữ liệu góc" in s)
 
     def _build_side_dna(team_name, opp_name, is_home):
         gf, ga = (hg, ag) if is_home else (ag, hg)
@@ -3110,7 +3470,7 @@ def accumulate_team_dna_from_result(pred_row, res_obj, outcome_status):
         if tot_cor is not None:
             cor_dna = f"Máy cày góc ({cor_str}, tổng {tot_cor} góc)" if tot_cor >= 10 else f"Ít phạt góc ({cor_str}, tổng {tot_cor} góc)"
         else:
-            cor_dna = "Chưa có dữ liệu góc ESPN trận này"
+            cor_dna = ""
 
         if outcome_status in ("WIN", "HALF_WIN"):
             rule = f"Kèo '{keo}' đã kiểm chứng {outcome_status} ({res_obj['score_ft']}) -> tiếp tục ưu tiên mẫu hình tương tự."
@@ -3137,24 +3497,49 @@ def accumulate_team_dna_from_result(pred_row, res_obj, outcome_status):
                 hdp_dna, goal_dna, cor_dna, rule, ev_line = _build_side_dna(canon_t, canonicalize_team_name(opp_name), is_h)
                 # Giữ đúng 1 hồ sơ ADN duy nhất theo norm_name (ưu tiên giữ nội dung curated nếu đã có)
                 cur_row = conn.execute(
-                    "SELECT source, team_name, league, matches_tracked, evidence_log FROM team_dna WHERE norm_name=? ORDER BY CASE source WHEN 'curated' THEN 1 WHEN 'bot_accumulated' THEN 2 ELSE 3 END LIMIT 1",
+                    """SELECT source, team_name, league, matches_tracked, handicap_dna, goal_tempo_dna,
+                              corner_dna, next_match_rule, evidence_log
+                       FROM team_dna WHERE norm_name=?
+                       ORDER BY CASE source WHEN 'curated' THEN 1 WHEN 'bot_accumulated' THEN 2 ELSE 3 END LIMIT 1""",
                     (norm,),
                 ).fetchone()
+                old_ev = (cur_row["evidence_log"] or "") if cur_row else ""
+                ev_sig = f"[{now_str[:10]}] {pred_row['tran_dau']} FT {res_obj['score_ft']}"
+                already_logged = (ev_sig in old_ev)
+                merged_ev = old_ev if already_logged else (ev_line + ("\n" + old_ev if old_ev else ""))[:1500]
+                old_cnt = int(cur_row["matches_tracked"] or 0) if cur_row else 0
+                new_cnt = old_cnt if (cur_row and already_logged) else (old_cnt + 1)
+
                 if cur_row and cur_row["source"] == "curated":
-                    new_cnt = int(cur_row["matches_tracked"] or 0) + 1
-                    old_ev = cur_row["evidence_log"] or ""
-                    merged_ev = (ev_line + ("\n" + old_ev if old_ev else ""))[:1200]
+                    old_cor = str(cur_row["corner_dna"] or "").strip()
+                    new_cor = cor_dna if (_is_missing_corner_text(old_cor) and cor_dna) else old_cor
                     conn.execute(
-                        "UPDATE team_dna SET matches_tracked=?, evidence_log=?, updated_at=? WHERE norm_name=? AND source='curated'",
-                        (new_cnt, merged_ev, now_str, norm),
+                        "UPDATE team_dna SET matches_tracked=?, corner_dna=?, evidence_log=?, updated_at=? WHERE norm_name=? AND source='curated'",
+                        (new_cnt, new_cor, merged_ev, now_str, norm),
                     )
-                    # Xóa bản trùng phụ nếu còn sót
                     conn.execute("DELETE FROM team_dna WHERE norm_name=? AND source!='curated'", (norm,))
                 else:
-                    old_cnt = int(cur_row["matches_tracked"] or 0) if cur_row else 0
-                    old_ev = (cur_row["evidence_log"] or "") if cur_row else ""
-                    new_cnt = old_cnt + 1
-                    merged_ev = (ev_line + ("\n" + old_ev if old_ev else ""))[:1200]
+                    old_hdp = str(cur_row["handicap_dna"] or "").strip() if cur_row else ""
+                    old_goal = str(cur_row["goal_tempo_dna"] or "").strip() if cur_row else ""
+                    old_cor = str(cur_row["corner_dna"] or "").strip() if cur_row else ""
+                    old_rule = str(cur_row["next_match_rule"] or "").strip() if cur_row else ""
+
+                    # Bảo toàn góc cũ nếu trận mới không có dữ liệu góc (VD LiveScore)
+                    final_cor = cor_dna if cor_dna else (old_cor if not _is_missing_corner_text(old_cor) else "")
+
+                    # Bảo toàn nhận định lịch sử nhiều trận thay vì ghi đè trắng bằng 1 câu mới nhất
+                    luy_ke_tag = _summarize_ev_tag(merged_ev)
+                    if old_hdp and (old_cnt >= 2 or len(old_hdp) >= 65):
+                        final_hdp = _strip_luy_ke_tag(old_hdp)
+                    else:
+                        final_hdp = hdp_dna
+                    if old_goal and (old_cnt >= 2 or len(old_goal) >= 55):
+                        base_goal = _strip_luy_ke_tag(old_goal)
+                        final_goal = f"{base_goal} {luy_ke_tag}".strip() if luy_ke_tag else base_goal
+                    else:
+                        final_goal = f"{goal_dna} {luy_ke_tag}".strip() if luy_ke_tag else goal_dna
+                    final_rule = old_rule if (old_rule and old_cnt >= 2 and len(old_rule) >= 70) else rule
+
                     conn.execute("DELETE FROM team_dna WHERE norm_name=? AND source!='bot_accumulated'", (norm,))
                     conn.execute(
                         """INSERT INTO team_dna (norm_name, source, team_name, league, matches_tracked, handicap_dna, goal_tempo_dna, corner_dna, next_match_rule, evidence_log, updated_at)
@@ -3165,7 +3550,7 @@ def accumulate_team_dna_from_result(pred_row, res_obj, outcome_status):
                              handicap_dna=excluded.handicap_dna, goal_tempo_dna=excluded.goal_tempo_dna,
                              corner_dna=excluded.corner_dna, next_match_rule=excluded.next_match_rule,
                              evidence_log=excluded.evidence_log, updated_at=excluded.updated_at""",
-                        (norm, canon_t, giai_canon, new_cnt, hdp_dna, goal_dna, cor_dna, rule, merged_ev, now_str),
+                        (norm, canon_t, giai_canon, new_cnt, final_hdp, final_goal, final_cor, final_rule, merged_ev, now_str),
                     )
                 summary_parts.append(f"{canon_t}: {hdp_dna}; {goal_dna}")
             conn.commit()
@@ -3430,7 +3815,10 @@ def grade_finished_predictions_and_accumulate_dna(push_to_sheet=True, send_teleg
             res_obj["ag"],
             odds=pred.get("ty_le_odds") or 1.90,
             stake_units=pred.get("stake_units") or 1.0,
+            score_ht=res_obj.get("score_ht", ""),
         )
+        if outcome == "PENDING":
+            continue
         is_tracked_only = (str(pred.get("action") or "BET").upper() != "BET" or float(pred.get("diem_tin_cay") or 0) < 8.0)
         if is_tracked_only:
             pnl_u = 0.0  # Không tính PnL cho trận < 8.0 / WATCH_LIVE (vẫn lưu kết quả & tích lũy DNA!)
