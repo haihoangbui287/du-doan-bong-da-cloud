@@ -4091,7 +4091,9 @@ function updateLdplayerUi(d) {{
     }}
   }}
 
-  const gemText = d.has_gemini_key ? `Gemini Key: Đã lưu (${{d.masked_gemini_key}})` : 'Gemini Key: Chưa nhập (chạy chế độ XML miễn phí)';
+  const paidPart = d.has_gemini_key ? `Paid (${{d.masked_gemini_key}})` : 'Paid (Chưa lưu)';
+  const freePart = d.has_gemini_free_key ? `Free (${{d.masked_gemini_free_key}})` : 'Free (Chưa lưu)';
+  const gemText = `Gemini Key: ${{paidPart}} / ${{freePart}}`;
   if (job.running) {{
     st.className = 'status';
     st.textContent = `⏳ Đang thu thập ${{devLabel}}... ${{job.progress || ''}} | ${{gemText}}`;
@@ -4866,11 +4868,10 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
         if route_path == "/api/ldplayer/status":
             if "fast=1" not in query:
                 LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
-            else:
-                LDPLAYER_LAST_ADB["has_gemini_key"] = bool(ldp.resolve_gemini_api_key())
-                LDPLAYER_LAST_ADB["masked_gemini_key"] = ldp.mask_secret(ldp.resolve_gemini_api_key())
-                LDPLAYER_LAST_ADB["has_gemini_free_key"] = bool(ldp.resolve_gemini_free_api_key())
-                LDPLAYER_LAST_ADB["masked_gemini_free_key"] = ldp.mask_secret(ldp.resolve_gemini_free_api_key())
+            LDPLAYER_LAST_ADB["has_gemini_key"] = bool(ldp.resolve_gemini_api_key())
+            LDPLAYER_LAST_ADB["masked_gemini_key"] = ldp.mask_secret(ldp.resolve_gemini_api_key())
+            LDPLAYER_LAST_ADB["has_gemini_free_key"] = bool(ldp.resolve_gemini_free_api_key())
+            LDPLAYER_LAST_ADB["masked_gemini_free_key"] = ldp.mask_secret(ldp.resolve_gemini_free_api_key())
             payload = dict(LDPLAYER_LAST_ADB)
             payload.update({
                 "job": dict(LDPLAYER_JOB),
