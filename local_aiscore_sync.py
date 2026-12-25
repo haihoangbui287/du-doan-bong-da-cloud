@@ -2133,12 +2133,10 @@ def build_ui_html():
     </div>
     <div class="row" style="margin-bottom:8px;padding:10px;background:#0b1220;border:1px solid var(--border);border-radius:9px;">
       <select id="botMinScore" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Ngưỡng gửi Telegram cho kèo Tài/Xỉu bàn thắng (O/U)">
-        <option value="7.8">⚽ TG O/U ≥ 7.8</option>
+        <option value="7.0">⚽ TG O/U ≥ 7.0</option>
+        <option value="7.6">⚽ TG O/U ≥ 7.6</option>
         <option value="8.0" selected>⚽ TG O/U ≥ 8.0</option>
-        <option value="8.2">⚽ TG O/U ≥ 8.2</option>
         <option value="8.5">⚽ TG O/U ≥ 8.5</option>
-        <option value="8.8">⚽ TG O/U ≥ 8.8</option>
-        <option value="9.0">⚽ TG O/U ≥ 9.0</option>
         <option value="99.0">⚽ TG O/U: Tắt</option>
       </select>
       <select id="botMinScoreAh" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Ngưỡng gửi Telegram cho kèo Handicap (Châu Á) &amp; 1X2 / Khác">

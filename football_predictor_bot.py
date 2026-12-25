@@ -1676,10 +1676,12 @@ def _apply_rlm_guardrails(picks, candidates):
                 p["action"] = "WATCH_LIVE"
                 warns.append(f"[BẪY 1X2↔AH -0.8đ] {div_msg} — né kèo chấp, ưu tiên xem xét O/U hoặc chờ Live.")
 
-        # Cắt vùng nhiễu < 8.0 (đặc biệt vùng 7.5–7.9 bị lỗ -5.54u trong backtest 152 trận)
-        if str(p.get("action") or "").upper() == "BET" and cur_sc < 8.0:
+        # Cắt vùng nhiễu theo cấu hình TG O/U (mặc định < 8.0; nếu người dùng chủ động hạ O/U xuống 7.6 hoặc 7.0 thì giữ BET cho O/U đạt ngưỡng đó)
+        ou_cfg_min = min(8.0, float((load_bot_config() or {}).get("min_score_telegram") or 8.0))
+        noise_floor = ou_cfg_min if is_ou_pick else 8.0
+        if str(p.get("action") or "").upper() == "BET" and cur_sc < noise_floor:
             p["action"] = "WATCH_LIVE"
-            warns.append(f"[CẮT NHIỄU <8.0] Điểm {cur_sc}/10 dưới ngưỡng 8.0 (vùng 7.5–7.9 WR 46.9%) — chuyển THEO DÕI LIVE.")
+            warns.append(f"[CẮT NHIỄU <{noise_floor:.1f}] Điểm {cur_sc}/10 dưới ngưỡng {noise_floor:.1f} — chuyển THEO DÕI LIVE.")
 
         # Siết Handicap đơn (>= 8.5 + Two-Way Alignment); giữ O/U >= 8.0 (WR 65.4% trong backtest)
         if is_ah_pick and str(p.get("action") or "").upper() == "BET":
@@ -2335,13 +2337,17 @@ def run_football_prediction(
             sc = float(p.get("diem_tin_cay") or 0)
             mkt = _classify_market_type(p.get("keo_chinh"))
             is_ou = (mkt == "Tài Xỉu bàn thắng (O/U)")
-            if act != "BET":
-                continue
+            warn_s = str(p.get("canh_bao_bay") or "")
             if is_ou:
                 if ou_min >= 99.0 or sc < ou_min:
                     continue
+                if ou_min < 8.0:
+                    if act == "NO_BET" or "[RLM -1.0đ]" in warn_s:
+                        continue
+                elif act != "BET":
+                    continue
             else:
-                if ah_min >= 99.0 or sc < ah_min:
+                if act != "BET" or ah_min >= 99.0 or sc < ah_min:
                     continue
             h_p, a_p = _split_home_away(p.get("tran_dau", ""))
             pkey = f"{today}|{normalize_team_name(canonicalize_team_name(h_p))}|{normalize_team_name(canonicalize_team_name(a_p))}"
