@@ -2215,10 +2215,10 @@ def build_ui_html():
       <div class="row" style="gap:8px;flex-wrap:wrap;">
         <button class="blue" onclick="pollBotStatus()">🔄 Làm mới thống kê</button>
         <button class="warn" onclick="toggleAiscoreWebPanel()">🌐 Đối chiếu từ aiscore.com</button>
-        <button class="sec" onclick="runBotGrade()">📊 Chấm điểm trận FT ngay</button>
+        <button class="sec" id="botGradeBtn" title="Tự động chạy hằng ngày lúc 06:00 &amp; 18:00 (giờ VN), không gửi Telegram" onclick="runBotGrade()">📊 Chấm điểm trận FT ngay</button>
       </div>
     </div>
-    <p>Phân tích chi tiết các kèo đã có kết quả thực tế (<code>WIN / HALF_WIN / LOSS / HALF_LOSS / PUSH</code>) theo <b>thang điểm tin cậy</b>, <b>loại kèo (Handicap / Tài Xỉu bàn thắng)</b> và <b>giải đấu</b>.</p>
+    <p>Phân tích chi tiết các kèo đã có kết quả thực tế (<code>WIN / HALF_WIN / LOSS / HALF_LOSS / PUSH</code>) theo <b>thang điểm tin cậy</b>, <b>loại kèo (Handicap / Tài Xỉu bàn thắng)</b> và <b>giải đấu</b> · ⏰ Tự động chấm điểm hằng ngày lúc <b>06:00</b> &amp; <b>18:00</b> (giờ VN, không gửi Telegram).</p>
 
     <div id="aiscoreWebPanel" style="display:none;margin:10px 0 14px;padding:12px;background:#0b1220;border:1px solid #f59e0b66;border-radius:10px;">
       <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
@@ -3788,7 +3788,7 @@ async function runBotGrade() {{
     const r = await apiFetch('api/bot/grade', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ push_to_sheet: true, send_telegram: true }})
+      body: JSON.stringify({{ push_to_sheet: true, send_telegram: false }})
     }});
     const d = await r.json();
     if (!d.ok) alert(d.error || 'Không thể chạy đối soát kết quả');
@@ -4292,24 +4292,53 @@ def _prune_prematch_recent(ttl_sec=None):
 DAILY_FT_STATE_FILE = os.path.join(BASE_DIR, "daily_ft_scan_state.json")
 
 
-def _load_daily_ft_date():
+AUTO_GRADE_SCHEDULE_HOURS_VN = (6, 18)
+
+
+def _load_daily_ft_slots():
     try:
         if os.path.exists(DAILY_FT_STATE_FILE):
-            return str((json.load(open(DAILY_FT_STATE_FILE, "r", encoding="utf-8")) or {}).get("last_date") or "")
+            data = json.load(open(DAILY_FT_STATE_FILE, "r", encoding="utf-8")) or {}
+            slots = data.get("ran_slots")
+            if isinstance(slots, list):
+                return [str(s) for s in slots if s]
     except Exception:
         pass
-    return ""
+    return []
 
 
-def _save_daily_ft_date(dt_str, note=""):
+def _save_daily_ft_slot(slot_key, note=""):
     try:
+        slots = _load_daily_ft_slots()
+        if slot_key not in slots:
+            slots.append(slot_key)
+        slots = slots[-20:]
         with open(DAILY_FT_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"last_date": dt_str, "ran_at": _now_vn("%Y-%m-%d %H:%M:%S"), "note": note}, f, ensure_ascii=False, indent=2)
+            json.dump(
+                {
+                    "ran_slots": slots,
+                    "last_slot": slot_key,
+                    "last_date": str(slot_key)[:10],
+                    "ran_at": _now_vn("%Y-%m-%d %H:%M:%S"),
+                    "note": note,
+                },
+                f,
+                ensure_ascii=False,
+                indent=2,
+            )
     except Exception:
         pass
 
 
-def _run_bot_grade_job(push_to_sheet=True, send_telegram=True, scan_aiscore_ft=False):
+def _get_due_auto_grade_slot(now_vn, ran_slots):
+    """Trả về slot_key ('YYYY-MM-DD_HH') nếu đang ở khung giờ chấm điểm 06:00 hoặc 18:00 VN và chưa chạy slot đó."""
+    if now_vn.hour not in AUTO_GRADE_SCHEDULE_HOURS_VN:
+        return ""
+    slot_key = f"{now_vn.strftime('%Y-%m-%d')}_{now_vn.hour:02d}"
+    return "" if slot_key in set(ran_slots or []) else slot_key
+
+
+def _run_bot_grade_job(push_to_sheet=True, send_telegram=False, scan_aiscore_ft=False):
     try:
         BOT_GRADE_JOB["error"] = ""
         aiscore_ft_note = ""
@@ -4394,16 +4423,20 @@ def _bot_scheduler_loop():
                         manual_trigger=False,
                     )
 
-            # 2) ĐÃ TẮT TỰ ĐỘNG CHỐT KẾT QUẢ & TÍCH LŨY DNA NGẦM CỦA BOT (theo yêu cầu người dùng):
-            # Tránh chấm nhầm trận đang đá (VD: Bengaluru U21 3-1 bị chấm nhầm FT 0-0).
-            # Người dùng chủ động đối soát qua web aiscore.com (tab Finished) hoặc bấm nút thủ công "Chấm điểm trận FT ngay".
-            if cfg.get("auto_grade_enabled", False) and not BOT_GRADE_JOB.get("running"):
-                grade_interval_sec = max(1, int(cfg.get("auto_grade_hours") or 6)) * 3600
-                if (now - last_grade_ts) >= grade_interval_sec:
-                    last_grade_ts = now
-                    BOT_GRADE_JOB["running"] = True
-                    BOT_GRADE_JOB["error"] = ""
-                    _run_bot_grade_job(push_to_sheet=True, send_telegram=False, scan_aiscore_ft=False)
+            # 2) Tự động chấm điểm trận FT cố định lúc 06:00 sáng & 18:00 chiều (giờ VN) hằng ngày, KHÔNG gửi Telegram.
+            # Trận chưa có kết quả FT trên nguồn tự động sẽ giữ nguyên PENDING/WATCH_LIVE để người dùng chủ động cập nhật.
+            now_vn_dt = datetime.now(VN_TZ)
+            due_slot = _get_due_auto_grade_slot(now_vn_dt, _load_daily_ft_slots())
+            if due_slot and not BOT_GRADE_JOB.get("running"):
+                _save_daily_ft_slot(due_slot, note=f"Auto grade {due_slot} VN (no Telegram)")
+                BOT_GRADE_JOB["running"] = True
+                BOT_GRADE_JOB["error"] = ""
+                BOT_GRADE_JOB["progress"] = f"[Auto {now_vn_dt.strftime('%H:%M')} VN] Đang tự động chấm điểm trận FT..."
+                threading.Thread(
+                    target=_run_bot_grade_job,
+                    kwargs={"push_to_sheet": True, "send_telegram": False, "scan_aiscore_ft": False},
+                    daemon=True,
+                ).start()
 
             # 3) Tùy chọn: tự chạy Bot định kỳ tổng hợp từ Fair_Odds_Python
             if cfg.get("auto_enabled") and not BOT_JOB.get("running"):
@@ -5287,7 +5320,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     return
                 data = self._read_json()
                 push_sh = bool(data.get("push_to_sheet", True))
-                send_tg = bool(data.get("send_telegram", True))
+                send_tg = bool(data.get("send_telegram", False))
                 scan_ft = bool(data.get("scan_aiscore_ft", False))
                 BOT_GRADE_JOB["running"] = True
                 BOT_GRADE_JOB["error"] = ""
