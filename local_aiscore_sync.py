@@ -4340,7 +4340,7 @@ def _run_bot_grade_job(push_to_sheet=True, send_telegram=True, scan_aiscore_ft=F
         BOT_GRADE_JOB["running"] = False
 
 
-def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram=True, min_score_telegram=0.0, dedup_telegram=False, manual_trigger=False):
+def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram=True, min_score_telegram=0.0, dedup_telegram=False, manual_trigger=False, override_ldplayer_rows=None):
     try:
         BOT_JOB["error"] = ""
         BOT_JOB["progress"] = "Đang đồng bộ Kho ADN League-DNA Tracker & chấm điểm định lượng..."
@@ -4349,7 +4349,7 @@ def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram
             sync_sheet_first=sync_sheet_first,
             send_telegram=send_telegram,
             live_rows=LATEST_STATE.get("rows") or [],
-            ldplayer_rows=LDPLAYER_STATE.get("rows") or [],
+            ldplayer_rows=(override_ldplayer_rows if override_ldplayer_rows is not None else (LDPLAYER_STATE.get("rows") or [])),
             min_score_telegram=min_score_telegram,
             dedup_telegram=dedup_telegram,
             manual_trigger=manual_trigger,
@@ -4451,15 +4451,15 @@ def _prune_past_ldplayer_rows(rows, max_age_min=150, grace_kickoff_min=15):
         st_low = str(r.get("Trang_Thai_Tran") or "").lower()
         if any(k in st_low for k in ("hết giờ", "kết thúc", "hoãn", "hủy", "ft", "aet", "ap", "finished", "ended", "postpon", "cancel")):
             continue
-        # Kiểm tra thời gian quét (YYYY-MM-DD HH:MM)
         scanned_str = str(r.get("Thoi_Gian_Quet_VN") or "").strip()[:16]
+        gio_raw = str(r.get("Gio_Da") or r.get("Gio_Da_VN") or r.get("Trang_Thai_Tran") or "").strip()
         is_live = bool(r.get("Phut_Live") or "đang diễn ra" in st_low or "live" in st_low)
+        parsed_ko = False
         if scanned_str:
             try:
                 sc_dt = datetime.strptime(scanned_str, "%Y-%m-%d %H:%M").replace(tzinfo=timezone(timedelta(hours=7)))
                 age_min = (now_vn - sc_dt).total_seconds() / 60.0
                 if is_live:
-                    # Ước lượng phút thi đấu hiện tại để cắt ngay trận LIVE đã đá xong (~108' tính cả HT & bù giờ)
                     ph_raw = str(r.get("Phut_Live") or "").strip().lower()
                     cur_min = None
                     if "ht" in ph_raw or "nghỉ" in ph_raw:
@@ -4474,30 +4474,30 @@ def _prune_past_ldplayer_rows(rows, max_age_min=150, grace_kickoff_min=15):
                     elif age_min > 120.0:
                         continue
                 else:
-                    if age_min > max_age_min:
-                        continue
-                    # Nếu có "(còn Xp)" thì tính đúng mốc bóng lăn = lúc quét + X phút
-                    m_rem = re.search(r"còn\s*(\d+)\s*p", st_low)
+                    # 1) Ưu tiên "(còn Xp)" trong Gio_Da hoặc Trang_Thai_Tran
+                    m_rem = re.search(r"còn\s*(\d+)\s*p", f"{gio_raw} {st_low}".lower())
                     if m_rem:
                         ko_dt = sc_dt + timedelta(minutes=int(m_rem.group(1)))
+                        parsed_ko = True
                         if (now_vn - ko_dt).total_seconds() / 60.0 > grace_kickoff_min:
                             continue
+                    else:
+                        # 2) Đọc giờ đá HH:MM từ Gio_Da (không bị xóa nhầm sau 2.5h nếu trận chưa đá)
+                        m_hm = re.search(r"\b(\d{1,2}):(\d{2})\b", gio_raw)
+                        if m_hm:
+                            ko_dt = sc_dt.replace(hour=int(m_hm.group(1)) % 24, minute=int(m_hm.group(2)) % 60, second=0, microsecond=0)
+                            if ko_dt < sc_dt - timedelta(hours=6):
+                                ko_dt += timedelta(days=1)
+                            parsed_ko = True
+                            if (now_vn - ko_dt).total_seconds() / 60.0 > grace_kickoff_min:
+                                continue
+                    if parsed_ko:
+                        if age_min > 18 * 60:
+                            continue
+                    elif age_min > max_age_min:
+                        continue
             except Exception:
                 pass
-        # Nếu không có "(còn Xp)" nhưng có giờ đá HH:MM (chỉ áp cho trận sắp diễn ra)
-        if not is_live:
-            ko_raw = str(r.get("Gio_Da_VN") or r.get("Trang_Thai_Tran") or "")
-            m_hm = re.search(r"\b(\d{1,2}):(\d{2})\b", ko_raw)
-            if m_hm and scanned_str:
-                try:
-                    sc_date = datetime.strptime(scanned_str[:10], "%Y-%m-%d").replace(tzinfo=timezone(timedelta(hours=7)))
-                    ko_dt = sc_date.replace(hour=int(m_hm.group(1)), minute=int(m_hm.group(2)))
-                    if (now_vn - ko_dt).total_seconds() / 60.0 > grace_kickoff_min:
-                        # Tránh cắt nhầm trận rạng sáng hôm sau (00:00-05:59) vừa quét tối hôm trước
-                        if (now_vn - ko_dt).total_seconds() / 3600.0 < 18:
-                            continue
-                except Exception:
-                    pass
         out.append(r)
     return out
 
@@ -4689,6 +4689,7 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                         "min_score_telegram": float(bcfg.get("min_score_telegram") or 8.0),
                         "dedup_telegram": bool(dedup_prematch),
                         "manual_trigger": bool(manual_trigger),
+                        "override_ldplayer_rows": list(rows) if (is_prematch_45m or is_selected) else None,
                     },
                     daemon=True,
                 ).start()
