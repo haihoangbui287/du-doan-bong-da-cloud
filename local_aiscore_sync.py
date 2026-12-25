@@ -2866,6 +2866,7 @@ function renderBotUi(d) {{
       <div class="pick-line" data-k="reason"></div>
       <div class="pick-line" data-k="inplay"></div>
       <div class="pick-meta" data-k="warn"></div>
+      <div class="pick-meta" data-k="model" style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);color:#c084fc;font-weight:600;"></div>
     `;
     card.querySelector('.pick-title').textContent = p.tran_dau || '';
     card.querySelector('.pick-meta').textContent = `🏆 ${{p.giai_dau || ''}} | ⏰ ${{p.gio_da || ''}} | ${{p.nhom_dna || ''}}`;
@@ -2874,6 +2875,15 @@ function renderBotUi(d) {{
     card.querySelector('[data-k=reason]').textContent = `💡 Lý do: ${{p.ly_do_chot || ''}}`;
     card.querySelector('[data-k=inplay]').textContent = `⚡ In-Play: ${{p.keo_vang_inplay || ''}}`;
     card.querySelector('[data-k=warn]').textContent = p.canh_bao_bay ? `⚠️ ${{p.canh_bao_bay}}` : '';
+    const mEl = card.querySelector('[data-k=model]');
+    const mUsed = String(p.model_used || state.engine || '').trim();
+    if (mEl) {{
+      if (mUsed) {{
+        mEl.textContent = `🤖 Mô hình AI: ${{mUsed}}`;
+      }} else {{
+        mEl.style.display = 'none';
+      }}
+    }}
     grid.appendChild(card);
   }}
 
