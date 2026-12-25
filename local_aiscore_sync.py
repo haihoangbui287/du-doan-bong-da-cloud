@@ -4646,6 +4646,13 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                 ldp.save_ldplayer_cache(LDPLAYER_STATE)
         if is_prematch_45m:
             LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận sắp đá trước {prematch_window_min}p (đã lấy đội hình & đồng bộ {target_sheet}) → đang chuyển sang Bot chốt kèo..."
+        elif is_selected and only_keys:
+            got_keys = {re.sub(r"\s+", " ", str(r.get("Tran_Dau") or "").strip().lower()) for r in rows}
+            miss_keys = [k for k in only_keys if re.sub(r"\s+", " ", str(k).strip().lower()) not in got_keys]
+            if miss_keys:
+                LDPLAYER_JOB["progress"] = f"Đã gom {len(rows)}/{len(only_keys)} trận đã tích (thiếu: {', '.join(miss_keys[:3])}) → đang chạy Bot theo model chính..."
+            else:
+                LDPLAYER_JOB["progress"] = f"Hoàn tất đủ {len(rows)}/{len(only_keys)} trận đã tích (đã đồng bộ {target_sheet}) → đang chạy Bot theo model chính..."
         elif is_live_tab:
             LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận Đang diễn ra → Đã đồng bộ Bảng Live & {target_sheet} (AISCORE_LIVE)."
         elif resume and added_count == 0:
@@ -4657,14 +4664,14 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
         # Tự động kích hoạt Bot Dự Đoán & gửi Telegram sau khi thu thập App AiScore xong (luôn chạy với prematch_45m hoặc khi auto_after_scan bật)
         try:
             bcfg = fbot.load_bot_config()
-            if (is_prematch_45m or bcfg.get("auto_after_scan")) and not BOT_JOB.get("running"):
+            if (is_prematch_45m or is_selected or bcfg.get("auto_after_scan")) and not BOT_JOB.get("running"):
                 BOT_JOB["running"] = True
                 BOT_JOB["error"] = ""
                 BOT_JOB["progress"] = f"Đang chạy Bot Dự Đoán trên {len(rows)} trận vừa quét..."
                 threading.Thread(
                     target=_run_bot_predict_job,
                     kwargs={
-                        "source": "prematch_45m_final" if is_prematch_45m else ("live" if is_live_tab else "favorites"),
+                        "source": "prematch_45m_final" if is_prematch_45m else ("selected_manual" if is_selected else ("live" if is_live_tab else "favorites")),
                         "sync_sheet_first": True,
                         "send_telegram": bool(bcfg.get("auto_send_telegram", True)),
                         "min_score_telegram": float(bcfg.get("min_score_telegram") or 8.0),
@@ -5331,6 +5338,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                         "prematch_window_min": 45,
                         "dedup_prematch": False,
                         "only_keys": sel,
+                        "manual_trigger": True,
                     },
                     daemon=True,
                 ).start()

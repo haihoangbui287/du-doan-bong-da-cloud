@@ -3030,7 +3030,11 @@ class LDPlayerAiScoreCollector:
         cleanup_old_captures(max_age_hours=2)
         purge_all_png_captures()
         self.connect()
-        target_keys = {str(k).strip().lower() for k in (only_keys or []) if str(k).strip()} or None
+        target_keys = {
+            re.sub(r"\s+", " ", str(k).strip().lower())
+            for k in (only_keys or [])
+            if str(k).strip()
+        } or None
         if source_mode in ("selected", "prematch_45m"):
             # Restart nhanh app AiScore để LUÔN bắt đầu từ đầu danh sách (Live -> sắp diễn ra gần nhất)
             self.restart_aiscore_app(wait_after=4.0)
@@ -3061,7 +3065,7 @@ class LDPlayerAiScoreCollector:
         state_lock = threading.Lock()
         os.makedirs(CAPTURES_DIR, exist_ok=True)
         no_move_swipes = 0
-        max_swipes = 10 if (source_mode == "selected") else (12 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
+        max_swipes = 22 if (source_mode == "selected") else (12 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
         total_swipes = 0
         last_screen_sig = None
         captured_count = 0
@@ -3138,7 +3142,7 @@ class LDPlayerAiScoreCollector:
                 for m in visible_matches:
                     if self.stop_check() or captured_count >= max_matches:
                         break
-                    key = m["tran_dau"].strip().lower()
+                    key = re.sub(r"\s+", " ", m["tran_dau"].strip().lower())
                     if target_keys is not None and key not in target_keys:
                         continue
                     if target_keys is None and not _has_valid_preview_odd(m):
@@ -3225,7 +3229,10 @@ class LDPlayerAiScoreCollector:
                     if source_mode == "selected" and not expanded_for_selected:
                         if self._expand_upcoming_group_if_needed(list_xml):
                             expanded_for_selected = True
-                    self._swipe_down(0.60)
+                            last_screen_sig = None
+                            no_move_swipes = 0
+                            continue
+                    self._swipe_down(0.65 if source_mode == "selected" else 0.60)
                     total_swipes += 1
 
             for fut in futures:

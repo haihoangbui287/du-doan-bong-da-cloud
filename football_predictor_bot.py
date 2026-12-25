@@ -1385,7 +1385,7 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
     fair_rows = sections.get("FAIR_ODDS") or []
 
     raw_items = []
-    if source in ("favorites", "aiscore", "combined", "prematch_45m_final"):
+    if source in ("favorites", "aiscore", "combined", "prematch_45m_final", "selected_manual"):
         for r in ldplayer_rows:
             raw_items.append(("AISCORE_7TAB", r))
     if source in ("live", "combined"):
@@ -1904,7 +1904,7 @@ def _build_prediction_attempts(
     - Hết trần Helium / 00h-06h auto / Helium lỗi tạm thời -> ưu tiên gemini-3.8-flash (hoặc fallback_model người dùng chọn) trên Free Key.
     - Xem trước (non-45m) -> dùng flash-lite Free Key để giữ trọn quota analysis model cho chốt kèo.
     """
-    is_final_45m = (str(source or "").strip().lower() == "prematch_45m_final")
+    is_final_45m = (str(source or "").strip().lower() in ("prematch_45m_final", "selected_manual"))
     pref = str(pref_model or "gemini-helium").strip().lower()
     fb = str(fallback_model or "auto").strip().lower()
     helium_allowed_now = bool(in_helium_hours) or bool(manual_trigger) or bool(night_override)
