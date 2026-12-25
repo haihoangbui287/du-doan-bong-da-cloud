@@ -1586,9 +1586,33 @@ def _parse_lineups_summary(texts_list):
     return " | ".join(parts)
 
 
+_SINGLE_TEAM_TAG = "[riêng từng đội, KHÔNG phải tổng 2 đội]"
+
+
+def _tag_single_team_trend_text(raw_text):
+    """Gắn nhãn rõ '[riêng từng đội, KHÔNG phải tổng 2 đội]' (idempotent) cho các dòng Trên/Dưới bàn, thẻ, phạt góc trong Xu hướng 10T AiScore."""
+    parts = []
+    for raw_p in str(raw_text or "").split("|"):
+        p = raw_p.strip()
+        if not p:
+            continue
+        if "riêng từng đội" not in p.lower() and re.search(
+            r"\b(?:trên|dưới|tài|xỉu|over|under)\s*\d+(?:[.,]\d+)?\s*(?:bàn|thẻ|phạt\s*góc|góc)",
+            p,
+            re.I,
+        ):
+            if ":" in p:
+                left, right = p.split(":", 1)
+                p = f"{left.strip()} {_SINGLE_TEAM_TAG}: {right.strip()}"
+            else:
+                p = f"{p} {_SINGLE_TEAM_TAG}"
+        parts.append(p)
+    return " | ".join(parts)
+
+
 def _parse_trends_from_texts(texts_list):
-    """Bóc tách Xu hướng 10 trận (T-H-B, BT, SBT, Cầm bóng, Sút/trận, Chuỗi, BTTS, Góc, Thẻ).
-    Loại bỏ các dòng 'Trên/Dưới X bàn' khỏi Xu_Huong_10T_Tong_Hop vì là thống kê 1 bên đội bóng, không phải tổng 2 đội.
+    """Bóc tách Xu hướng 10 trận (T-H-B, BT, SBT, Cầm bóng, Sút/trận, Chuỗi, BTTS, Trên/Dưới bàn, Góc, Thẻ).
+    Giữ lại các dòng 'Trên/Dưới X bàn / phạt góc / thẻ' nhưng gắn nhãn '[riêng từng đội, KHÔNG phải tổng 2 đội]' để AI hiểu đúng bản chất dữ liệu.
     """
     best_slice = []
     for texts in texts_list:
@@ -1604,7 +1628,7 @@ def _parse_trends_from_texts(texts_list):
         joined_all = " | ".join(_norm_num(t) for texts in texts_list for t in texts)
         goc_fb = re.findall(r"(?:Dưới|Trên)\s*[\d.]+\s*phạt góc[^|]*", joined_all, re.I)
         the_fb = re.findall(r"(?:Dưới|Trên)\s*[\d.]+\s*thẻ[^|]*", joined_all, re.I)
-        return "", " | ".join(goc_fb[:2]), " | ".join(the_fb[:2])
+        return "", _tag_single_team_trend_text(" | ".join(goc_fb[:2])), _tag_single_team_trend_text(" | ".join(the_fb[:2]))
 
     metric_prefixes = (
         "T-H-B", "Bàn thắng ghi", "Bàn thua", "Kiểm soát bóng", "Sút (trận)", "Số cú sút",
@@ -1632,12 +1656,11 @@ def _parse_trends_from_texts(texts_list):
             val_str = " vs ".join(vals) if vals else "-"
             norm_lbl = _norm_num(tok)
             if "phạt góc" in norm_lbl.lower():
-                goc_parts.append(f"{norm_lbl}: {val_str}")
+                goc_parts.append(f"{norm_lbl} {_SINGLE_TEAM_TAG}: {val_str}")
             elif "thẻ" in norm_lbl.lower():
-                the_parts.append(f"{norm_lbl}: {val_str}")
+                the_parts.append(f"{norm_lbl} {_SINGLE_TEAM_TAG}: {val_str}")
             elif re.search(r"^(?:trên|dưới)\s*\d+(?:[.,]\d+)?\s*bàn", norm_lbl, re.I):
-                i = j
-                continue
+                summary_parts.append(f"{norm_lbl} {_SINGLE_TEAM_TAG}: {val_str}")
             else:
                 short_lbl = (
                     norm_lbl
@@ -2449,9 +2472,9 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
         "- Chan_Thuong_Treo_Gio: danh sách cầu thủ chấn thương/treo giò & lý do\n"
         "- San_Thoi_Tiet: tên sân, thành phố, nhiệt độ/thời tiết\n"
         "- Giai_Doan_Ghi_Ban: giai đoạn ghi bàn & thủng lưới (0-15..75-90) đáng chú ý từ biểu đồ\n"
-        "- Xu_Huong_10T_Tong_Hop: T-H-B, BT, SBT, Kiểm soát bóng %, Sút/trận, Chuỗi, BTTS (BỎ QUA dòng Trên/Dưới 2.5 bàn vì đó là thống kê 1 bên đội bóng, không phải tổng 2 đội)\n"
-        "- Xu_Huong_Goc_10T: thống kê phạt góc 10 trận (ví dụ Dưới 10.5 phạt góc 10/10 vs 9/10) (chỉ thống kê 1 đội, tham khảo phụ — KHÔNG dùng làm căn cứ chính)\n"
-        "- Xu_Huong_The_10T: thống kê thẻ phạt 10 trận (ví dụ Dưới 4.5 thẻ) (chỉ thống kê 1 đội, tham khảo phụ — KHÔNG dùng làm căn cứ chính)\n"
+        "- Xu_Huong_10T_Tong_Hop: T-H-B, BT, SBT, Kiểm soát bóng %, Sút/trận, Chuỗi, BTTS, và nếu có Trên/Dưới 2.5 bàn thì BẮT BUỘC gắn nhãn '[riêng từng đội, KHÔNG phải tổng 2 đội]'\n"
+        "- Xu_Huong_Goc_10T: thống kê phạt góc 10 trận, BẮT BUỘC gắn nhãn '[riêng từng đội, KHÔNG phải tổng 2 đội]' (ví dụ Dưới 10.5 phạt góc [riêng từng đội, KHÔNG phải tổng 2 đội]: 10/10 vs 9/10)\n"
+        "- Xu_Huong_The_10T: thống kê thẻ phạt 10 trận, BẮT BUỘC gắn nhãn '[riêng từng đội, KHÔNG phải tổng 2 đội]' (ví dụ Dưới 4.5 thẻ [riêng từng đội, KHÔNG phải tổng 2 đội]: 9/10 vs 9/10)\n"
         "- H2H_Doi_Khang: tỷ số & kèo các lần đối đầu gần nhất\n"
         "- Thang_Thua_Keo_H2H: thống kê thắng/thua kèo Châu Á trong H2H (đọc ô tô màu vàng khi bật 1x2|% và tính tỷ lệ Thắng/Hòa/Thua từng trận)\n"
         "- Thang_Thua_Tai_Xiu_H2H: thống kê Tài/Xỉu trong H2H (đọc ô O/U tô màu vàng từng trận)\n"
@@ -2463,7 +2486,7 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
         "- Thang_Thua_Keo_Khach: tỷ lệ thắng/thua kèo Châu Á các trận gần đây của Đội khách (W/W1/2/P/L1/2/L)\n"
         "- Thang_Thua_Tai_Xiu_Khach: tỷ lệ nổ Tài/Xỉu các trận gần đây của Đội khách (O/O1/2/P/U1/2/U)\n"
         "- Du_Lieu_BXH: vị trí các đội liên quan trên BXH\n"
-        "- Tom_Tat_Nhan_Dinh_AI: nhận định nhanh 2-3 câu về ưu thế kèo, Tài/Xỉu, tỷ lệ thắng kèo gần đây, Góc & rủi ro chấn thương/xoay tua (KHÔNG lấy Trên 2.5 bàn / Dưới 4.5 thẻ / Dưới 10.5 góc trong Xu hướng 10T làm căn cứ chính vì đó là thống kê 1 đội)."
+        "- Tom_Tat_Nhan_Dinh_AI: nhận định nhanh 2-3 câu về ưu thế kèo, Tài/Xỉu, tỷ lệ thắng kèo gần đây, Góc & rủi ro chấn thương/xoay tua (KHÔNG dùng Trên 2.5 bàn / Dưới 4.5 thẻ / Dưới 10.5 góc trong Xu hướng 10T làm căn cứ chính hoặc suy luận Xỉu; chỉ tham khảo phụ khi cực hiếm cả 2 đội đều vượt mốc riêng rất cao)."
     )
     if match_meta and match_meta.get("tran_dau"):
         prompt += f"\nGợi ý tên trận từ danh sách Yêu thích: {match_meta['tran_dau']}."
@@ -3430,7 +3453,7 @@ def format_ldplayer_ai_prompt(rows):
     if not rows:
         return "Chưa có trận Yêu thích nào được thu thập từ LDPlayer."
     blocks = [
-        "Hãy phân tích chuyên sâu các trận đấu từ app AiScore (LDPlayer) dưới đây theo dữ liệu tỷ lệ kèo, chấn thương, mật độ nghỉ và phong độ Sân nhà/Sân khách cùng giải (đã loại bỏ thống kê 1 bên đội bóng Trên/Dưới 2.5 bàn, Dưới 4.5 thẻ, Dưới 10.5 phạt góc trong bảng Xu hướng 10T vì không phản ánh tổng 2 đội):\n"
+        "Hãy phân tích chuyên sâu các trận đấu từ app AiScore (LDPlayer) dưới đây theo dữ liệu tỷ lệ kèo, chấn thương, mật độ nghỉ và phong độ Sân nhà/Sân khách cùng giải. Lưu ý: các dòng Trên/Dưới 2.5 bàn, Dưới 4.5 thẻ, Dưới 10.5 phạt góc trong Xu hướng 10T đã được gắn nhãn [riêng từng đội, KHÔNG phải tổng 2 đội] — KHÔNG dùng số thấp để suy luận Xỉu hoặc làm căn cứ chính; chỉ tham khảo phụ khi cực hiếm cả 2 đội đều vượt mốc riêng rất cao:\n"
     ]
     for idx, r in enumerate(rows, 1):
         live_line = ""
@@ -3440,11 +3463,14 @@ def format_ldplayer_ai_prompt(rows):
                 f"Kèo góc: {r.get('Keo_Goc_Live','')} | Gợi ý góc v2.0: {r.get('Goi_Y_Goc_V2','')}\n"
                 f"- Diễn biến Live: {r.get('Dien_Bien_Live','')}\n"
             )
-        xh_parts = [
-            p.strip() for p in str(r.get("Xu_Huong_10T_Tong_Hop") or "").split("|")
-            if p.strip() and not re.search(r"(?:trên|dưới|tài|xỉu|over|under)\s*\d+(?:[.,]\d+)?\s*(?:bàn|thẻ|phạt\s*góc|góc)", p, re.I)
-        ]
-        xh_clean = " | ".join(xh_parts)
+        xh_tagged = _tag_single_team_trend_text(r.get("Xu_Huong_10T_Tong_Hop") or "")
+        goc_tagged = _tag_single_team_trend_text(r.get("Xu_Huong_Goc_10T") or "")
+        the_tagged = _tag_single_team_trend_text(r.get("Xu_Huong_The_10T") or "")
+        goc_the_line = (
+            f"- Góc/Thẻ 10T (tham khảo phụ, riêng từng đội): {' | '.join(x for x in (goc_tagged, the_tagged) if x)}\n"
+            if (goc_tagged or the_tagged)
+            else ""
+        )
         blocks.append(
             f"=== TRẬN {idx}: {r.get('Tran_Dau','')} ({r.get('Giai_Dau','')}) | Giờ: {r.get('Gio_Da','')} | {r.get('Trang_Thai_Tran','')} ===\n"
             + live_line
@@ -3454,8 +3480,9 @@ def format_ldplayer_ai_prompt(rows):
             f"- Chấn thương/Treo giò: {r.get('Chan_Thuong_Treo_Gio','')}\n"
             f"- Sân & Thời tiết: {r.get('San_Thoi_Tiet','')}\n"
             f"- Giai đoạn ghi bàn: {r.get('Giai_Doan_Ghi_Ban','')}\n"
-            f"- Xu hướng 10T: {xh_clean}\n"
-            f"- Đối đầu H2H: {r.get('H2H_Doi_Khang','')}\n"
+            f"- Xu hướng 10T: {xh_tagged}\n"
+            + goc_the_line
+            + f"- Đối đầu H2H: {r.get('H2H_Doi_Khang','')}\n"
             f"- Thắng/Thua kèo H2H: {r.get('Thang_Thua_Keo_H2H','')} | Tài/Xỉu H2H: {r.get('Thang_Thua_Tai_Xiu_H2H','')}\n"
             f"- Mật độ ngày nghỉ: {r.get('Mat_Do_Nghi_Nha_Khach','')}\n"
             f"- Phong độ Sân nhà: {r.get('Phong_Do_San_Nha_Giai','')}\n"
