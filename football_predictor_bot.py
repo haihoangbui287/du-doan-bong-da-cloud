@@ -1452,7 +1452,8 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
             except Exception:
                 pass
 
-        # NGUYÊN TẮC 5 SKILL.md: BỎ QUA bẫy thống kê góc đơn lẻ AiScore (Xu_Huong_Goc_10T / Goi_Y_Goc_V2 từ mẫu cũ)
+        # BỎ QUA cả 3 thống kê 1 bên đội bóng trong bảng Xu hướng 10T AiScore (Trên/Dưới 2.5 bàn, Dưới 4.5 thẻ, Dưới 10.5 phạt góc)
+        # vì chỉ tính riêng 1 đội, không phản ánh tổng 2 đội trong trận.
         item = {
             "source": src_tag,
             "tran_dau": tran_dau,
@@ -1476,7 +1477,7 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
             "chan_thuong": str(r.get("Chan_Thuong_Treo_Gio") or "").strip()[:220],
             "mat_do_nghi": str(r.get("Mat_Do_Nghi_Nha_Khach") or "").strip(),
             "rest_under_72h_alert": rest_alert,
-            "xu_huong_10t": str(r.get("Xu_Huong_10T_Tong_Hop") or "").strip(),
+            "xu_huong_10t": _sanitize_xu_huong_10t(r.get("Xu_Huong_10T_Tong_Hop") or ""),
             "h2h": str(r.get("H2H_Doi_Khang") or "").strip()[:450],
             "keo_h2h": f"AH: {r.get('Thang_Thua_Keo_H2H','')} | TX: {r.get('Thang_Thua_Tai_Xiu_H2H','')}".strip()[:320],
             "keo_nha": f"AH: {r.get('Thang_Thua_Keo_Nha','')} | TX: {r.get('Thang_Thua_Tai_Xiu_Nha','')} | Phong độ: {r.get('Phong_Do_San_Nha_Giai','')}".strip()[:450],
@@ -1491,6 +1492,15 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
             break
 
     return merged
+
+
+def _sanitize_xu_huong_10t(raw_text):
+    """Loại bỏ các thống kê 1 bên đội bóng (Trên/Dưới 2.5 bàn, Dưới 4.5 thẻ, Dưới 10.5 phạt góc) khỏi Xu_Huong_10T_Tong_Hop."""
+    parts = [
+        p.strip() for p in str(raw_text or "").split("|")
+        if p.strip() and not re.search(r"\b(?:trên|dưới|tài|xỉu|over|under)\s*\d+(?:[.,]\d+)?\s*(?:bàn|thẻ|phạt\s*góc|góc)", p, re.I)
+    ]
+    return " | ".join(parts)
 
 
 def _parse_ou_line_val(raw_str):
@@ -1974,7 +1984,7 @@ NGUYÊN TẮC BẮT BUỘC:
    - Nhóm 2 (Premier League, Championship, Serie A, La Liga, Eredivisie, Primeira Liga, Süper Lig, Brazil Serie A, Pro League): Ưu tiên Chủ nhà / Cửa trên uy tín -0.5/-0.75.
    - Nhóm 3 (V.League 1, Serie B Ý/Brazil, Hy Lạp, Romania, Ba Lan): Chỉ chọn Chủ -0.5 hoặc Xỉu 2.25, loại bỏ chấp sâu -1.0+.
    - Nhóm 4 (A-League, MLS, Bundesliga 1/2, Eerste Divisie, Thụy Sĩ, Áo, Đan Mạch, Na Uy, Thụy Điển): Ưu tiên Tài 2.5/2.75 & Tài In-Play 60'-90'.
-3. BỎ QUA hoàn toàn thống kê phạt góc đơn lẻ của AiScore ("Dưới 10.5 phạt góc: X/10"); chỉ đánh giá góc theo ADN Phạt Góc thực chiến & kịch bản Hawkes In-Play (cửa dưới dẫn bàn -> cửa trên dồn góc; dẫn sâu >= 2 bàn -> Xỉu góc).
+3. BỎ QUA HOÀN TOÀN nhóm thống kê 1 bên đội bóng trong bảng Xu hướng 10T của AiScore ("Trên/Dưới 2.5 bàn: X/10", "Dưới 4.5 thẻ: X/10", "Dưới 10.5 phạt góc: X/10") — các chỉ số này CHỈ tính riêng 1 đội, KHÔNG phải tổng 2 đội trong trận, TUYỆT ĐỐI KHÔNG dùng làm căn cứ chính để dự đoán Tài/Xỉu bàn thắng, Thẻ hay Phạt góc. Khi đánh giá Tài/Xỉu bàn thắng, CHỈ căn cứ vào tỷ số thực tế & tổng BT+SBT (5T/10T/Sân nhà/Sân khách), thống kê Tài/Xỉu từng trận (Thang_Thua_Tai_Xiu_Nha/Khach/H2H), biến động kèo O/U (Mở->Live) và Hồ sơ ADN thực chiến; phạt góc chỉ đánh giá theo ADN Phạt Góc & kịch bản Hawkes In-Play.
 4. Chiết khấu 8-15% nếu có cờ nghỉ < 72h hoặc vắng trụ cột. Cấm kèo Pre-match cho trận Giao Hữu. Sẵn sàng đặt action="NO_BET" hoặc "WATCH_LIVE" nếu không đạt Value Edge >= +4% hoặc thiếu Đồng Thuận Hai Chiều.
 5. Quản trị vốn hiện tại: xem dòng `TRẠNG THÁI QUẢN TRỊ VỐN HIỆN TẠI` trong dữ liệu đầu vào (áp dụng Kelly phân tầng an toàn 0.25x, trần 0.30%-0.65%/kèo theo điểm tin cậy).
 6. BỘ LỌC DÒNG TIỀN & RLM (CỰC KỲ QUAN TRỌNG — KHÔNG HIỂU NGƯỢC):
