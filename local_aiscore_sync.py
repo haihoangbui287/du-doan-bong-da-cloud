@@ -2140,12 +2140,10 @@ def build_ui_html():
         <option value="99.0">⚽ TG O/U: Tắt</option>
       </select>
       <select id="botMinScoreAh" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Ngưỡng gửi Telegram cho kèo Handicap (Châu Á) &amp; 1X2 / Khác">
+        <option value="7.0">🎯 TG AH / 1X2 ≥ 7.0</option>
+        <option value="7.6">🎯 TG AH / 1X2 ≥ 7.6</option>
         <option value="8.0">🎯 TG AH / 1X2 ≥ 8.0</option>
-        <option value="8.2">🎯 TG AH / 1X2 ≥ 8.2</option>
         <option value="8.5" selected>🎯 TG AH / 1X2 ≥ 8.5</option>
-        <option value="8.6">🎯 TG AH / 1X2 &gt; 8.5</option>
-        <option value="8.8">🎯 TG AH / 1X2 ≥ 8.8</option>
-        <option value="9.0">🎯 TG AH / 1X2 ≥ 9.0</option>
         <option value="99.0">🎯 TG AH / 1X2: Tắt</option>
       </select>
       <select id="botPrimaryModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chọn Gemini Helium có giới hạn (06h-24h, khóa cứng $9.50), Helium 24/7 không giới hạn (vượt cả $9.50), hoặc Gemini 3.8 Flash Free ($0)">

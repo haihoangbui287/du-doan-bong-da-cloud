@@ -1676,18 +1676,20 @@ def _apply_rlm_guardrails(picks, candidates):
                 p["action"] = "WATCH_LIVE"
                 warns.append(f"[BẪY 1X2↔AH -0.8đ] {div_msg} — né kèo chấp, ưu tiên xem xét O/U hoặc chờ Live.")
 
-        # Cắt vùng nhiễu theo cấu hình TG O/U (mặc định < 8.0; nếu người dùng chủ động hạ O/U xuống 7.6 hoặc 7.0 thì giữ BET cho O/U đạt ngưỡng đó)
-        ou_cfg_min = min(8.0, float((load_bot_config() or {}).get("min_score_telegram") or 8.0))
-        noise_floor = ou_cfg_min if is_ou_pick else 8.0
+        # Cắt vùng nhiễu theo cấu hình TG O/U & TG AH/1X2 (mặc định O/U < 8.0, AH < 8.5)
+        b_cfg = load_bot_config() or {}
+        ou_cfg_min = min(8.0, float(b_cfg.get("min_score_telegram") or 8.0))
+        ah_cfg_min = min(8.5, float(b_cfg.get("min_score_ah_telegram") or 8.5))
+        noise_floor = ou_cfg_min if is_ou_pick else min(8.0, ah_cfg_min)
         if str(p.get("action") or "").upper() == "BET" and cur_sc < noise_floor:
             p["action"] = "WATCH_LIVE"
             warns.append(f"[CẮT NHIỄU <{noise_floor:.1f}] Điểm {cur_sc}/10 dưới ngưỡng {noise_floor:.1f} — chuyển THEO DÕI LIVE.")
 
-        # Siết Handicap đơn (>= 8.5 + Two-Way Alignment); giữ O/U >= 8.0 (WR 65.4% trong backtest)
+        # Siết Handicap đơn theo cấu hình TG AH/1X2 (mặc định >= 8.5 + Two-Way Alignment)
         if is_ah_pick and str(p.get("action") or "").upper() == "BET":
-            if cur_sc < 8.5:
+            if cur_sc < ah_cfg_min:
                 p["action"] = "WATCH_LIVE"
-                warns.append(f"[SIẾT AH] Handicap đơn {cur_sc}/10 < 8.5 — chuyển THEO DÕI LIVE (giữ BET cho O/U ≥ 8.0 hoặc AH ≥ 8.5).")
+                warns.append(f"[SIẾT AH] Handicap đơn {cur_sc}/10 < {ah_cfg_min:.1f} — chuyển THEO DÕI LIVE.")
             elif "rlm" in existing_warn.lower() or "ngược" in existing_warn.lower():
                 p["action"] = "WATCH_LIVE"
                 warns.append("[SIẾT AH] Handicap đơn dính cảnh báo RLM — không đạt Two-Way Alignment, chuyển THEO DÕI LIVE.")
@@ -2347,7 +2349,12 @@ def run_football_prediction(
                 elif act != "BET":
                     continue
             else:
-                if act != "BET" or ah_min >= 99.0 or sc < ah_min:
+                if ah_min >= 99.0 or sc < ah_min:
+                    continue
+                if ah_min < 8.0:
+                    if act == "NO_BET" or "[RLM -1.0đ]" in warn_s or "[BẪY 1X2↔AH" in warn_s:
+                        continue
+                elif act != "BET":
                     continue
             h_p, a_p = _split_home_away(p.get("tran_dau", ""))
             pkey = f"{today}|{normalize_team_name(canonicalize_team_name(h_p))}|{normalize_team_name(canonicalize_team_name(a_p))}"
