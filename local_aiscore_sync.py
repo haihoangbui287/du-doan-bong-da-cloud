@@ -1966,8 +1966,13 @@ def build_ui_html():
     .err {{ border-color:#dc2626; color:#fca5a5; }}
     table {{ width:100%; border-collapse:collapse; font-size:12px; margin-top:10px; }}
     th, td {{ border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; white-space:nowrap; }}
-    th {{ color:var(--blue); position:sticky; top:0; background:#0b1220; }}
-    .table-box {{ max-height:420px; max-width:100%; overflow:auto; -webkit-overflow-scrolling:touch; border:1px solid var(--border); border-radius:8px; }}
+    th {{ color:var(--blue); position:sticky; top:0; background:#0b1220; z-index:2; }}
+    .table-box {{ max-height:420px; max-width:100%; overflow:auto; -webkit-overflow-scrolling:touch; border:1px solid var(--border); border-radius:8px; scrollbar-width:thin; scrollbar-color:#475569 #0b1220; }}
+    .table-box table {{ margin-top:0; }}
+    .table-box::-webkit-scrollbar {{ width:8px; height:8px; }}
+    .table-box::-webkit-scrollbar-track {{ background:#0b1220; border-radius:8px; }}
+    .table-box::-webkit-scrollbar-thumb {{ background:#475569; border-radius:8px; }}
+    .table-box::-webkit-scrollbar-thumb:hover {{ background:#64748b; }}
     code {{ background:#0b1220; padding:2px 6px; border-radius:4px; color:#cbd5e1; }}
     .calc-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; margin-top:10px; }}
     .field label {{ display:block; font-size:11.5px; color:var(--muted); margin-bottom:4px; font-weight:600; }}
@@ -1990,7 +1995,7 @@ def build_ui_html():
     .f-VETO {{ border-left-color:#ef4444; color:#fecaca; }}
     .f-WARN {{ border-left-color:#f59e0b; color:#fde68a; }}
     pre.report {{ background:#0b1220; border:1px solid var(--border); border-radius:8px; padding:12px; font:12.5px/1.5 ui-monospace,Consolas,monospace; white-space:pre-wrap; color:#cbd5e1; margin-top:10px; }}
-    .stepper {{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; }}
+    .stepper {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }}
     .step-tab {{
       display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left;
       background:#0b1220; color:var(--text); border:1px solid var(--border); border-radius:10px;
@@ -2052,10 +2057,6 @@ def build_ui_html():
   </div>
 
   <div class="stepper" role="tablist" aria-label="Các mục chức năng">
-    <button type="button" class="step-tab" id="stepBtn1" onclick="switchStep(1)">
-      <div class="step-top"><span class="step-num">Google Sheet</span><span class="step-pill" id="stepPill1">...</span></div>
-      <div class="step-name">Cấu hình WEBAPP_URL</div>
-    </button>
     <button type="button" class="step-tab" id="stepBtn2" onclick="switchStep(2)">
       <div class="step-top"><span class="step-num">{tab5_kicker}</span><span class="step-pill" id="stepPill5">ADB</span></div>
       <div class="step-name">{tab5_title}</div>
@@ -2076,54 +2077,14 @@ def build_ui_html():
 
   <div id="globalJobBanner" class="global-job"></div>
 
-  <div class="card step-panel" id="stepPanel1">
-    <h2>Cấu hình WEBAPP_URL &amp; Sheet đích</h2>
-    <div class="row" style="margin-bottom:10px;">
-      <div style="flex:1;min-width:220px;"><input id="webappUrl" type="text" placeholder="Dán https://script.google.com/macros/s/.../exec" /></div>
-      <button class="sec" onclick="saveUrl()">Lưu WEBAPP_URL</button>
-    </div>
-    <div class="row">
-      <div style="width:240px;max-width:100%;">
-        <input id="sheetName" type="text" value="{DEFAULT_LIVE_SHEET}" oninput="const hb=document.getElementById('hdrSheetBadge');if(hb)hb.textContent='Sheet: '+(this.value.trim()||'{DEFAULT_LIVE_SHEET}');" placeholder="Tên tab Google Sheet đích" />
-      </div>
-      <span style="font-size:12.5px;color:var(--muted);">Đồng bộ hợp nhất vào 1 sheet duy nhất (mặc định <code>{DEFAULT_LIVE_SHEET}</code>).</span>
-    </div>
-    <div id="urlStatus" class="status">Đang kiểm tra cấu hình...</div>
-  </div>
-
   <div class="card step-panel" id="stepPanel2">
     <h2>Thu thập Trận Sắp Đá (45p), Đang Diễn Ra &amp; Yêu Thích từ {device_name} → {DEFAULT_LIVE_SHEET}</h2>
     <p>Mở app AiScore trên {device_name} → chọn quét <b>Trận sắp đá trong 45 phút tới</b> (tự động lấy đội hình, kèo mở/live, H2H &amp; đẩy sang Bot dự đoán), <b>Trực tiếp (Đang diễn ra)</b> vào khối <code>AISCORE_LIVE</code>, hoặc <b>Yêu thích</b> vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
     <div class="row" style="margin-bottom:10px;">
-      <button class="blue" onclick="checkLdplayerStatus()">🔍 Kiểm tra ADB</button>
-      <select id="ldSourceMode" class="ctrl-select">
-        <option value="prematch_45m" selected>⏰ Toàn bộ trận sắp đá trong 45 phút tới (có đội hình + tự chạy Bot)</option>
-        <option value="live">🔴 Các trận Đang Diễn Ra (Trực tiếp → AISCORE_LIVE)</option>
-        <option value="favorites">★ Mục Yêu Thích (7 tab + diễn biến Live nếu đang đá)</option>
-        <option value="favorites_live">★🔴 Chỉ trận Đang Diễn Ra trong Yêu Thích</option>
-      </select>
-      <div style="width:92px;"><input id="ldMaxMatches" type="number" min="1" max="50" value="8" title="Số trận tối đa mỗi lượt" /></div>
-      <select id="ldSpeedMode" class="ctrl-select">
-        <option value="fast">⚡ Chế độ Nhanh (~4-9s/trận — Diễn biến Live / Kèo, Góc/Thẻ)</option>
-        <option value="full">📸 Đầy đủ 16+ ảnh (Full 7 tab + Diễn biến Live)</option>
-      </select>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
-        <input id="ldAutoPush" type="checkbox" checked /> Tự đẩy Google Sheet ngay sau mỗi trận
-      </label>
       <button id="ldCollectBtn" onclick="startLdplayerCollect(false)">📱 Thu thập từ đầu</button>
       <button class="blue" id="ldResumeBtn" onclick="startLdplayerCollect(true)" disabled>▶️ Tiếp tục quét</button>
       <button class="danger" id="ldStopBtn" onclick="stopLdplayerCollect()" disabled>⏹️ Dừng quét</button>
-      <button id="ldPushBtn" class="warn" onclick="pushLdplayerSheet()" disabled>Đẩy Yêu thích lên {DEFAULT_LIVE_SHEET}</button>
       <button class="sec" onclick="copyLdplayerPrompt()">📋 Copy Dữ Kiện Hỏi AI</button>
-    </div>
-    <div class="row" style="margin-bottom:8px;">
-      <div style="flex:1;min-width:220px;"><input id="geminiKey" type="text" placeholder="Tùy chọn: Dán GEMINI_API_KEY để đọc trực tiếp toàn bộ ảnh chụp bằng AI Vision..." /></div>
-      <button class="sec" onclick="saveGeminiKey()">Lưu Gemini Key</button>
-    </div>
-    <div class="row" style="margin-bottom:8px;">
-      <div style="flex:1;min-width:220px;"><input id="ldFolder" type="text" value="{ldp.DEFAULT_SHARED_PICTURES}" placeholder="Hoặc đường dẫn thư mục ảnh AiScore đã chụp sẵn..." /></div>
-      <input id="ldFolderMatch" type="text" style="width:220px;max-width:100%;" placeholder="Tên trận (tùy chọn)" />
-      <button class="sec" onclick="analyzeLdplayerFolder()">🖼️ Đọc Ảnh Thư Mục Này</button>
     </div>
     <div id="ldStatus" class="status">Đang kiểm tra trạng thái {device_name}...</div>
     <div style="margin-top:12px;padding:12px;background:#0b1220;border:1px solid var(--border);border-radius:10px;">
@@ -2167,44 +2128,44 @@ def build_ui_html():
     <p>Lưu trữ bền vững <b>Kho ADN Đội Bóng</b> (SQLite cục bộ + Google Sheet <code>League-DNA Tracker</code>), tự động quét toàn bộ trận trước 45 phút trên AiScore, chấm kèo tối ưu gửi <b>Telegram riêng (@bongdalocal_bot) 24/7</b>, và tự đối soát kết quả trận đã kết thúc để <b>tích lũy ADN 4 chiều</b> sau mỗi trận.</p>
     <div class="row" style="margin-bottom:10px;">
       <button id="botPrematchBtn" onclick="runPrematch45mNow()">⏰ Quét Trận Trước 45p &amp; Chốt Kèo Ngay</button>
-      <button class="blue" id="botGradeBtn" onclick="runBotGrade()">📊 Chấm Điểm &amp; Tích Lũy ADN</button>
-      <select id="botSource" class="ctrl-select">
-        <option value="combined">🔥 Tổng hợp (App AiScore + Fair_Odds_Python)</option>
-        <option value="favorites">★ Chỉ Trận từ App AiScore (45p / Yêu thích)</option>
-        <option value="live">🔴 Chỉ Trận Đang Diễn Ra (Live In-Play)</option>
-        <option value="fair_odds">📊 Chỉ Bảng Fair_Odds_Python (36+ giải)</option>
-      </select>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
-        <input id="botSendTg" type="checkbox" checked /> ✈️ Tự gửi Telegram
-      </label>
-      <button id="botRunBtn" onclick="runBotPredict()">🤖 Chạy Bot Dự Đoán</button>
       <button class="warn" id="botTgBtn" onclick="sendBotTelegram()" disabled>✈️ Gửi Lại TG</button>
       <button class="sec" onclick="copyBotReport()">📋 Copy Báo Cáo</button>
     </div>
     <div class="row" style="margin-bottom:8px;padding:10px;background:#0b1220;border:1px solid var(--border);border-radius:9px;">
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
-        <input id="botAutoPrematch45m" type="checkbox" checked /> ⏰ Tự quét toàn bộ trận trước 45p mỗi 15 phút (24/7)
-      </label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
-        <input id="botAutoAfterScan" type="checkbox" checked /> Tự chạy Bot &amp; báo Telegram sau mỗi lần quét App AiScore
-      </label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
-        <input id="botAutoEnabled" type="checkbox" /> Bật Bot chạy định kỳ thêm từ Sheet:
-      </label>
-      <select id="botIntervalMin" class="ctrl-select" style="width:auto;">
-        <option value="30">Mỗi 30 phút</option>
-        <option value="60" selected>Mỗi 60 phút</option>
-        <option value="120">Mỗi 2 giờ</option>
+      <select id="botMinScore" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Ngưỡng gửi Telegram cho kèo Tài/Xỉu bàn thắng (O/U)">
+        <option value="7.8">⚽ TG O/U ≥ 7.8</option>
+        <option value="8.0" selected>⚽ TG O/U ≥ 8.0</option>
+        <option value="8.2">⚽ TG O/U ≥ 8.2</option>
+        <option value="8.5">⚽ TG O/U ≥ 8.5</option>
+        <option value="8.8">⚽ TG O/U ≥ 8.8</option>
+        <option value="9.0">⚽ TG O/U ≥ 9.0</option>
+        <option value="99.0">⚽ TG O/U: Tắt</option>
       </select>
-      <select id="botMinScore" class="ctrl-select" style="width:auto;">
-        <option value="7.0">Gửi TG từ 7.0/10</option>
-        <option value="7.2" selected>Gửi TG từ 7.2/10</option>
-        <option value="7.5">Gửi TG từ 7.5/10</option>
-        <option value="8.0">Gửi TG từ 8.0/10</option>
+      <select id="botMinScoreAh" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Ngưỡng gửi Telegram cho kèo Handicap (Châu Á) &amp; 1X2 / Khác">
+        <option value="8.0">🎯 TG AH / 1X2 ≥ 8.0</option>
+        <option value="8.2">🎯 TG AH / 1X2 ≥ 8.2</option>
+        <option value="8.5" selected>🎯 TG AH / 1X2 ≥ 8.5</option>
+        <option value="8.6">🎯 TG AH / 1X2 &gt; 8.5</option>
+        <option value="8.8">🎯 TG AH / 1X2 ≥ 8.8</option>
+        <option value="9.0">🎯 TG AH / 1X2 ≥ 9.0</option>
+        <option value="99.0">🎯 TG AH / 1X2: Tắt</option>
+      </select>
+      <select id="botPrimaryModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chọn Gemini Helium có giới hạn (06h-24h, khóa cứng $9.50), Helium 24/7 không giới hạn (vượt cả $9.50), hoặc Gemini 3.8 Flash Free ($0)">
+        <option value="gemini-helium">🧠 Model: Gemini Helium (06h-24h; hết trần/00h-06h → 3.8 Flash Free)</option>
+        <option value="gemini-helium-unlimited">🚀 Model: Gemini Helium 24/7 (Không giới hạn — vượt cả $9.50)</option>
+        <option value="gemini-3.8-flash">⚡ Model: Gemini 3.8 Flash (Free - $0)</option>
+      </select>
+      <select id="botFallbackModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Model Free dự phòng khi hết trần Helium, khung 00h-06h, hoặc 3.8 Flash Free gặp lỗi">
+        <option value="auto">🔄 Dự phòng Free: Tự động (3.8 → 3.6 → Lite)</option>
+        <option value="gemini-3.8-flash">🔄 Ưu tiên Free: 3.8 Flash (lỗi → 3.6 / Lite)</option>
+        <option value="gemini-3.6-flash">🔄 Ưu tiên Free: 3.6 Flash (lỗi → 3.8 / Lite)</option>
+        <option value="gemini-3.5-flash-lite">🔄 Ưu tiên Free: 3.5 Flash-Lite (lỗi → 3.1 Lite)</option>
+        <option value="gemini-3.1-flash-lite">🔄 Ưu tiên Free: 3.1 Flash-Lite (ổn định nhất)</option>
       </select>
       <button class="sec" onclick="saveBotConfig()">💾 Lưu Cấu Hình Bot</button>
     </div>
     <div id="botMetaStatus" class="status">Đang kiểm tra kho ADN &amp; kết nối Telegram...</div>
+    <div id="botBudgetStatus" class="status" style="display:none;margin-top:6px;"></div>
     <div id="botGradeStatus" class="status" style="display:none;"></div>
     <div style="margin-top:10px;padding:12px;background:#0b1220;border:1px solid var(--border);border-radius:10px;">
       <div class="row" style="justify-content:space-between;margin-bottom:8px;">
@@ -2314,6 +2275,7 @@ def build_ui_html():
       <div style="font-size:12px;color:var(--muted);" id="pfScopeHint">Đang xem: <b>Chỉ kèo BET ≥ 8.0</b> (khớp 100% KPI tổng quan ở trên).</div>
       <select id="pfScopeSelect" style="width:310px;max-width:100%;" onchange="renderPerfBreakdown(lastBreakdown)">
         <option value="bet" selected>🎯 Chỉ kèo BET ≥ 8.0 (Khớp KPI chuẩn)</option>
+        <option value="tg">✈️ Chỉ kèo đã gửi Telegram</option>
         <option value="all">📊 Tất cả trận đã chấm (gồm theo dõi / &lt; 8.0)</option>
       </select>
     </div>
@@ -2359,6 +2321,54 @@ def build_ui_html():
             </tr>
           </thead>
           <tbody id="pfScoreMarketBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="margin-top:16px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
+        <h3 style="margin:0;font-size:14px;color:#38bdf8;">📅 Hiệu suất theo Ngày × Thang điểm</h3>
+        <select id="pfDateBand" style="width:170px;" onchange="renderPerfBreakdown(lastBreakdown)">
+          <option value="">Tất cả thang điểm</option>
+          <option value="9,0 trở lên">9,0 trở lên</option>
+          <option value="8,5 – 8,9">8,5 – 8,9</option>
+          <option value="8,0 – 8,4">8,0 – 8,4</option>
+          <option value="7,5 – 7,9">7,5 – 7,9</option>
+          <option value="7,0 – 7,4">7,0 – 7,4</option>
+          <option value="6,5 – 6,9">6,5 – 6,9</option>
+          <option value="Dưới 6,5">Dưới 6,5</option>
+        </select>
+      </div>
+      <div class="table-box" style="max-height:245px;overflow-y:auto;">
+        <table>
+          <thead>
+            <tr><th>Ngày</th><th>Thang điểm</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>AH (W-L)</th><th>T/X (W-L)</th><th>Winrate</th><th>PnL (u)</th></tr>
+          </thead>
+          <tbody id="pfDateBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="margin-top:16px;">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
+        <h3 style="margin:0;font-size:14px;color:#c084fc;">🤖 Hiệu suất theo Mô hình AI × Thang điểm</h3>
+        <select id="pfModelBand" style="width:170px;" onchange="renderPerfBreakdown(lastBreakdown)">
+          <option value="">Tất cả thang điểm</option>
+          <option value="9,0 trở lên">9,0 trở lên</option>
+          <option value="8,5 – 8,9">8,5 – 8,9</option>
+          <option value="8,0 – 8,4">8,0 – 8,4</option>
+          <option value="7,5 – 7,9">7,5 – 7,9</option>
+          <option value="7,0 – 7,4">7,0 – 7,4</option>
+          <option value="6,5 – 6,9">6,5 – 6,9</option>
+          <option value="Dưới 6,5">Dưới 6,5</option>
+        </select>
+      </div>
+      <div class="table-box" style="max-height:280px;overflow-y:auto;">
+        <table>
+          <thead>
+            <tr><th>Mô hình AI</th><th>Thang điểm</th><th>Đã chấm</th><th>Thắng</th><th>Thua</th><th>Hòa</th><th>AH (W-L)</th><th>T/X (W-L)</th><th>Winrate</th><th>PnL (u)</th></tr>
+          </thead>
+          <tbody id="pfModelBody"></tbody>
         </table>
       </div>
     </div>
@@ -2545,9 +2555,9 @@ async function logoutPin() {{
 
 function switchStep(n) {{
   const parsed = parseInt(n, 10);
-  const stepNum = (parsed >= 1 && parsed <= 5) ? parsed : 2;
+  const stepNum = (parsed >= 2 && parsed <= 5) ? parsed : 2;
   currentStep = stepNum;
-  for (let i = 1; i <= 5; i++) {{
+  for (let i = 2; i <= 5; i++) {{
     const btn = document.getElementById('stepBtn' + i);
     const panel = document.getElementById('stepPanel' + i);
     if (btn) btn.classList.toggle('active', i === stepNum);
@@ -2561,21 +2571,18 @@ async function init() {{
   let initStep = 2;
   try {{
     const saved = parseInt(localStorage.getItem('aiscore_active_step_v3') || '0', 10);
-    if (saved >= 1 && saved <= 5) initStep = saved;
+    if (saved >= 2 && saved <= 5) initStep = saved;
   }} catch (e) {{}}
   const r = await apiFetch('api/status');
   const d = await r.json();
   const el = document.getElementById('urlStatus');
   const p1 = document.getElementById('stepPill1');
   if (d.has_webapp_url) {{
-    el.className = 'status ok';
-    el.textContent = 'Đã sẵn sàng WEBAPP_URL: ' + d.masked_url;
+    if (el) {{ el.className = 'status ok'; el.textContent = 'Đã sẵn sàng WEBAPP_URL: ' + d.masked_url; }}
     if (p1) {{ p1.className = 'step-pill ok'; p1.textContent = 'Đã lưu ✓'; }}
   }} else {{
-    el.className = 'status err';
-    el.textContent = 'Chưa lưu WEBAPP_URL.';
+    if (el) {{ el.className = 'status err'; el.textContent = 'Chưa lưu WEBAPP_URL.'; }}
     if (p1) {{ p1.className = 'step-pill warn'; p1.textContent = 'Chưa lưu'; }}
-    initStep = 1;
   }}
   switchStep(initStep);
   await checkLdplayerStatus();
@@ -2608,17 +2615,23 @@ function renderBotUi(d) {{
 
   if (!botConfigLoaded && cfg) {{
     botConfigLoaded = true;
-    const elP = document.getElementById('botAutoPrematch45m');
-    const elA = document.getElementById('botAutoAfterScan');
-    const elE = document.getElementById('botAutoEnabled');
-    const elI = document.getElementById('botIntervalMin');
     const elM = document.getElementById('botMinScore');
-    if (elP) elP.checked = cfg.auto_prematch_45m !== false;
-    if (elA) elA.checked = !!cfg.auto_after_scan;
-    if (elE) elE.checked = !!cfg.auto_enabled;
-    if (elI && cfg.interval_min) elI.value = String(cfg.interval_min);
+    const elMah = document.getElementById('botMinScoreAh');
+    const elMod = document.getElementById('botPrimaryModel');
     if (elM && cfg.min_score_telegram !== undefined && cfg.min_score_telegram !== null) {{
       elM.value = Number(cfg.min_score_telegram).toFixed(1);
+    }}
+    if (elMah) {{
+      elMah.value = Number(cfg.min_score_ah_telegram ?? 8.5).toFixed(1);
+    }}
+    if (elMod) {{
+      if (cfg.primary_model === 'gemini-helium-unlimited') elMod.value = 'gemini-helium-unlimited';
+      else if (cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.5-flash-lite') elMod.value = 'gemini-3.8-flash';
+      else elMod.value = 'gemini-helium';
+    }}
+    const elFb = document.getElementById('botFallbackModel');
+    if (elFb) {{
+      elFb.value = cfg.fallback_model || 'auto';
     }}
   }}
 
@@ -2629,7 +2642,11 @@ function renderBotUi(d) {{
   if (tgBtn) tgBtn.disabled = !!job.running || !state.telegram_html;
   lastBotReportText = state.report_text || '';
 
-  const dnaTotal = (stats.curated_teams || 0) + (stats.auto_teams || 0);
+  const dbCur = perf.db_dna_curated || 0;
+  const dbAuto = perf.db_dna_auto || 0;
+  const dbBot = perf.db_dna_bot_accumulated || 0;
+  const dbTotal = dbCur + dbAuto + dbBot;
+  const dnaTotal = dbTotal > 0 ? dbTotal : ((stats.curated_teams || 0) + (stats.auto_teams || 0));
   const tgStr = tg.configured ? `Telegram: Bot riêng @bongdalocal_bot ✓` : 'Telegram: Chưa cấu hình';
   if (pill) {{
     if (job.running || gradeJob.running) {{ pill.className = 'step-pill warn'; pill.textContent = 'Đang chạy...'; }}
@@ -2646,12 +2663,48 @@ function renderBotUi(d) {{
   }} else {{
     st.className = dnaTotal ? 'status ok' : 'status';
     const dnaLine = dnaTotal
-      ? `🧬 Kho ADN: ${{stats.curated_teams || 0}} tuyển chọn + ${{stats.auto_teams || 0}} tự động + ${{perf.db_dna_bot_accumulated || 0}} Bot tích lũy | ${{stats.golden_rules || 0}} Quy Tắc Vàng | Fair Odds: ${{stats.fair_odds_rows || 0}} trận (sync: ${{d.dna_updated_at || '-'}})`
+      ? `🧬 Kho ADN: ${{dnaTotal}} đội (${{dbTotal > 0 ? dbCur : (stats.curated_teams || 0)}} tuyển chọn + ${{dbTotal > 0 ? dbAuto : (stats.auto_teams || 0)}} tự động + ${{dbBot}} Bot tích lũy) | ${{stats.golden_rules || 0}} Quy Tắc Vàng | Fair Odds: ${{stats.fair_odds_rows || 0}} trận (sync: ${{d.dna_updated_at || '-'}})`
       : '🧬 Kho ADN chưa đồng bộ (bấm "Đồng bộ & Lưu Kho ADN" để nạp từ Google Sheet)';
     const tgLast = state.last_telegram_status ? ` | ✈️ ${{state.last_telegram_status}} (${{state.last_telegram_at || ''}})` : '';
     const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 45}}p mỗi ${{cfg.prematch_interval_min || 15}}p` : '';
-    const autoTxt = cfg.auto_enabled ? ` | ⏱️ Auto Sheet mỗi ${{cfg.interval_min || 60}}p` : '';
-    st.textContent = `${{dnaLine}}\n✈️ ${{tgStr}}${{tgLast}}${{pmTxt}}${{autoTxt}}`;
+    st.textContent = `${{dnaLine}}\n✈️ ${{tgStr}}${{tgLast}}${{pmTxt}}`;
+  }}
+
+  const gbEl = document.getElementById('botBudgetStatus');
+  const gb = d.gemini_budget || null;
+  if (gbEl && gb) {{
+    gbEl.style.display = 'block';
+    const mode = gb.mode || 'normal';
+    const isHeliumUnlimited = (cfg.primary_model === 'gemini-helium-unlimited');
+    gbEl.className = (mode === 'hard_stop' && !isHeliumUnlimited)
+      ? 'status err'
+      : ((mode === 'downgrade_lite' || (mode === 'hard_stop' && isHeliumUnlimited)) ? 'status warn' : 'status ok');
+    const badge = mode === 'hard_stop'
+      ? (isHeliumUnlimited ? ' | 🚀 Đang vượt trần $9.50 (Helium 24/7 không giới hạn)' : ' | 🛑 ĐÃ KHÓA CỨNG (≥$9.50)')
+      : (mode === 'downgrade_lite' ? (isHeliumUnlimited ? ' | ⚠️ Vượt $8.00 (Helium 24/7 vẫn chạy)' : ' | ⚡ Tự hạ Flash-Lite (≥$8.00)') : '');
+    const isFlashOnly = (cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.5-flash-lite');
+    const isNightAutoLite = !isFlashOnly && !isHeliumUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date !== gb.vn_today);
+    const isNightManualHelium = !isFlashOnly && !isHeliumUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date === gb.vn_today);
+    const capHit = !isHeliumUnlimited && (Number(gb.today_flash_calls || 0) >= Number(gb.daily_flash_cap || 20));
+    const fbMap = {{
+      'gemini-3.6-flash': '3.6 Flash Free',
+      'gemini-3.8-flash': '3.8 Flash Free',
+      'gemini-3.5-flash-lite': '3.5 Lite Free',
+      'gemini-3.1-flash-lite': '3.1 Lite Free',
+      'gemini-4-hydrogen': '4 Hydrogen Free',
+    }};
+    const fbLbl = fbMap[cfg.fallback_model] || '3.8 Flash Free';
+    const modLabel = isFlashOnly
+      ? `⚡ ${{fbLbl}}`
+      : (isHeliumUnlimited
+        ? '🚀 Helium 24/7 (Không giới hạn)'
+        : (isNightAutoLite
+          ? `🌙 ${{fbLbl}} (auto 00h-06h)`
+          : (capHit
+            ? `⚡ ${{fbLbl}} (hết trần Helium)`
+            : (isNightManualHelium ? '🧠 Helium (thao tác đêm nay)' : '🧠 Helium (06h-24h)'))));
+    const freeInfo = ` | Free: ${{gb.free_calls || 0}}`;
+    gbEl.textContent = `💳 Tín dụng Gemini ${{gb.month || ''}}: $${{Number(gb.est_usd || 0).toFixed(2)}} / $${{Number(gb.limit_usd || 10).toFixed(2)}} (${{Number(gb.pct || 0).toFixed(1)}}%) | Đang chọn: ${{modLabel}} | Bóng đá: ${{gb.football_calls || 0}} | OCR: ${{gb.ocr_calls || 0}} | Trading: ${{gb.trading_calls || 0}} | Helium hôm nay: ${{gb.today_flash_calls || 0}}/${{gb.daily_flash_cap || 30}}${{freeInfo}}${{badge}}`;
   }}
 
   if (gradeSt) {{
@@ -2901,7 +2954,9 @@ function renderPerfBreakdown(bd) {{
   if (hintEl) {{
     hintEl.innerHTML = scopeVal === 'bet'
       ? `Đang xem: <b>Chỉ kèo BET ≥ 8.0</b> (khớp 100% KPI tổng quan: <b>${{ov.graded || 0}}</b> kèo).`
-      : `Đang xem: <b>Tất cả trận đã chấm</b> (gồm cả <b>${{ov.tracked_under8 || 0}}</b> kèo theo dõi / &lt; 8.0).`;
+      : (scopeVal === 'tg'
+        ? `Đang xem: <b>Chỉ kèo đã gửi Telegram</b> (<b>${{ov.tg_graded || 0}}</b> trận đã chấm).`
+        : `Đang xem: <b>Tất cả trận đã chấm</b> (gồm cả <b>${{ov.tracked_under8 || 0}}</b> kèo theo dõi / &lt; 8.0).`);
   }}
 
   const betOnlyBands = new Set(['9,0 trở lên', '8,5 – 8,9', '8,0 – 8,4']);
@@ -2982,6 +3037,98 @@ function renderPerfBreakdown(bd) {{
     return tr;
   }};
 
+  const _renderDimBody = (bodyId, rows, labelColor) => {{
+    const tb = document.getElementById(bodyId);
+    if (!tb) return;
+    tb.innerHTML = '';
+    if (!rows || !rows.length) {{
+      tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:10px;">Chưa có dữ liệu đã chấm.</td></tr>';
+      return;
+    }}
+    for (const r of rows) {{
+      const p = Number(r.pnl_units || 0);
+      const wr = Number(r.win_rate_pct || 0);
+      const ahW = Number(r.ah_wins || 0), ahL = Number(r.ah_losses || 0), ahG = Number(r.ah_graded || 0);
+      const ahP = Math.max(0, ahG - ahW - ahL);
+      const ouW = Number(r.ou_wins || 0), ouL = Number(r.ou_losses || 0), ouG = Number(r.ou_graded || 0);
+      const ouP = Math.max(0, ouG - ouW - ouL);
+      const ahTxt = ahG ? (`${{ahW}}W-${{ahL}}L` + (ahP > 0 ? `-${{ahP}}P` : '')) : '—';
+      const ouTxt = ouG ? (`${{ouW}}W-${{ouL}}L` + (ouP > 0 ? `-${{ouP}}P` : '')) : '—';
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td style="font-weight:700;color:${{labelColor}};white-space:nowrap;">${{_esc(r.label || '')}}</td>
+        <td>${{r.graded || 0}}</td>
+        <td style="color:#86efac;font-weight:700;">${{r.wins || 0}}</td>
+        <td style="color:#fca5a5;">${{r.losses || 0}}</td>
+        <td>${{r.pushes || 0}}</td>
+        <td style="white-space:nowrap;color:${{ahG ? (ahW >= ahL ? '#93c5fd' : '#fca5a5') : '#64748b'}};">${{ahTxt}}</td>
+        <td style="white-space:nowrap;color:${{ouG ? (ouW >= ouL ? '#86efac' : '#fca5a5') : '#64748b'}};">${{ouTxt}}</td>
+        <td style="color:${{wr >= 55 ? '#86efac' : (wr >= 48 ? '#fde68a' : '#fca5a5')}};font-weight:600;">${{wr.toFixed(1)}}%</td>
+        <td style="color:${{p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1')}};font-weight:600;">${{p >= 0 ? '+' : ''}}${{p.toFixed(2)}}u</td>
+      `;
+      tb.appendChild(tr);
+    }}
+  }};
+  const _renderGroupedBandTable = (bodyId, groups, nameKey, nameColor, selectedBand) => {{
+    const tb = document.getElementById(bodyId);
+    if (!tb) return;
+    tb.innerHTML = '';
+    const _mkRow = (nameTxt, bandLabel, bandStyle, r) => {{
+      const p = Number(r.pnl_units || 0);
+      const wr = Number(r.win_rate_pct || 0);
+      const ahW = Number(r.ah_wins || 0), ahL = Number(r.ah_losses || 0), ahG = Number(r.ah_graded || 0);
+      const ahP = Math.max(0, ahG - ahW - ahL);
+      const ahPnl = Number(r.ah_pnl || 0);
+      const ahWr = (ahW + ahL) > 0 ? (ahW * 100 / (ahW + ahL)).toFixed(1) + '%' : '—';
+      const ouW = Number(r.ou_wins || 0), ouL = Number(r.ou_losses || 0), ouG = Number(r.ou_graded || 0);
+      const ouP = Math.max(0, ouG - ouW - ouL);
+      const ouPnl = Number(r.ou_pnl || 0);
+      const ouWr = (ouW + ouL) > 0 ? (ouW * 100 / (ouW + ouL)).toFixed(1) + '%' : '—';
+      const ahTxt = ahG ? (`${{ahW}}W-${{ahL}}L` + (ahP > 0 ? `-${{ahP}}P` : '')) : '—';
+      const ouTxt = ouG ? (`${{ouW}}W-${{ouL}}L` + (ouP > 0 ? `-${{ouP}}P` : '')) : '—';
+      const ahTip = ahG ? `AH WR: ${{ahWr}} | AH PnL: ${{ahPnl >= 0 ? '+' : ''}}${{ahPnl.toFixed(2)}}u` : '';
+      const ouTip = ouG ? `O/U WR: ${{ouWr}} | O/U PnL: ${{ouPnl >= 0 ? '+' : ''}}${{ouPnl.toFixed(2)}}u` : '';
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td style="white-space:nowrap;"><b style="color:${{nameColor}};">${{_esc(nameTxt || '')}}</b></td>
+        <td style="white-space:nowrap;${{bandStyle}}">${{_esc(bandLabel)}}</td>
+        <td>${{r.graded || 0}}</td>
+        <td style="color:#86efac;font-weight:700;">${{r.wins || 0}}</td>
+        <td style="color:#fca5a5;">${{r.losses || 0}}</td>
+        <td>${{r.pushes || 0}}</td>
+        <td title="${{_esc(ahTip)}}" style="white-space:nowrap;color:${{ahG ? (ahW >= ahL ? '#93c5fd' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ahTxt}}</td>
+        <td title="${{_esc(ouTip)}}" style="white-space:nowrap;color:${{ouG ? (ouW >= ouL ? '#86efac' : '#fca5a5') : '#64748b'}};font-weight:600;">${{ouTxt}}</td>
+        <td style="color:${{wr >= 55 ? '#86efac' : (wr >= 48 ? '#fde68a' : '#fca5a5')}};font-weight:600;">${{wr.toFixed(1)}}%</td>
+        <td style="color:${{p > 0 ? '#86efac' : (p < 0 ? '#fca5a5' : '#cbd5e1')}};font-weight:600;">${{p >= 0 ? '+' : ''}}${{p.toFixed(2)}}u</td>
+      `;
+      return tr;
+    }};
+    let rendered = 0;
+    for (const g of (groups || [])) {{
+      const allBands = g.bands || [];
+      if (selectedBand) {{
+        const hit = allBands.find(b => b.score_band === selectedBand);
+        if (!hit) continue;
+        tb.appendChild(_mkRow(g[nameKey], hit.score_band, 'color:#fbbf24;font-weight:600;', hit));
+        rendered++;
+      }} else {{
+        if (!allBands.length) continue;
+        const lbl = allBands.length > 1 ? `Tổng (${{allBands.length}} mốc)` : allBands[0].score_band;
+        const sty = allBands.length > 1 ? 'color:#93c5fd;font-weight:700;' : 'color:#fbbf24;font-weight:600;';
+        tb.appendChild(_mkRow(g[nameKey], lbl, sty, g.total || {{}}));
+        rendered++;
+      }}
+    }}
+    if (!rendered) {{
+      tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:12px;">Chưa có dữ liệu phù hợp bộ lọc.</td></tr>';
+    }}
+  }};
+
+  const dBand = ((document.getElementById('pfDateBand') || {{}}).value || '').trim();
+  const mBand = ((document.getElementById('pfModelBand') || {{}}).value || '').trim();
+  _renderGroupedBandTable('pfDateBody', sc.by_date_grouped || [], 'date', '#7dd3fc', dBand);
+  _renderGroupedBandTable('pfModelBody', sc.by_model_grouped || [], 'model', '#d8b4fe', mBand);
+
   const tbLS = document.getElementById('pfLeagueScoreBody');
   if (tbLS) {{
     tbLS.innerHTML = '';
@@ -3021,17 +3168,15 @@ function renderPerfBreakdown(bd) {{
 
     let rendered = 0;
     for (const {{ g, bands }} of entries) {{
-      if (b2 || bands.length === 1) {{
+      if (b2) {{
         const b = bands[0];
         tbLS.appendChild(_mkLSRow(`<b>${{_esc(g.league)}}</b>`, b.score_band, 'color:#fbbf24;font-weight:600;', b, false));
         rendered++;
       }} else {{
-        tbLS.appendChild(_mkLSRow(`<b>${{_esc(g.league)}}</b>`, `Tổng (${{bands.length}} mốc)`, 'color:#93c5fd;font-weight:700;', g.total || {{}}, true));
+        const lbl = bands.length > 1 ? `Tổng (${{bands.length}} mốc)` : bands[0].score_band;
+        const sty = bands.length > 1 ? 'color:#93c5fd;font-weight:700;' : 'color:#fbbf24;font-weight:600;';
+        tbLS.appendChild(_mkLSRow(`<b>${{_esc(g.league)}}</b>`, lbl, sty, g.total || {{}}, false));
         rendered++;
-        for (const b of bands) {{
-          tbLS.appendChild(_mkLSRow('<span style="color:#64748b;padding-left:14px;">↳</span>', b.score_band, 'color:#fbbf24;font-weight:600;', b, false));
-          rendered++;
-        }}
       }}
     }}
     if (!rendered) {{
@@ -3523,8 +3668,8 @@ async function pushDnaSheet() {{
 }}
 
 async function runBotPredict() {{
-  const source = document.getElementById('botSource').value || 'combined';
-  const sendTg = document.getElementById('botSendTg').checked;
+  const source = (document.getElementById('botSource') || {{}}).value || 'combined';
+  const sendTg = document.getElementById('botSendTg') ? document.getElementById('botSendTg').checked : true;
   const r = await apiFetch('api/bot/predict', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -3590,14 +3735,17 @@ async function removeFootballTgUser(chatId) {{
   await pollBotStatus();
 }}
 
-async function saveBotConfig() {{
+async function saveBotConfig(silent) {{
   const payload = {{
-    auto_prematch_45m: document.getElementById('botAutoPrematch45m').checked,
-    auto_after_scan: document.getElementById('botAutoAfterScan').checked,
-    auto_enabled: document.getElementById('botAutoEnabled').checked,
-    interval_min: parseInt(document.getElementById('botIntervalMin').value || '60', 10),
-    min_score_telegram: parseFloat(document.getElementById('botMinScore').value || '7.2'),
-    default_source: document.getElementById('botSource').value || 'combined',
+    auto_prematch_45m: true,
+    auto_after_scan: true,
+    auto_enabled: false,
+    interval_min: 60,
+    min_score_telegram: parseFloat((document.getElementById('botMinScore') || {{}}).value || '8.0'),
+    min_score_ah_telegram: parseFloat((document.getElementById('botMinScoreAh') || {{}}).value || '8.5'),
+    default_source: 'combined',
+    primary_model: (document.getElementById('botPrimaryModel') || {{}}).value || 'gemini-helium',
+    fallback_model: (document.getElementById('botFallbackModel') || {{}}).value || 'auto',
   }};
   const r = await apiFetch('api/bot/config', {{
     method: 'POST',
@@ -3605,7 +3753,7 @@ async function saveBotConfig() {{
     body: JSON.stringify(payload)
   }});
   const d = await r.json();
-  if (d.ok) alert('Đã lưu cấu hình chạy tự động của Bot Dự Đoán!');
+  if (d.ok && !silent) alert('Đã lưu cấu hình chạy tự động của Bot Dự Đoán!');
   await pollBotStatus();
 }}
 
@@ -3860,7 +4008,7 @@ function renderLdRows(rows) {{
   body.innerHTML = '';
   if (!ldRows.length) {{
     box.style.display = 'none';
-    pushB.disabled = true;
+    if (pushB) pushB.disabled = true;
     return;
   }}
   const htr = document.createElement('tr');
@@ -3884,7 +4032,7 @@ function renderLdRows(rows) {{
     body.appendChild(tr);
   }}
   box.style.display = 'block';
-  pushB.disabled = false;
+  if (pushB) pushB.disabled = false;
 }}
 
 async function checkLdplayerStatus() {{
@@ -3982,14 +4130,14 @@ async function saveGeminiKey() {{
 }}
 
 async function startLdplayerCollect(resume = false, overrideSource = '') {{
-  const maxM = parseInt(document.getElementById('ldMaxMatches').value || '8', 10);
-  const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
-  const fastMode = document.getElementById('ldSpeedMode').value !== 'full';
-  const sourceMode = overrideSource || document.getElementById('ldSourceMode').value || 'favorites';
+  const maxM = parseInt((document.getElementById('ldMaxMatches') || {{}}).value || '8', 10);
+  const sheet = ((document.getElementById('sheetName') || {{}}).value || '').trim() || '{DEFAULT_LIVE_SHEET}';
+  const fastMode = (document.getElementById('ldSpeedMode') || {{}}).value !== 'full';
+  const sourceMode = overrideSource || (document.getElementById('ldSourceMode') || {{}}).value || 'prematch_45m';
   if (overrideSource && document.getElementById('ldSourceMode')) {{
     document.getElementById('ldSourceMode').value = overrideSource;
   }}
-  const autoPush = document.getElementById('ldAutoPush').checked;
+  const autoPush = document.getElementById('ldAutoPush') ? document.getElementById('ldAutoPush').checked : true;
   const useGemini = false; // Mặc định thuần XML (không lưu PNG, reset app sau mỗi 4 trận)
   const r = await apiFetch('api/ldplayer/collect', {{
     method: 'POST',
@@ -4011,7 +4159,7 @@ async function stopLdplayerCollect() {{
 async function analyzeLdplayerFolder() {{
   const folder = document.getElementById('ldFolder').value.trim();
   const matchName = document.getElementById('ldFolderMatch').value.trim();
-  const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
+  const sheet = ((document.getElementById('sheetName') || {{}}).value || '').trim() || '{DEFAULT_LIVE_SHEET}';
   const st = document.getElementById('ldStatus');
   st.className = 'status';
   st.textContent = '⏳ Đang phân tích ảnh trong thư mục bằng Gemini Vision...';
@@ -4033,7 +4181,7 @@ async function analyzeLdplayerFolder() {{
 
 async function pushLdplayerSheet() {{
   if (!ldRows.length) return;
-  const sheet = document.getElementById('sheetName').value.trim() || '{DEFAULT_LIVE_SHEET}';
+  const sheet = ((document.getElementById('sheetName') || {{}}).value || '').trim() || '{DEFAULT_LIVE_SHEET}';
   const r = await apiFetch('api/ldplayer/push', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -4180,7 +4328,7 @@ def _run_bot_grade_job(push_to_sheet=True, send_telegram=True, scan_aiscore_ft=F
         BOT_GRADE_JOB["running"] = False
 
 
-def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram=True, min_score_telegram=0.0, dedup_telegram=False):
+def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram=True, min_score_telegram=0.0, dedup_telegram=False, manual_trigger=False):
     try:
         BOT_JOB["error"] = ""
         BOT_JOB["progress"] = "Đang đồng bộ Kho ADN League-DNA Tracker & chấm điểm định lượng..."
@@ -4192,6 +4340,7 @@ def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram
             ldplayer_rows=LDPLAYER_STATE.get("rows") or [],
             min_score_telegram=min_score_telegram,
             dedup_telegram=dedup_telegram,
+            manual_trigger=manual_trigger,
         )
         BOT_JOB["progress"] = "Hoàn tất dự đoán!"
     except Exception as ex:
@@ -4234,6 +4383,7 @@ def _bot_scheduler_loop():
                         use_gemini=False,
                         prematch_window_min=win_min,
                         dedup_prematch=True,
+                        manual_trigger=False,
                     )
 
             # 2) ĐÃ TẮT TỰ ĐỘNG CHỐT KẾT QUẢ & TÍCH LŨY DNA NGẦM CỦA BOT (theo yêu cầu người dùng):
@@ -4361,7 +4511,7 @@ def _merge_ldplayer_rows(base_rows, new_rows, max_rows=30):
     return _prune_past_ldplayer_rows(merged)[:max_rows]
 
 
-def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites", use_gemini=False, prematch_window_min=45, dedup_prematch=False, only_keys=None):
+def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites", use_gemini=False, prematch_window_min=45, dedup_prematch=False, only_keys=None, manual_trigger=False):
     push_lock = threading.Lock()
     target_sheet = sheet_name or DEFAULT_LIVE_SHEET
     url = resolve_webapp_url()
@@ -4475,6 +4625,10 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                 r for r in rows
                 if not (r.get("Phut_Live") or "đang diễn ra" in str(r.get("Trang_Thai_Tran") or "").lower() or "live" in str(r.get("Trang_Thai_Tran") or "").lower())
             ]
+            if not rows:
+                PREMATCH_BACKLOG["pending"] = False
+                LDPLAYER_JOB["progress"] = f"Các trận trong {prematch_window_min}p vừa kịp chuyển sang Đang diễn ra (LIVE) — bỏ qua, không gọi Bot."
+                return
             PREMATCH_BACKLOG["pending"] = bool(len(rows) >= max_matches)
             for r in rows:
                 _mark_prematch_scanned(r.get("Tran_Dau"))
@@ -4515,6 +4669,7 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                         "send_telegram": bool(bcfg.get("auto_send_telegram", True)),
                         "min_score_telegram": float(bcfg.get("min_score_telegram") or 8.0),
                         "dedup_telegram": bool(dedup_prematch),
+                        "manual_trigger": bool(manual_trigger),
                     },
                     daemon=True,
                 ).start()
@@ -4695,9 +4850,10 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     "recipients": fbot.get_telegram_recipients_overview(),
                 },
                 "config": fbot.load_bot_config(),
-                "state": fbot.load_bot_state(),
+                "state": fbot.prune_finished_bot_picks(fbot.load_bot_state()),
                 "performance": fbot.get_bot_performance_summary(limit=25),
                 "breakdown": fbot.get_bot_performance_breakdown(),
+                "gemini_budget": ldp.get_monthly_gemini_budget_summary(),
             })
             return
         if route_path == "/api/ldplayer/status":
@@ -4706,6 +4862,8 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
             else:
                 LDPLAYER_LAST_ADB["has_gemini_key"] = bool(ldp.resolve_gemini_api_key())
                 LDPLAYER_LAST_ADB["masked_gemini_key"] = ldp.mask_secret(ldp.resolve_gemini_api_key())
+                LDPLAYER_LAST_ADB["has_gemini_free_key"] = bool(ldp.resolve_gemini_free_api_key())
+                LDPLAYER_LAST_ADB["masked_gemini_free_key"] = ldp.mask_secret(ldp.resolve_gemini_free_api_key())
             payload = dict(LDPLAYER_LAST_ADB)
             payload.update({
                 "job": dict(LDPLAYER_JOB),
@@ -4865,6 +5023,16 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "masked_gemini_key": ldp.mask_secret(key)})
                 return
 
+            if route_path == "/api/ldplayer/save-gemini-free-key":
+                data = self._read_json()
+                key = str(data.get("gemini_free_api_key", "")).strip()
+                if not key:
+                    self._send_json(400, {"ok": False, "error": "Vui lòng nhập GEMINI_FREE_API_KEY."})
+                    return
+                ldp.save_gemini_free_api_key(key)
+                self._send_json(200, {"ok": True, "masked_gemini_free_key": ldp.mask_secret(key)})
+                return
+
             if route_path == "/api/ldplayer/collect":
                 if LDPLAYER_JOB.get("running"):
                     self._send_json(400, {"ok": False, "error": "Đang chạy thu thập trên thiết bị Android."})
@@ -4884,6 +5052,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 threading.Thread(
                     target=_run_ldplayer_collect_job,
                     args=(max_m, sheet_name, auto_push, fast_mode, resume, source_mode, use_gemini),
+                    kwargs={"manual_trigger": True},
                     daemon=True,
                 ).start()
                 self._send_json(200, {"ok": True})
@@ -4985,6 +5154,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 threading.Thread(
                     target=_run_bot_predict_job,
                     args=(src, sync_first, send_tg, 0.0, False),
+                    kwargs={"manual_trigger": True},
                     daemon=True,
                 ).start()
                 self._send_json(200, {"ok": True})
@@ -5032,13 +5202,28 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
 
             if route_path == "/api/bot/config":
                 data = self._read_json()
+                raw_pm = str(data.get("primary_model") or "").strip().lower()
+                if raw_pm == "gemini-helium-unlimited":
+                    pm = "gemini-helium-unlimited"
+                elif raw_pm in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
+                    pm = "gemini-3.8-flash"
+                else:
+                    pm = "gemini-helium"
+                raw_fb = str(data.get("fallback_model") or "auto").strip().lower()
+                allowed_fb = ("auto", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
+                fb = raw_fb if raw_fb in allowed_fb else "auto"
+                night_override_date = ldp.today_vn_date_str() if (pm == "gemini-helium" and not ldp.is_helium_active_hours_vn()) else ""
                 saved = fbot.save_bot_config({
-                    "auto_prematch_45m": bool(data.get("auto_prematch_45m", True)),
-                    "auto_after_scan": bool(data.get("auto_after_scan", True)),
-                    "auto_enabled": bool(data.get("auto_enabled", False)),
+                    "auto_prematch_45m": True,
+                    "auto_after_scan": True,
+                    "auto_enabled": False,
                     "interval_min": max(15, min(360, int(data.get("interval_min") or 60))),
-                    "min_score_telegram": float(data.get("min_score_telegram") or 7.2),
+                    "min_score_telegram": max(7.0, min(99.0, float(data.get("min_score_telegram") or 8.0))),
+                    "min_score_ah_telegram": max(7.0, min(99.0, float(data.get("min_score_ah_telegram") or 8.5))),
                     "default_source": str(data.get("default_source") or "combined").strip(),
+                    "primary_model": pm,
+                    "fallback_model": fb,
+                    "night_helium_override_date": night_override_date,
                 })
                 self._send_json(200, {"ok": True, "config": saved})
                 return
@@ -5176,6 +5361,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                         "use_gemini": False,
                         "prematch_window_min": win_min,
                         "dedup_prematch": not force_rescan,
+                        "manual_trigger": True,
                     },
                     daemon=True,
                 ).start()

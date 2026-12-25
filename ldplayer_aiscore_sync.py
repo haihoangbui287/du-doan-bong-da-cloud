@@ -35,6 +35,7 @@ def _now_vn(fmt="%Y-%m-%d %H:%M"):
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CAPTURES_DIR = os.path.join(BASE_DIR, "ldplayer_captures")
 GEMINI_KEY_FILE = os.path.join(BASE_DIR, "gemini_api_key.txt")
+GEMINI_FREE_KEY_FILE = os.path.join(BASE_DIR, "gemini_free_api_key.txt")
 LDPLAYER_CACHE_FILE = os.path.join(BASE_DIR, "ldplayer_cache.json")
 WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 
@@ -134,6 +135,32 @@ def resolve_webapp_url(cli_url=""):
 def save_gemini_api_key(key):
     with open(GEMINI_KEY_FILE, "w", encoding="utf-8") as f:
         f.write(str(key or "").strip() + "\n")
+
+
+def resolve_gemini_free_api_key(explicit_key=""):
+    if explicit_key and explicit_key.strip():
+        return explicit_key.strip()
+    env_key = os.environ.get("GEMINI_FREE_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    if os.path.exists(GEMINI_FREE_KEY_FILE):
+        try:
+            with open(GEMINI_FREE_KEY_FILE, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return ""
+
+
+def save_gemini_free_api_key(key):
+    with open(GEMINI_FREE_KEY_FILE, "w", encoding="utf-8") as f:
+        f.write(str(key or "").strip() + "\n")
+    try:
+        os.chmod(GEMINI_FREE_KEY_FILE, 0o600)
+    except Exception:
+        pass
 
 
 def mask_secret(val):
@@ -275,6 +302,8 @@ def check_ldplayer_status():
         "uiautomator2_ready": u2_installed,
         "has_gemini_key": bool(resolve_gemini_api_key()),
         "masked_gemini_key": mask_secret(resolve_gemini_api_key()),
+        "has_gemini_free_key": bool(resolve_gemini_free_api_key()),
+        "masked_gemini_free_key": mask_secret(resolve_gemini_free_api_key()),
         "error": adb_error,
         "hint": hint,
     }
@@ -1940,24 +1969,396 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
 
 
 GEMINI_VISION_MODELS = (
-    "gemini-3.5-flash",
+    "gemini-helium",
     "gemini-3.5-flash-lite",
-    "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-flash-latest",
-    "gemini-flash-lite-latest",
 )
+GEMINI_OCR_MODELS = (
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+)
+GEMINI_ANALYSIS_FREE_MODELS = (
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+)
+GEMINI_PREVIEW_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+GEMINI_THINKING_LEVEL = "LOW"
+GEMINI_FLASH_THINKING_BUDGET = 512
+GEMINI_PREDICT_MAX_OUTPUT_TOKENS = 6144
+GEMINI_DAILY_FLASH_CALL_CAP = 30
+# Trần lượt gemini-3.5-flash theo thứ trong tuần (UTC+7): T2=30, T3-T5=20, T6=30, T7-CN=50
+GEMINI_WEEKDAY_FLASH_CAPS = {
+    0: 30,  # T2
+    1: 20,  # T3
+    2: 20,  # T4
+    3: 20,  # T5
+    4: 30,  # T6
+    5: 50,  # T7
+    6: 50,  # CN
+}
+GEMINI_DAILY_BUDGET_FILE = os.path.join(BASE_DIR, "gemini_daily_budget.json")
+GEMINI_HELIUM_START_HOUR_VN = 6
+GEMINI_HELIUM_END_HOUR_VN = 24
+
+
+def today_vn_date_str(now_dt=None):
+    try:
+        dt = now_dt if now_dt is not None else datetime.now(VN_TZ)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(VN_TZ)
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.now().strftime("%Y-%m-%d")
+
+
+def is_helium_active_hours_vn(now_dt=None):
+    """Helium chỉ tự động hoạt động từ 06:00 đến 23:59 giờ VN (UTC+7)."""
+    try:
+        dt = now_dt if now_dt is not None else datetime.now(VN_TZ)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(VN_TZ)
+        return GEMINI_HELIUM_START_HOUR_VN <= int(dt.hour) < GEMINI_HELIUM_END_HOUR_VN
+    except Exception:
+        return True
+
+
+def get_today_flash_call_cap(now_dt=None):
+    try:
+        from datetime import timezone, timedelta
+        dt = now_dt if now_dt is not None else datetime.now(timezone(timedelta(hours=7)))
+        return int(GEMINI_WEEKDAY_FLASH_CAPS.get(dt.weekday(), GEMINI_DAILY_FLASH_CALL_CAP))
+    except Exception:
+        return int(GEMINI_DAILY_FLASH_CALL_CAP)
+GEMINI_MONTHLY_LIMIT_USD = 10.0
+GEMINI_MONTHLY_DOWNGRADE_USD = 8.0
+GEMINI_MONTHLY_HARD_STOP_USD = 9.50
+GEMINI_COST_SAFETY_MULTIPLIER = 1.10
+GEMINI_SHARED_DIR = "/opt/aiscore/shared"
 _GEMINI_MODEL_COOLDOWN = {}
 _GEMINI_LOCK = threading.Lock()
+
+
+def _monthly_budget_file_path():
+    if os.path.isdir(GEMINI_SHARED_DIR):
+        return os.path.join(GEMINI_SHARED_DIR, "gemini_monthly_budget.json")
+    return os.path.join(BASE_DIR, "gemini_monthly_budget.json")
+
+
+def _current_month_vn_str():
+    try:
+        from datetime import timezone, timedelta
+        return datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m")
+    except Exception:
+        return datetime.now().strftime("%Y-%m")
+
+
+def _default_monthly_budget(month_str):
+    return {
+        "month": month_str,
+        "est_usd": 0.0,
+        "raw_usd": 0.0,
+        "football_calls": 0,
+        "ocr_calls": 0,
+        "free_calls": 0,
+        "trading_calls": 0,
+        "prompt_tokens": 0,
+        "cached_tokens": 0,
+        "output_tokens": 0,
+        "thoughts_tokens": 0,
+        "alerted_thresholds": [],
+        "updated_at": "",
+    }
+
+
+def _open_monthly_lock(path):
+    lock_fd = None
+    try:
+        import fcntl
+        lock_path = path + ".lock"
+        lock_fd = open(lock_path, "a+")
+        try:
+            os.chmod(lock_path, 0o666)
+        except Exception:
+            pass
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+    except Exception:
+        if lock_fd is not None:
+            try:
+                lock_fd.close()
+            except Exception:
+                pass
+            lock_fd = None
+    return lock_fd
+
+
+def _close_monthly_lock(lock_fd):
+    if lock_fd is None:
+        return
+    try:
+        import fcntl
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        lock_fd.close()
+    except Exception:
+        pass
+
+
+def _read_monthly_budget_unlocked(path):
+    month = _current_month_vn_str()
+    default = _default_monthly_budget(month)
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and data.get("month") == month:
+                for k, v in default.items():
+                    if k not in data:
+                        data[k] = v
+                return data
+    except Exception:
+        pass
+    return default
+
+
+def _write_monthly_budget_unlocked(path, data):
+    tmp_path = path + f".tmp.{os.getpid()}"
+    try:
+        parent = os.path.dirname(path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(tmp_path, 0o666)
+        except Exception:
+            pass
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
+def _compute_guard_mode(est_usd):
+    if est_usd >= GEMINI_MONTHLY_HARD_STOP_USD:
+        return "hard_stop"
+    if est_usd >= GEMINI_MONTHLY_DOWNGRADE_USD:
+        return "downgrade_lite"
+    return "normal"
+
+
+def get_monthly_gemini_budget_summary():
+    path = _monthly_budget_file_path()
+    with _GEMINI_LOCK:
+        daily = _load_daily_gemini_budget_locked()
+        lock_fd = _open_monthly_lock(path)
+        try:
+            m = _read_monthly_budget_unlocked(path)
+        finally:
+            _close_monthly_lock(lock_fd)
+    est_usd = float(m.get("est_usd") or 0.0)
+    pct = round((est_usd / GEMINI_MONTHLY_LIMIT_USD) * 100.0, 1) if GEMINI_MONTHLY_LIMIT_USD > 0 else 0.0
+    fc = int(m.get("football_calls") or 0)
+    oc = int(m.get("ocr_calls") or 0)
+    tc = int(m.get("trading_calls") or 0)
+    return {
+        "month": m.get("month") or _current_month_vn_str(),
+        "est_usd": round(est_usd, 4),
+        "raw_usd": round(float(m.get("raw_usd") or 0.0), 4),
+        "limit_usd": GEMINI_MONTHLY_LIMIT_USD,
+        "downgrade_usd": GEMINI_MONTHLY_DOWNGRADE_USD,
+        "hard_stop_usd": GEMINI_MONTHLY_HARD_STOP_USD,
+        "pct": pct,
+        "mode": _compute_guard_mode(est_usd),
+        "football_calls": fc,
+        "ocr_calls": oc,
+        "free_calls": int(m.get("free_calls") or 0),
+        "trading_calls": tc,
+        "total_calls": fc + oc + tc,
+        "alerted_thresholds": list(m.get("alerted_thresholds") or []),
+        "today_flash_calls": int(daily.get("flash_calls") or 0),
+        "today_free_calls": int(daily.get("free_calls") or 0),
+        "daily_flash_cap": get_today_flash_call_cap(),
+        "has_free_key": bool(resolve_gemini_free_api_key()),
+        "masked_free_key": mask_secret(resolve_gemini_free_api_key()),
+        "helium_hours_active": bool(is_helium_active_hours_vn()),
+        "vn_hour": int(datetime.now(VN_TZ).hour),
+        "vn_today": today_vn_date_str(),
+        "updated_at": m.get("updated_at") or "",
+    }
+
+
+def get_monthly_gemini_guard_mode():
+    return get_monthly_gemini_budget_summary()["mode"]
+
+
+def _today_vn_str():
+    try:
+        from datetime import timezone, timedelta
+        return datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.now().strftime("%Y-%m-%d")
+
+
+def _load_daily_gemini_budget_locked():
+    today = _today_vn_str()
+    default = {
+        "date": today,
+        "flash_calls": 0,
+        "lite_calls": 0,
+        "ocr_calls": 0,
+        "free_calls": 0,
+        "prompt_tokens": 0,
+        "cached_tokens": 0,
+        "output_tokens": 0,
+        "thoughts_tokens": 0,
+        "est_usd": 0.0,
+    }
+    try:
+        if os.path.exists(GEMINI_DAILY_BUDGET_FILE):
+            with open(GEMINI_DAILY_BUDGET_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and data.get("date") == today:
+                for k, v in default.items():
+                    if k not in data:
+                        data[k] = v
+                return data
+    except Exception:
+        pass
+    return default
+
+
+def is_daily_flash_cap_reached():
+    with _GEMINI_LOCK:
+        b = _load_daily_gemini_budget_locked()
+        return int(b.get("flash_calls") or 0) >= get_today_flash_call_cap()
+
+
+def record_gemini_usage(model_name, usage_metadata=None, task="predict", service="football", alert_fn=None, is_free_tier=False):
+    m = str(model_name or "").lower()
+    p_tok = int(getattr(usage_metadata, "prompt_token_count", 0) or 0) if usage_metadata is not None else 0
+    cached_tok = int(getattr(usage_metadata, "cached_content_token_count", 0) or 0) if usage_metadata is not None else 0
+    uncached_p_tok = max(0, p_tok - cached_tok)
+    c_tok = int(getattr(usage_metadata, "candidates_token_count", 0) or 0) if usage_metadata is not None else 0
+    t_tok = int(getattr(usage_metadata, "thoughts_token_count", 0) or 0) if usage_metadata is not None else 0
+
+    if is_free_tier:
+        raw_cost = 0.0
+        safe_cost = 0.0
+    else:
+        if "3.1-flash-lite" in m:
+            in_rate, cache_rate, out_rate = 0.25, 0.025, 1.50
+        elif "lite" in m:
+            in_rate, cache_rate, out_rate = 0.30, 0.03, 2.50
+        elif "helium" in m or "3.8-flash" in m:
+            in_rate, cache_rate, out_rate = 1.50, 0.075, 7.50
+        else:
+            in_rate, cache_rate, out_rate = 1.50, 0.15, 9.00
+        raw_cost = (uncached_p_tok * in_rate + cached_tok * cache_rate + (c_tok + t_tok) * out_rate) / 1_000_000.0
+        safe_cost = raw_cost * GEMINI_COST_SAFETY_MULTIPLIER
+
+    with _GEMINI_LOCK:
+        b = _load_daily_gemini_budget_locked()
+        if is_free_tier:
+            b["free_calls"] = int(b.get("free_calls") or 0) + 1
+            if str(task or "").lower() == "ocr":
+                b["ocr_calls"] = int(b.get("ocr_calls") or 0) + 1
+        elif str(task or "").lower() == "ocr":
+            b["ocr_calls"] = int(b.get("ocr_calls") or 0) + 1
+        elif "lite" not in m:
+            b["flash_calls"] = int(b.get("flash_calls") or 0) + 1
+        else:
+            b["lite_calls"] = int(b.get("lite_calls") or 0) + 1
+        if not is_free_tier:
+            b["prompt_tokens"] = int(b.get("prompt_tokens") or 0) + p_tok
+            b["output_tokens"] = int(b.get("output_tokens") or 0) + c_tok
+            b["thoughts_tokens"] = int(b.get("thoughts_tokens") or 0) + t_tok
+            b["est_usd"] = round(float(b.get("est_usd") or 0.0) + raw_cost, 6)
+        try:
+            tmp_path = GEMINI_DAILY_BUDGET_FILE + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(b, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, GEMINI_DAILY_BUDGET_FILE)
+        except Exception:
+            pass
+
+    # Shared monthly budget across Football + Trading Desk
+    newly_crossed = []
+    m_path = _monthly_budget_file_path()
+    lock_fd = _open_monthly_lock(m_path)
+    try:
+        mb = _read_monthly_budget_unlocked(m_path)
+        if is_free_tier:
+            mb["free_calls"] = int(mb.get("free_calls") or 0) + 1
+            if str(task or "").lower() == "ocr":
+                mb["ocr_calls"] = int(mb.get("ocr_calls") or 0) + 1
+        else:
+            if str(service or "").lower() == "trading":
+                mb["trading_calls"] = int(mb.get("trading_calls") or 0) + 1
+            elif str(task or "").lower() == "ocr":
+                mb["ocr_calls"] = int(mb.get("ocr_calls") or 0) + 1
+            else:
+                mb["football_calls"] = int(mb.get("football_calls") or 0) + 1
+            mb["prompt_tokens"] = int(mb.get("prompt_tokens") or 0) + p_tok
+            mb["cached_tokens"] = int(mb.get("cached_tokens") or 0) + cached_tok
+            mb["output_tokens"] = int(mb.get("output_tokens") or 0) + c_tok
+            mb["thoughts_tokens"] = int(mb.get("thoughts_tokens") or 0) + t_tok
+            mb["raw_usd"] = round(float(mb.get("raw_usd") or 0.0) + raw_cost, 6)
+            mb["est_usd"] = round(float(mb.get("est_usd") or 0.0) + safe_cost, 6)
+            alerted = [int(x) for x in (mb.get("alerted_thresholds") or [])]
+            est_now = float(mb["est_usd"])
+            for thr_pct, thr_usd in (
+                (50, 5.0),
+                (80, GEMINI_MONTHLY_DOWNGRADE_USD),
+                (95, GEMINI_MONTHLY_HARD_STOP_USD),
+                (100, 10.0),
+                (150, 15.0),
+                (200, 20.0),
+                (300, 30.0),
+            ):
+                if est_now >= thr_usd and thr_pct not in alerted:
+                    alerted.append(thr_pct)
+                    newly_crossed.append(thr_pct)
+            mb["alerted_thresholds"] = sorted(set(alerted))
+        mb["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _write_monthly_budget_unlocked(m_path, mb)
+    finally:
+        _close_monthly_lock(lock_fd)
+
+    if newly_crossed and callable(alert_fn):
+        summary = get_monthly_gemini_budget_summary()
+        for thr in newly_crossed:
+            try:
+                alert_fn(thr, summary)
+            except Exception:
+                pass
+    return dict(b)
+
+
+def get_daily_gemini_budget_summary():
+    with _GEMINI_LOCK:
+        return dict(_load_daily_gemini_budget_locked())
 
 
 def _is_retryable_model_error(err_str):
     low = str(err_str or "").lower()
     return any(tok in low for tok in (
         "404", "not_found", "no longer available",
+        "403", "permission_denied", "free tier", "billing", "not supported",
+        "400", "invalid_argument",
         "429", "resource_exhausted", "quota", "rate-limit", "rate limit",
-        "503", "unavailable", "high demand", "overloaded",
+        "500", "502", "503", "504", "internal", "deadline_exceeded",
+        "timeout", "timed out", "unavailable", "high demand", "overloaded",
     ))
 
 
@@ -1965,12 +2366,16 @@ def _cooldown_seconds_for_error(err_str):
     low = str(err_str or "").lower()
     if "404" in low or "not_found" in low or "no longer available" in low:
         return 86400
-    if "429" in low or "resource_exhausted" in low or "quota" in low:
+    if "403" in low or "permission_denied" in low or "free tier" in low or "billing" in low:
+        return 3600
+    if "429" in low or "resource_exhausted" in low or "quota" in low or "rate-limit" in low or "rate limit" in low:
         m = re.search(r"retryDelay['\"]?\s*:\s*['\"]?(\d+)", str(err_str))
         if m:
             return max(120, min(3600, int(m.group(1))))
         return 900
-    return 45
+    if "400" in low or "invalid_argument" in low:
+        return 300
+    return 60
 
 
 def _short_gemini_err(err_str):
@@ -1985,10 +2390,21 @@ def _short_gemini_err(err_str):
 
 
 def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
-    """Dùng Gemini Vision (google.genai) đọc bộ ảnh AiScore, tự xoay vòng model khi gặp 429/404/503."""
-    key = resolve_gemini_api_key(api_key)
-    if not key:
-        raise RuntimeError("Chưa cấu hình GEMINI_API_KEY.")
+    """Dùng Gemini Vision (google.genai) đọc bộ ảnh AiScore; ưu tiên Free Tier key, fallback Paid Lite khi lỗi tạm thời."""
+    guard_mode = get_monthly_gemini_guard_mode()
+    free_key = resolve_gemini_free_api_key()
+    paid_key = resolve_gemini_api_key(api_key)
+    attempts = []
+    if free_key:
+        for m in GEMINI_OCR_MODELS:
+            attempts.append((free_key, True, m))
+    elif paid_key and guard_mode != "hard_stop":
+        for m in GEMINI_OCR_MODELS:
+            attempts.append((paid_key, False, m))
+    if not attempts:
+        if guard_mode == "hard_stop":
+            raise RuntimeError("Đã chạm trần tín dụng Gemini $9.50/$10.00 tháng này — tạm khóa OCR đến ngày 01 tháng sau.")
+        raise RuntimeError("Chưa cấu hình Gemini API Key cho OCR.")
     if not screenshot_paths:
         raise RuntimeError("Không có ảnh chụp nào để phân tích.")
 
@@ -1996,7 +2412,7 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
     from google.genai import types
     from PIL import Image
 
-    client = genai.Client(api_key=key)
+    clients_by_key = {}
     prompt = (
         "Bạn là chuyên gia phân tích dữ liệu bóng đá từ ảnh chụp app AiScore (tiếng Việt). "
         "Hãy đọc TẤT CẢ các ảnh của trận đấu này và trả về DUY NHẤT 1 JSON object có đúng các key sau "
@@ -2045,26 +2461,33 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
             contents.append(img)
 
     now_ts = time.time()
-    key_sig = mask_secret(key)
     with _GEMINI_LOCK:
         active_cands = [
-            m for m in GEMINI_VISION_MODELS
-            if _GEMINI_MODEL_COOLDOWN.get((key_sig, m), 0.0) <= now_ts
+            (uk, is_fr, m) for uk, is_fr, m in attempts
+            if _GEMINI_MODEL_COOLDOWN.get((mask_secret(uk), m), 0.0) <= now_ts
         ]
     if not active_cands:
-        raise RuntimeError("Các model Gemini miễn phí đã hết hạn mức tạm thời — dùng XML chuẩn.")
+        active_cands = list(attempts)
 
     resp = None
-    used_model = active_cands[0]
+    used_model = active_cands[0][2]
     last_err = None
-    for cand_model in active_cands:
+    for use_key, is_free, cand_model in active_cands:
         try:
+            client = clients_by_key.get(use_key)
+            if client is None:
+                client = genai.Client(api_key=use_key)
+                clients_by_key[use_key] = client
             resp = client.models.generate_content(
                 model=cand_model,
                 contents=contents,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    max_output_tokens=GEMINI_PREDICT_MAX_OUTPUT_TOKENS,
+                ),
             )
             used_model = cand_model
+            record_gemini_usage(used_model, getattr(resp, "usage_metadata", None), task="ocr", is_free_tier=is_free)
             break
         except Exception as ex:
             last_err = ex
@@ -2072,7 +2495,7 @@ def extract_with_gemini_vision(screenshot_paths, match_meta=None, api_key=""):
             if _is_retryable_model_error(err_s):
                 cd = _cooldown_seconds_for_error(err_s)
                 with _GEMINI_LOCK:
-                    _GEMINI_MODEL_COOLDOWN[(key_sig, cand_model)] = time.time() + cd
+                    _GEMINI_MODEL_COOLDOWN[(mask_secret(use_key), cand_model)] = time.time() + cd
                 continue
             raise
     if resp is None:

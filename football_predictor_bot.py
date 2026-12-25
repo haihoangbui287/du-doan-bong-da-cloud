@@ -737,6 +737,109 @@ def save_bot_state(state):
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+def prune_finished_bot_picks(state, finished_after_kickoff_min=125, now_vn=None):
+    """Tự động ẩn/xóa các trận đã kết thúc khỏi danh sách thẻ kèo hiển thị (không đụng sent_keys hay SQLite)."""
+    from datetime import timedelta, timezone
+
+    out = dict(state or {})
+    orig_picks = list(out.get("picks") or [])
+    if not orig_picks:
+        return out
+
+    if now_vn is None:
+        now_dt = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
+    elif isinstance(now_vn, datetime):
+        now_dt = now_vn.replace(tzinfo=None)
+    else:
+        now_dt = datetime.strptime(str(now_vn)[:19], "%Y-%m-%d %H:%M:%S")
+
+    ref_dt = now_dt
+    upd_raw = str(out.get("updated_at") or "").strip()
+    if upd_raw:
+        try:
+            ref_dt = datetime.strptime(upd_raw[:19], "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            ref_dt = now_dt
+
+    graded_pairs = set()
+    try:
+        min_date = (now_dt - timedelta(days=2)).strftime("%Y-%m-%d")
+        conn = _get_db_conn()
+        try:
+            rows = conn.execute(
+                "SELECT home_team, away_team FROM bot_predictions "
+                "WHERE match_date >= ? AND status IN ('WIN','HALF_WIN','LOSS','HALF_LOSS','PUSH','VOID')",
+                (min_date,),
+            ).fetchall()
+        finally:
+            conn.close()
+        for h, a in rows:
+            nh = normalize_team_name(h or "")
+            na = normalize_team_name(a or "")
+            if nh and na:
+                graded_pairs.add((nh, na))
+                graded_pairs.add((na, nh))
+    except Exception:
+        pass
+
+    kept = []
+    for p in orig_picks:
+        td = str(p.get("tran_dau") or "").strip()
+        if " vs " in td.lower():
+            parts = re.split(r"\s+vs\s+", td, maxsplit=1, flags=re.I)
+            if len(parts) == 2:
+                nh = normalize_team_name(parts[0])
+                na = normalize_team_name(parts[1])
+                if nh and na and (nh, na) in graded_pairs:
+                    continue
+
+        gd = str(p.get("gio_da") or "").strip()
+        is_finished = False
+        m_full = re.search(r"(\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2})", gd)
+        m_hhmm = re.search(r"(\d{1,2}):(\d{2})", gd)
+        m_live = re.search(r"(\d{1,3})\s*(?:\+\d+)?\s*'", gd)
+        if m_full:
+            try:
+                ko_dt = datetime.strptime(
+                    f"{m_full.group(1)} {int(m_full.group(2)):02d}:{int(m_full.group(3)):02d}",
+                    "%Y-%m-%d %H:%M",
+                )
+                if now_dt >= ko_dt + timedelta(minutes=finished_after_kickoff_min):
+                    is_finished = True
+            except Exception:
+                pass
+        elif m_hhmm:
+            ko_dt = ref_dt.replace(
+                hour=int(m_hhmm.group(1)) % 24,
+                minute=int(m_hhmm.group(2)) % 60,
+                second=0,
+                microsecond=0,
+            )
+            if ko_dt < ref_dt - timedelta(hours=6):
+                ko_dt += timedelta(days=1)
+            elif ko_dt > ref_dt + timedelta(hours=18):
+                ko_dt -= timedelta(days=1)
+            if now_dt >= ko_dt + timedelta(minutes=finished_after_kickoff_min):
+                is_finished = True
+        elif gd.upper() == "HT" or m_live:
+            live_min = 45 if gd.upper() == "HT" else int(m_live.group(1))
+            elapsed_min = max(0.0, (now_dt - ref_dt).total_seconds() / 60.0)
+            if live_min + elapsed_min >= 120.0:
+                is_finished = True
+        else:
+            if (now_dt - ref_dt) >= timedelta(hours=4):
+                is_finished = True
+
+        if not is_finished:
+            kept.append(p)
+
+    out["picks"] = kept
+    if not kept:
+        out["summary"] = ""
+        out["skipped"] = []
+    return out
+
+
 def load_bot_config():
     default = {
         "auto_enabled": False,
@@ -744,11 +847,15 @@ def load_bot_config():
         "auto_after_scan": True,
         "auto_send_telegram": True,
         "min_score_telegram": 8.0,
+        "min_score_ah_telegram": 8.5,
         "default_source": "combined",
         "auto_prematch_45m": True,
         "prematch_window_min": 45,
         "prematch_interval_min": 15,
         "auto_grade_hours": 3,
+        "primary_model": "gemini-helium",
+        "fallback_model": "auto",
+        "night_helium_override_date": "",
     }
     if os.path.exists(BOT_CONFIG_FILE):
         try:
@@ -758,6 +865,16 @@ def load_bot_config():
                     default.update(d)
         except Exception:
             pass
+    pm = str(default.get("primary_model") or "gemini-helium").strip().lower()
+    if pm == "gemini-helium-unlimited":
+        default["primary_model"] = "gemini-helium-unlimited"
+    elif pm in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
+        default["primary_model"] = "gemini-3.8-flash"
+    else:
+        default["primary_model"] = "gemini-helium"
+    fb = str(default.get("fallback_model") or "auto").strip().lower()
+    allowed_fb = ("auto", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
+    default["fallback_model"] = fb if fb in allowed_fb else "auto"
     return default
 
 
@@ -1700,12 +1817,140 @@ def _deterministic_fallback_predict(candidates, kelly_scale):
         "picks": picks[:8],
         "skipped": skipped[:8],
         "engine": "Quantitative Fallback (League-DNA + Team-DNA)",
+        "model_used": "Fallback tĩnh",
     }
 
 
-def _call_gemini_prediction(candidates, golden_rules, kelly_scale, drawdown_note, api_key=""):
-    key = ldp.resolve_gemini_api_key(api_key)
-    if not key:
+def _send_gemini_budget_telegram_alert(threshold_pct, summary):
+    """Gửi cảnh báo Telegram khi chi phí Gemini tháng chạm mốc 50% / 80% / 95% của $10."""
+    try:
+        month = summary.get("month", "")
+        est = float(summary.get("est_usd") or 0.0)
+        lim = float(summary.get("limit_usd") or 10.0)
+        pct = float(summary.get("pct") or 0.0)
+        fc = int(summary.get("football_calls") or 0)
+        oc = int(summary.get("ocr_calls") or 0)
+        tc = int(summary.get("trading_calls") or 0)
+        if threshold_pct >= 100:
+            head = f"🚀 <b>CẢNH BÁO VƯỢT TÍN DỤNG GEMINI (≥${threshold_pct / 10:.0f}.00 / $10.00)</b>"
+            action = "Chế độ <b>Helium 24/7 (Không giới hạn)</b> đang chạy vượt mức tín dụng miễn phí $10/tháng. Chuyển lại <code>🧠 Helium</code> hoặc <code>⚡ 3.8 Flash Free</code> trên Web khi muốn dừng phát sinh thêm."
+        elif threshold_pct >= 95:
+            head = "🛑 <b>KHÓA CỨNG TÍN DỤNG GEMINI (≥95% — $9.50/$10)</b>"
+            action = "Đã tạm KHÓA mọi lệnh gọi Gemini API (Bóng đá + OCR + Trading Desk) đến ngày 01 tháng sau để bảo vệ thẻ thanh toán. Bot bóng đá tự lùi về chấm định lượng miễn phí."
+        elif threshold_pct >= 80:
+            head = "⚠️ <b>CẢNH BÁO TÍN DỤNG GEMINI (≥80% — $8.00/$10)</b>"
+            action = "Đã TỰ ĐỘNG HẠ toàn bộ lệnh gọi (kể cả chốt 45p &amp; Trading Desk) sang <code>gemini-3.1-flash-lite</code> để kéo dài thời gian dùng đến cuối tháng."
+        else:
+            head = "💳 <b>CẢNH BÁO TÍN DỤNG GEMINI (≥50% — $5.00/$10)</b>"
+            action = "Bạn đã dùng nửa tín dụng tháng. Hệ thống vẫn chạy bình thường theo Phương án B."
+        msg = (
+            f"{head}\n"
+            f"📅 Tháng: <b>{month}</b>\n"
+            f"💰 Ước tính: <b>${est:.2f} / ${lim:.2f}</b> ({pct:.1f}%)\n"
+            f"📊 Lượt gọi: Bóng đá <b>{fc}</b> | OCR <b>{oc}</b> | Trading Desk <b>{tc}</b>\n"
+            f"➡️ {action}"
+        )
+        send_telegram_html(msg, broadcast=True)
+    except Exception:
+        pass
+
+
+def _is_empty_prompt_val(v):
+    return v is None or v == "" or v == [] or v == {}
+
+
+def _strip_empty_fields(obj):
+    """Nén JSON không mất dữ liệu: chỉ bỏ key/phần tử rỗng ('', None, [], {}), giữ nguyên 0, 0.0, False."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if _is_empty_prompt_val(v):
+                continue
+            cleaned = _strip_empty_fields(v)
+            if _is_empty_prompt_val(cleaned):
+                continue
+            out[k] = cleaned
+        return out
+    if isinstance(obj, list):
+        out = []
+        for x in obj:
+            if _is_empty_prompt_val(x):
+                continue
+            cleaned = _strip_empty_fields(x)
+            if _is_empty_prompt_val(cleaned):
+                continue
+            out.append(cleaned)
+        return out
+    return obj
+
+
+def _build_prediction_attempts(
+    paid_key,
+    free_key,
+    source="combined",
+    pref_model="gemini-helium",
+    fallback_model="auto",
+    guard_mode="normal",
+    cap_reached=False,
+    in_helium_hours=True,
+    manual_trigger=False,
+    night_override=False,
+    lite_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+    analysis_free_models=("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"),
+):
+    """Xác định thứ tự (api_key, is_free, model_name) và cờ night_auto_downgrade.
+
+    - Paid Key CHỈ dùng cho gemini-helium ở luồng chốt kèo 45p (không dùng Paid flash-lite).
+    - Hết trần Helium / 00h-06h auto / Helium lỗi tạm thời -> ưu tiên gemini-3.8-flash (hoặc fallback_model người dùng chọn) trên Free Key.
+    - Xem trước (non-45m) -> dùng flash-lite Free Key để giữ trọn quota analysis model cho chốt kèo.
+    """
+    is_final_45m = (str(source or "").strip().lower() == "prematch_45m_final")
+    pref = str(pref_model or "gemini-helium").strip().lower()
+    fb = str(fallback_model or "auto").strip().lower()
+    helium_allowed_now = bool(in_helium_hours) or bool(manual_trigger) or bool(night_override)
+    night_auto_downgrade = False
+    attempts = []
+    lite_list = tuple(lite_models or ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
+    base_analysis = list(analysis_free_models or ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"))
+    allowed_fb_non_auto = ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
+    if fb != "auto" and fb in allowed_fb_non_auto:
+        analysis_list = tuple([fb] + [m for m in base_analysis if m != fb])
+    else:
+        analysis_list = tuple(base_analysis)
+
+    if is_final_45m:
+        if pref == "gemini-helium-unlimited" and paid_key:
+            attempts.append((paid_key, False, "gemini-helium"))
+            if free_key:
+                for m in analysis_list:
+                    attempts.append((free_key, True, m))
+        elif pref == "gemini-helium" and helium_allowed_now and guard_mode == "normal" and not cap_reached and paid_key:
+            attempts.append((paid_key, False, "gemini-helium"))
+            if free_key:
+                for m in analysis_list:
+                    attempts.append((free_key, True, m))
+        else:
+            if pref == "gemini-helium" and not helium_allowed_now:
+                night_auto_downgrade = True
+            if free_key:
+                for m in analysis_list:
+                    attempts.append((free_key, True, m))
+            elif paid_key and guard_mode != "hard_stop":
+                attempts.append((paid_key, False, analysis_list[0]))
+    else:
+        if free_key:
+            for m in lite_list:
+                attempts.append((free_key, True, m))
+        elif paid_key and guard_mode != "hard_stop":
+            for m in lite_list:
+                attempts.append((paid_key, False, m))
+    return attempts, night_auto_downgrade
+
+
+def _call_gemini_prediction(candidates, golden_rules, kelly_scale, drawdown_note, api_key="", source="combined", manual_trigger=False):
+    paid_key = ldp.resolve_gemini_api_key(api_key)
+    free_key = getattr(ldp, "resolve_gemini_free_api_key", lambda: "")()
+    if not paid_key and not free_key:
         raise RuntimeError("Chưa cấu hình GEMINI_API_KEY")
     from google import genai
     from google.genai import types
@@ -1716,7 +1961,7 @@ def _call_gemini_prediction(candidates, golden_rules, kelly_scale, drawdown_note
         if r.get("Chủ Đề Chiến Thuật")
     ]
 
-    prompt = f"""Bạn là chuyên gia phân tích định lượng bóng đá thực chiến vận hành theo đúng kỹ năng `bong-da` (League-DNA Selective Filtering + Raw Data & Odds Reading + Team-DNA + Simultaneous Fractional Kelly).
+    sys_instruction = f"""Bạn là chuyên gia phân tích định lượng bóng đá thực chiến vận hành theo đúng kỹ năng `bong-da` (League-DNA Selective Filtering + Raw Data & Odds Reading + Team-DNA + Simultaneous Fractional Kelly).
 
 NGUYÊN TẮC BẮT BUỘC:
 1. Chỉ dùng dữ liệu thô, tỷ lệ kèo (Opening/Live), Fair Odds và Hồ Sơ ADN 2 đội được cung cấp bên dưới. KHÔNG bịa số liệu, KHÔNG dùng dự đoán của website tipster.
@@ -1727,7 +1972,7 @@ NGUYÊN TẮC BẮT BUỘC:
    - Nhóm 4 (A-League, MLS, Bundesliga 1/2, Eerste Divisie, Thụy Sĩ, Áo, Đan Mạch, Na Uy, Thụy Điển): Ưu tiên Tài 2.5/2.75 & Tài In-Play 60'-90'.
 3. BỎ QUA hoàn toàn thống kê phạt góc đơn lẻ của AiScore ("Dưới 10.5 phạt góc: X/10"); chỉ đánh giá góc theo ADN Phạt Góc thực chiến & kịch bản Hawkes In-Play (cửa dưới dẫn bàn -> cửa trên dồn góc; dẫn sâu >= 2 bàn -> Xỉu góc).
 4. Chiết khấu 8-15% nếu có cờ nghỉ < 72h hoặc vắng trụ cột. Cấm kèo Pre-match cho trận Giao Hữu. Sẵn sàng đặt action="NO_BET" hoặc "WATCH_LIVE" nếu không đạt Value Edge >= +4% hoặc thiếu Đồng Thuận Hai Chiều.
-5. Quản trị vốn hiện tại: {drawdown_note} (áp dụng Kelly phân tầng an toàn 0.25x, trần 0.30%-0.65%/kèo theo điểm tin cậy).
+5. Quản trị vốn hiện tại: xem dòng `TRẠNG THÁI QUẢN TRỊ VỐN HIỆN TẠI` trong dữ liệu đầu vào (áp dụng Kelly phân tầng an toàn 0.25x, trần 0.30%-0.65%/kèo theo điểm tin cậy).
 6. BỘ LỌC DÒNG TIỀN & RLM (CỰC KỲ QUAN TRỌNG — KHÔNG HIỂU NGƯỢC):
    - Khi kèo Tài/Xỉu (O/U) TỤT mốc từ Mở -> Live (VD: 3.5 -> 3.0 hoặc 2.75 -> 2.25) và odds Xỉu giảm mạnh: DÒNG TIỀN LỚN ĐANG ĐÈ XỈU. TUYỆT ĐỐI KHÔNG gọi đó là "giá đẹp để vào Tài"! Phải hạ bậc xuống WATCH_LIVE hoặc bỏ qua Tài pre-match nếu không có dữ kiện ngược chiều áp đảo.
    - Khi kèo chấp (AH) lùi mốc (VD: -1.25 -> -1.0): bắt buộc đối chiếu tỷ lệ ghi bàn & thắng/thua kèo H2H của cửa dưới. Nếu cửa dưới có tỷ lệ ghi bàn 0% hoặc thua kèo H2H rất nặng (<30%), không tự tin chốt mạnh cửa dưới pre-match.
@@ -1747,10 +1992,7 @@ NGUYÊN TẮC BẮT BUỘC:
    - Chỉ đặt trọng số cao cho ADN Kèo Chấp / Bàn / Góc / Kim Chỉ Nam khi hồ sơ đạt "Ổn định" (>= 55/100, >= 2T) hoặc "Rất ổn định" (>= 75/100, >= 3T).
 
 MỘT SỐ QUY TẮC VÀNG ĐÚC KẾT TỪ KHO LỊCH SỬ:
-{json.dumps(rules_brief, ensure_ascii=False)}
-
-DỮ LIỆU CÁC TRẬN CẦN PHÂN TÍCH (ĐÃ GẮN SẴN HỒ SƠ ADN TỪ GOOGLE SHEET):
-{json.dumps(candidates, ensure_ascii=False)}
+{json.dumps(rules_brief, ensure_ascii=False, separators=(",", ":"))}
 
 Hãy trả về DUY NHẤT 1 JSON object hợp lệ (tiếng Việt súc tích, dễ đọc trên điện thoại & Telegram) theo đúng cấu trúc sau:
 {{
@@ -1782,30 +2024,88 @@ Hãy trả về DUY NHẤT 1 JSON object hợp lệ (tiếng Việt súc tích, 
 }}
 Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 trận, sắp theo `diem_tin_cay` giảm dần). Các trận không đủ lợi thế đưa vào `skipped`."""
 
-    client = genai.Client(api_key=key)
+    compact_cands = _strip_empty_fields(candidates)
+    prompt = (
+        f"TRẠNG THÁI QUẢN TRỊ VỐN HIỆN TẠI: {drawdown_note}\n"
+        f"DỮ LIỆU CÁC TRẬN CẦN PHÂN TÍCH (ĐÃ GẮN SẴN HỒ SƠ ADN TỪ GOOGLE SHEET):\n"
+        f"{json.dumps(compact_cands, ensure_ascii=False, separators=(',', ':'))}"
+    )
+
     now_ts = time.time()
-    key_sig = ldp.mask_secret(key)
+    guard_mode = getattr(ldp, "get_monthly_gemini_guard_mode", lambda: "normal")()
+    cap_reached = bool(getattr(ldp, "is_daily_flash_cap_reached", lambda: False)())
+    cfg = load_bot_config()
+    pref_model = str(cfg.get("primary_model") or "gemini-helium").strip().lower()
+    fallback_model = str(cfg.get("fallback_model") or "auto").strip().lower()
+    in_helium_hours = bool(getattr(ldp, "is_helium_active_hours_vn", lambda: True)())
+    today_vn = getattr(ldp, "today_vn_date_str", lambda: datetime.now().strftime("%Y-%m-%d"))()
+    night_override = (str(cfg.get("night_helium_override_date") or "").strip() == today_vn)
+    lite_models = getattr(ldp, "GEMINI_PREVIEW_MODELS", ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
+    analysis_free_models = getattr(ldp, "GEMINI_ANALYSIS_FREE_MODELS", ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"))
+    attempts, night_auto_downgrade = _build_prediction_attempts(
+        paid_key=paid_key,
+        free_key=free_key,
+        source=source,
+        pref_model=pref_model,
+        fallback_model=fallback_model,
+        guard_mode=guard_mode,
+        cap_reached=cap_reached,
+        in_helium_hours=in_helium_hours,
+        manual_trigger=manual_trigger,
+        night_override=night_override,
+        lite_models=lite_models,
+        analysis_free_models=analysis_free_models,
+    )
+    if not attempts:
+        raise RuntimeError("Đã chạm trần tín dụng Gemini $9.50/$10.00 tháng này — tự chuyển sang chấm định lượng miễn phí đến ngày 01 tháng sau.")
     with ldp._GEMINI_LOCK:
-        models = [
-            m for m in ldp.GEMINI_VISION_MODELS
-            if ldp._GEMINI_MODEL_COOLDOWN.get((key_sig, m), 0.0) <= now_ts
+        active_attempts = [
+            (uk, is_fr, m) for uk, is_fr, m in attempts
+            if ldp._GEMINI_MODEL_COOLDOWN.get((ldp.mask_secret(uk), m), 0.0) <= now_ts
         ]
-    if not models:
-        raise RuntimeError("Các model Gemini miễn phí đang hết hạn mức tạm thời.")
+    if not active_attempts:
+        raise RuntimeError("Các model Gemini đang hết hạn mức tạm thời.")
+    clients_by_key = {}
     resp = None
     used_model = ""
+    used_free = False
     last_err = None
-    for cand_model in models:
+    for use_key, is_free, cand_model in active_attempts:
         try:
+            client = clients_by_key.get(use_key)
+            if client is None:
+                client = genai.Client(api_key=use_key)
+                clients_by_key[use_key] = client
+            cfg_kwargs = {
+                "system_instruction": sys_instruction,
+                "response_mime_type": "application/json",
+                "temperature": 0.0,
+                "max_output_tokens": getattr(ldp, "GEMINI_PREDICT_MAX_OUTPUT_TOKENS", 6144),
+            }
+            if "lite" not in cand_model.lower():
+                cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+                    thinking_level=getattr(ldp, "GEMINI_THINKING_LEVEL", "LOW")
+                )
             resp = client.models.generate_content(
                 model=cand_model,
                 contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.0,
-                ),
+                config=types.GenerateContentConfig(**cfg_kwargs),
             )
             used_model = cand_model
+            used_free = is_free
+            if hasattr(ldp, "record_gemini_usage"):
+                ldp.record_gemini_usage(
+                    used_model,
+                    getattr(resp, "usage_metadata", None),
+                    task="predict",
+                    service="football",
+                    alert_fn=_send_gemini_budget_telegram_alert,
+                    is_free_tier=used_free,
+                )
+            if not (getattr(resp, "text", None) or "").strip():
+                last_err = RuntimeError(f"Model {cand_model} trả về rỗng (hết output tokens)")
+                resp = None
+                continue
             break
         except Exception as ex:
             last_err = ex
@@ -1813,7 +2113,7 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
             if ldp._is_retryable_model_error(err_s):
                 cd = ldp._cooldown_seconds_for_error(err_s)
                 with ldp._GEMINI_LOCK:
-                    ldp._GEMINI_MODEL_COOLDOWN[(key_sig, cand_model)] = time.time() + cd
+                    ldp._GEMINI_MODEL_COOLDOWN[(ldp.mask_secret(use_key), cand_model)] = time.time() + cd
                 continue
             raise
     if resp is None:
@@ -1826,10 +2126,41 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
     picks = _apply_rlm_guardrails(picks, candidates)
     picks = _dedupe_picks_one_per_match(picks)
     picks = _apply_simultaneous_kelly(picks, kelly_scale=kelly_scale)
+    model_label = f"{used_model} • Free" if used_free else f"{used_model} • Paid"
+    for pk in picks:
+        if isinstance(pk, dict):
+            pk["model_used"] = model_label
     parsed["picks"] = picks
     parsed["skipped"] = parsed.get("skipped") or []
-    parsed["engine"] = f"Gemini Quant ({used_model}) + League-DNA Tracker"
+    parsed["model_used"] = model_label
+    parsed["engine"] = (
+        f"Gemini Quant ({used_model} • Free 00h-06h) + League-DNA Tracker"
+        if (used_free and night_auto_downgrade)
+        else (
+            f"Gemini Quant ({used_model} • Free) + League-DNA Tracker"
+            if used_free
+            else f"Gemini Quant ({used_model} • Paid) + League-DNA Tracker"
+        )
+    )
     return parsed
+
+
+def _get_sqlite_dna_counts():
+    """Đọc số đội ADN duy nhất thực tế từ SQLite team_dna theo nguồn (curated, auto, bot_accumulated)."""
+    try:
+        conn = _get_db_conn()
+        try:
+            rows = conn.execute("SELECT source, COUNT(*) FROM team_dna GROUP BY source").fetchall()
+        finally:
+            conn.close()
+        counts = {str(src or ""): int(cnt or 0) for src, cnt in rows}
+        return (
+            counts.get("curated", 0),
+            counts.get("auto", 0),
+            counts.get("bot_accumulated", 0),
+        )
+    except Exception:
+        return (0, 0, 0)
 
 
 def format_report_and_telegram(result, warehouse_stats, drawdown_note):
@@ -1839,7 +2170,14 @@ def format_report_and_telegram(result, warehouse_stats, drawdown_note):
     skipped = result.get("skipped") or []
     summary = str(result.get("summary") or "").strip()
     engine = str(result.get("engine") or "").strip()
-    dna_cnt = int(warehouse_stats.get("curated_teams") or 0) + int(warehouse_stats.get("auto_teams") or 0)
+    db_cur, db_auto, db_bot = _get_sqlite_dna_counts()
+    db_total = db_cur + db_auto + db_bot
+    if db_total > 0:
+        dna_cnt = db_total
+        dna_breakdown = f"{db_cur} tuyển chọn + {db_auto} tự động + {db_bot} Bot tích lũy"
+    else:
+        dna_cnt = int(warehouse_stats.get("curated_teams") or 0) + int(warehouse_stats.get("auto_teams") or 0)
+        dna_breakdown = f"{warehouse_stats.get('curated_teams',0)} tuyển chọn + {warehouse_stats.get('auto_teams',0)} tự động"
 
     e = html_lib.escape
     tg_lines = [
@@ -1890,7 +2228,7 @@ def format_report_and_telegram(result, warehouse_stats, drawdown_note):
     # Plain-text report for Web UI / Copy
     txt_lines = [
         f"=== BOT DỰ ĐOÁN BÓNG ĐÁ (LEAGUE-DNA) — {now_vn} ===",
-        f"Kho ADN: {dna_cnt} đội ({warehouse_stats.get('curated_teams',0)} tuyển chọn + {warehouse_stats.get('auto_teams',0)} tự động) | {warehouse_stats.get('golden_rules',0)} Quy Tắc Vàng",
+        f"Kho ADN: {dna_cnt} đội ({dna_breakdown}) | {warehouse_stats.get('golden_rules',0)} Quy Tắc Vàng",
         f"Quản trị vốn: {drawdown_note}",
         f"Engine: {engine}",
         "",
@@ -1924,6 +2262,7 @@ def run_football_prediction(
     ldplayer_rows=None,
     min_score_telegram=0.0,
     dedup_telegram=False,
+    manual_trigger=False,
 ):
     """Chạy trọn quy trình dự đoán bóng đá: Sync ADN -> Lọc League-DNA -> Gemini/Quant -> Lưu state -> Gửi Telegram."""
     warehouse = load_dna_cache()
@@ -1955,6 +2294,8 @@ def run_football_prediction(
             golden_rules=warehouse.get("golden_rules") or [],
             kelly_scale=kelly_scale,
             drawdown_note=dd_note,
+            source=source,
+            manual_trigger=manual_trigger,
         )
     except Exception as gem_ex:
         res = _deterministic_fallback_predict(candidates, kelly_scale=kelly_scale)
@@ -1982,21 +2323,26 @@ def run_football_prediction(
     if send_telegram:
         today = datetime.now().strftime("%Y-%m-%d")
         sent_keys = state.get("sent_keys") or {}
-        eff_min_tg = max(8.0, float(min_score_telegram or 8.0))
+        cfg_tg = load_bot_config()
+        ou_min = float(min_score_telegram) if (min_score_telegram and float(min_score_telegram) > 0) else float(cfg_tg.get("min_score_telegram") or 8.0)
+        ah_min = float(cfg_tg.get("min_score_ah_telegram") or 8.5)
+        ou_lbl = "Tắt" if ou_min >= 99.0 else f"≥{ou_min:.1f}"
+        ah_lbl = "Tắt" if ah_min >= 99.0 else (">8.5" if abs(ah_min - 8.6) < 0.01 else f"≥{ah_min:.1f}")
+        tg_rule_lbl = f"O/U {ou_lbl} | AH/1X2 {ah_lbl}"
         eligible = []
         for p in state["picks"]:
             act = str(p.get("action") or "").upper()
             sc = float(p.get("diem_tin_cay") or 0)
             mkt = _classify_market_type(p.get("keo_chinh"))
             is_ou = (mkt == "Tài Xỉu bàn thắng (O/U)")
-            is_ah = (mkt == "Handicap (Châu Á)")
-            # Chỉ gửi Telegram những kèo TỐT NHẤT (O/U >= 8.0, AH >= 8.5, không dính WATCH_LIVE/RLM)
             if act != "BET":
                 continue
-            if sc < eff_min_tg:
-                continue
-            if is_ah and sc < 8.5:
-                continue
+            if is_ou:
+                if ou_min >= 99.0 or sc < ou_min:
+                    continue
+            else:
+                if ah_min >= 99.0 or sc < ah_min:
+                    continue
             h_p, a_p = _split_home_away(p.get("tran_dau", ""))
             pkey = f"{today}|{normalize_team_name(canonicalize_team_name(h_p))}|{normalize_team_name(canonicalize_team_name(a_p))}"
             if dedup_telegram and pkey in sent_keys:
@@ -2016,7 +2362,7 @@ def run_football_prediction(
             tg_result = send_telegram_html(html_to_send)
             # Khóa cứng đúng bản đã gửi Telegram vào SQLite để Telegram === SQLite 100% (không bị lượt quét sau ghi đè lệch điểm!)
             try:
-                record_bot_predictions([p for _, p in picks_to_send], source="telegram_sent_locked")
+                record_bot_predictions([p for _, p in picks_to_send], source="telegram_sent_locked", model_used=res.get("model_used", ""))
             except Exception:
                 pass
             for pkey, _ in picks_to_send:
@@ -2026,14 +2372,14 @@ def run_football_prediction(
                     sent_keys.pop(old_k, None)
             state["sent_keys"] = sent_keys
             state["last_telegram_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            state["last_telegram_status"] = f"Đã gửi {len(picks_to_send)} kèo chọn lọc (≥8.0 O/U | ≥8.5 AH) tới {tg_result['targets']} chat Telegram"
+            state["last_telegram_status"] = f"Đã gửi {len(picks_to_send)} kèo chọn lọc ({tg_rule_lbl}) tới {tg_result['targets']} chat Telegram"
         else:
-            state["last_telegram_status"] = "Chưa có kèo đạt chuẩn Telegram (O/U ≥ 8.0 hoặc AH ≥ 8.5, đã lưu DB theo dõi)"
+            state["last_telegram_status"] = f"Chưa có kèo đạt chuẩn Telegram ({tg_rule_lbl}, đã lưu DB theo dõi)"
 
     save_bot_state(state)
     # Lưu bền vững mọi lựa chọn của Bot vào SQLite `bot_predictions` để tự chấm điểm & tích lũy ADN sau trận
     try:
-        record_bot_predictions(state.get("picks") or [], source=source)
+        record_bot_predictions(state.get("picks") or [], source=source, model_used=res.get("model_used", ""))
     except Exception:
         pass
     return state
@@ -2101,9 +2447,13 @@ def init_dna_db():
                     pnl_units REAL DEFAULT 0.0,
                     dna_extracted TEXT DEFAULT '',
                     graded_at TEXT DEFAULT '',
-                    source_verified TEXT DEFAULT ''
+                    source_verified TEXT DEFAULT '',
+                    model_used TEXT DEFAULT ''
                 );
             """)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(bot_predictions)").fetchall()}
+            if "model_used" not in cols:
+                conn.execute("ALTER TABLE bot_predictions ADD COLUMN model_used TEXT DEFAULT ''")
             conn.commit()
         finally:
             conn.close()
@@ -2478,7 +2828,7 @@ def _parse_stake_units(von_str):
     return 1.0
 
 
-def record_bot_predictions(picks, source=""):
+def record_bot_predictions(picks, source="", model_used=""):
     """Lưu vĩnh viễn các kèo Bot đã dự đoán vào SQLite (chống trùng theo ngày + cặp đấu + kèo)."""
     if not picks:
         return 0
@@ -2558,26 +2908,28 @@ def record_bot_predictions(picks, source=""):
                     )
                     if can_update:
                         new_src = "telegram_sent_locked" if is_tg_lock else ("prematch_45m_final" if is_final_45m else str(source or ""))
+                        m_used = str(p.get("model_used") or model_used or "").strip()
                         conn.execute(
                             """UPDATE bot_predictions
-                               SET keo_chinh=?, ty_le_odds=?, value_edge_pct=?, diem_tin_cay=?, von_kelly_pct=?, stake_units=?, action=?, status=?, source=?, created_at=?
+                               SET keo_chinh=?, ty_le_odds=?, value_edge_pct=?, diem_tin_cay=?, von_kelly_pct=?, stake_units=?, action=?, status=?, source=?, created_at=?, model_used=?
                                WHERE pred_id=?""",
-                            (keo, odds_val, edge_val, score_val, von_str, stake_u, act, row_status, new_src, now_str, matched_ex["pred_id"]),
+                            (keo, odds_val, edge_val, score_val, von_str, stake_u, act, row_status, new_src, now_str, m_used, matched_ex["pred_id"]),
                         )
                     continue
                 dedup = f"{today}|{nh}|{na}|{keo.lower()[:80]}"
+                m_used = str(p.get("model_used") or model_used or "").strip()
                 cur = conn.execute(
                     """INSERT OR IGNORE INTO bot_predictions
                        (dedup_key, created_at, match_date, source, tran_dau, home_team, away_team, giai_dau,
-                        nhom_dna, keo_chinh, ty_le_odds, value_edge_pct, diem_tin_cay, von_kelly_pct, stake_units, action, status)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        nhom_dna, keo_chinh, ty_le_odds, value_edge_pct, diem_tin_cay, von_kelly_pct, stake_units, action, status, model_used)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         dedup, now_str, today,
                         ("prematch_45m_final" if is_final_45m else source),
                         td_canon, home, away, lg_canon,
                         str(p.get("nhom_dna") or "").strip(),
                         keo, odds_val, edge_val, score_val, von_str, stake_u,
-                        act, row_status,
+                        act, row_status, m_used,
                     ),
                 )
                 if cur.rowcount > 0:
@@ -3070,8 +3422,20 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
     """Đọc ảnh chụp tab Finished của aiscore.com bằng Gemini Vision -> trả về danh sách trận FT + HT + Góc sạch."""
     import base64 as _b64
     from io import BytesIO
-    key = ldp.resolve_gemini_api_key(api_key)
-    if not key:
+    guard_mode = getattr(ldp, "get_monthly_gemini_guard_mode", lambda: "normal")()
+    free_key = getattr(ldp, "resolve_gemini_free_api_key", lambda: "")()
+    paid_key = ldp.resolve_gemini_api_key(api_key)
+    ocr_models = getattr(ldp, "GEMINI_OCR_MODELS", ldp.GEMINI_VISION_MODELS)
+    attempts = []
+    if free_key:
+        for m in ocr_models:
+            attempts.append((free_key, True, m))
+    elif paid_key and guard_mode != "hard_stop":
+        for m in ocr_models:
+            attempts.append((paid_key, False, m))
+    if not attempts:
+        if guard_mode == "hard_stop":
+            return {"ok": False, "error": "Đã chạm trần tín dụng Gemini $9.50/$10.00 tháng này — tạm khóa OCR đến ngày 01 tháng sau."}
         return {"ok": False, "error": "Chưa cấu hình GEMINI_API_KEY để đọc ảnh chụp."}
     raw = str(image_b64 or "").strip()
     if "," in raw and raw.lower().startswith("data:"):
@@ -3110,32 +3474,47 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
         "- 'corners': đọc từ biểu tượng cờ phạt góc 'x-y' (để '' nếu không thấy hoặc hiển thị '-')."
     )
 
-    client = genai.Client(api_key=key)
     now_ts = time.time()
-    key_sig = ldp.mask_secret(key)
     with ldp._GEMINI_LOCK:
         active_cands = [
-            m for m in ldp.GEMINI_VISION_MODELS
-            if ldp._GEMINI_MODEL_COOLDOWN.get((key_sig, m), 0.0) <= now_ts
+            (uk, is_fr, m) for uk, is_fr, m in attempts
+            if ldp._GEMINI_MODEL_COOLDOWN.get((ldp.mask_secret(uk), m), 0.0) <= now_ts
         ]
     if not active_cands:
-        active_cands = list(ldp.GEMINI_VISION_MODELS[:3])
+        active_cands = list(attempts)
 
+    clients_by_key = {}
     resp = None
     used_model = ""
+    used_free = False
     last_err = None
     try:
-        for cand_model in active_cands:
+        for use_key, is_free, cand_model in active_cands:
             try:
+                client = clients_by_key.get(use_key)
+                if client is None:
+                    client = genai.Client(api_key=use_key)
+                    clients_by_key[use_key] = client
                 resp = client.models.generate_content(
                     model=cand_model,
                     contents=[prompt, pil_img],
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
                         temperature=0.0,
+                        max_output_tokens=getattr(ldp, "GEMINI_PREDICT_MAX_OUTPUT_TOKENS", 2048),
                     ),
                 )
                 used_model = cand_model
+                used_free = is_free
+                if hasattr(ldp, "record_gemini_usage"):
+                    ldp.record_gemini_usage(
+                        used_model,
+                        getattr(resp, "usage_metadata", None),
+                        task="ocr",
+                        service="football",
+                        alert_fn=_send_gemini_budget_telegram_alert,
+                        is_free_tier=used_free,
+                    )
                 break
             except Exception as ex:
                 last_err = ex
@@ -3143,7 +3522,7 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
                 if ldp._is_retryable_model_error(err_s):
                     cd = ldp._cooldown_seconds_for_error(err_s)
                     with ldp._GEMINI_LOCK:
-                        ldp._GEMINI_MODEL_COOLDOWN[(key_sig, cand_model)] = time.time() + cd
+                        ldp._GEMINI_MODEL_COOLDOWN[(ldp.mask_secret(use_key), cand_model)] = time.time() + cd
                     continue
                 return {"ok": False, "error": f"Lỗi Gemini Vision ({cand_model}): {ex}"}
     finally:
@@ -3201,7 +3580,7 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
             ln += f" {co_s}"
         lines_out.append(ln)
 
-    return {"ok": True, "model": used_model, "count": len(matches), "matches": matches, "lines": lines_out}
+    return {"ok": True, "model": used_model, "tier": "free" if used_free else "paid", "count": len(matches), "matches": matches, "lines": lines_out}
 
 
 def list_open_predictions(limit=80):
@@ -3814,12 +4193,58 @@ def get_bot_performance_breakdown():
         try:
             graded_rows = [
                 dict(r) for r in conn.execute(
-                    "SELECT giai_dau, keo_chinh, diem_tin_cay, status, pnl_units, action FROM bot_predictions WHERE status IN ('WIN','HALF_WIN','LOSS','HALF_LOSS','PUSH')"
+                    "SELECT created_at, match_date, source, tran_dau, home_team, away_team, giai_dau, keo_chinh, diem_tin_cay, status, pnl_units, action, model_used "
+                    "FROM bot_predictions WHERE status IN ('WIN','HALF_WIN','LOSS','HALF_LOSS','PUSH')"
                 ).fetchall()
             ]
             pending_cnt = conn.execute("SELECT COUNT(*) FROM bot_predictions WHERE status='PENDING'").fetchone()[0]
         finally:
             conn.close()
+
+    # Tập kèo đã gửi Telegram (telegram_sent_locked HOẶC khớp sent_keys trong state)
+    sent_keys = (load_bot_state() or {}).get("sent_keys") or {}
+    sk_old, sk_new = set(), set()
+    for k in sent_keys.keys():
+        parts = [p.strip().lower() for p in str(k).split("|")]
+        if len(parts) == 3:
+            if " vs " in parts[1]:
+                sk_old.add((parts[0], parts[1]))
+            else:
+                sk_new.add((parts[0], parts[1], parts[2]))
+
+    def _is_tg_sent_row(r):
+        if str(r.get("source") or "") == "telegram_sent_locked":
+            return True
+        md = str(r.get("match_date") or "").strip().lower()
+        td = str(r.get("tran_dau") or "").strip().lower()
+        if (md, td) in sk_old:
+            return True
+        nh = normalize_team_name(r.get("home_team") or "")
+        na = normalize_team_name(r.get("away_team") or "")
+        if (md, nh, na) in sk_new:
+            return True
+        return False
+
+    def _resolve_row_model_label(r):
+        mu = str(r.get("model_used") or "").strip()
+        if mu:
+            mu_clean = re.sub(r"\s*\(cũ\)\s*$", "", mu, flags=re.I).strip()
+            if mu_clean.lower() == "gemini-helium":
+                return "gemini-helium • Paid"
+            if mu_clean.lower() == "gemini-3.5-flash / flash-lite":
+                return "gemini-3.5-flash / flash-lite • Free"
+            return mu_clean
+        keo_l = str(r.get("keo_chinh") or "").strip().lower()
+        if keo_l.startswith("ưu tiên chủ nhà"):
+            return "Fallback tĩnh"
+        ca = str(r.get("created_at") or "").strip()
+        if ca >= "2026-12-24 20:25:12":
+            return "gemini-3.8-flash • Free"
+        if ca >= "2026-12-24 14:51:00":
+            return "gemini-helium • Paid"
+        return "gemini-3.5-flash / flash-lite • Free"
+
+    tg_rows = [r for r in graded_rows if _is_tg_sent_row(r)]
 
     # Winrate & PnL tổng quan CHỈ tính các kèo thực tế (action='BET' và diem_tin_cay >= 8.0);
     # các trận < 8.0 / WATCH_LIVE vẫn được chấm & hiện ở bảng phân tích thang điểm để tích lũy DNA.
@@ -3830,6 +4255,7 @@ def get_bot_performance_breakdown():
     overall = _agg_bucket(eligible_overall_rows)
     overall["pending"] = pending_cnt
     overall["tracked_under8"] = len(graded_rows) - len(eligible_overall_rows)
+    overall["tg_graded"] = len(tg_rows)
 
     def _score_band_label(sc_val):
         try:
@@ -3931,16 +4357,62 @@ def get_bot_performance_breakdown():
             for lg in [x["label"] for x in s_by_league]
         ]
 
+        date_buckets = {}
+        date_sc_buckets = {}
+        model_buckets = {}
+        model_sc_buckets = {}
+        for r in src_rows:
+            d_key = str(r.get("match_date") or r.get("created_at") or "").strip()[:10] or "Chưa rõ"
+            sb = _score_band_label(r.get("diem_tin_cay"))
+            date_buckets.setdefault(d_key, []).append(r)
+            date_sc_buckets.setdefault((d_key, sb), []).append(r)
+            m_key = _resolve_row_model_label(r)
+            model_buckets.setdefault(m_key, []).append(r)
+            model_sc_buckets.setdefault((m_key, sb), []).append(r)
+
+        s_by_date = [{"label": d, **_agg_ls_bucket(date_buckets[d])} for d in sorted(date_buckets.keys(), reverse=True)]
+        s_by_date_grouped = [
+            {
+                "date": d,
+                "total": _agg_ls_bucket(date_buckets[d]),
+                "bands": [
+                    {"score_band": sb, **_agg_ls_bucket(date_sc_buckets[(d, sb)])}
+                    for sb in band_order
+                    if (d, sb) in date_sc_buckets
+                ],
+            }
+            for d in sorted(date_buckets.keys(), reverse=True)
+        ]
+        s_by_model = [{"label": m, **_agg_ls_bucket(rs)} for m, rs in model_buckets.items()]
+        s_by_model.sort(key=lambda x: (-x["graded"], -x["pnl_units"], x["label"]))
+        s_by_model_grouped = [
+            {
+                "model": m["label"],
+                "total": _agg_ls_bucket(model_buckets[m["label"]]),
+                "bands": [
+                    {"score_band": sb, **_agg_ls_bucket(model_sc_buckets[(m["label"], sb)])}
+                    for sb in band_order
+                    if (m["label"], sb) in model_sc_buckets
+                ],
+            }
+            for m in s_by_model
+        ]
+
         return {
             "by_score": s_by_score,
             "by_market": s_by_market,
             "by_score_market": s_by_score_market,
+            "by_date": s_by_date,
+            "by_date_grouped": s_by_date_grouped,
+            "by_model": s_by_model,
+            "by_model_grouped": s_by_model_grouped,
             "by_league": s_by_league,
             "by_league_score": s_by_league_score,
             "by_league_grouped": s_by_league_grouped,
         }
 
     bet_scope = _build_scope_breakdown(eligible_overall_rows)
+    tg_scope = _build_scope_breakdown(tg_rows)
     all_scope = _build_scope_breakdown(graded_rows)
 
     return {
@@ -3948,6 +4420,7 @@ def get_bot_performance_breakdown():
         **all_scope,
         "scopes": {
             "bet": bet_scope,
+            "tg": tg_scope,
             "all": all_scope,
         },
     }
