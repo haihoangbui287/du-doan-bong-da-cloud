@@ -4530,7 +4530,7 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
     is_live_tab = source_mode == "live"
     is_prematch_45m = source_mode == "prematch_45m"
     is_selected = source_mode == "selected"
-    merge_preserve = is_prematch_45m or is_selected
+    merge_preserve = False
     raw_base_rows = list(LDPLAYER_STATE.get("rows") or []) if (merge_preserve and not is_live_tab) else []
     if is_prematch_45m:
         # Không giữ lẫn các trận Đang diễn ra (LIVE) cũ vào bảng quét trước 45 phút
