@@ -2250,10 +2250,10 @@ def build_ui_html():
         <div class="table-box" style="max-height:290px;">
           <table>
             <thead>
-              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Kèo</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
+              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Giải đấu</th><th>Kèo</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
             </thead>
             <tbody id="openPredsBody">
-              <tr><td colspan="9" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
+              <tr><td colspan="10" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
             </tbody>
           </table>
         </div>
@@ -3320,7 +3320,7 @@ function _renderOpenPredictions(rows) {{
   if (!tb) return;
   tb.innerHTML = '';
   if (!rows || !rows.length) {{
-    tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#86efac;padding:10px;">✅ Không còn trận nào đang mở!</td></tr>';
+    tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#86efac;padding:10px;">✅ Không còn trận nào đang mở!</td></tr>';
     return;
   }}
   const _esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -3331,6 +3331,7 @@ function _renderOpenPredictions(rows) {{
       <td style="font-weight:700;color:${{isPend ? '#fbbf24' : '#94a3b8'}};">#${{r.pred_id}}</td>
       <td style="white-space:nowrap;font-size:11.5px;">${{_esc((r.match_date || '').slice(5))}}</td>
       <td style="font-size:12px;"><b>${{_esc(r.tran_dau)}}</b></td>
+      <td style="font-size:11.5px;color:#cbd5e1;">${{_esc(r.giai_dau || '—')}}</td>
       <td style="font-size:11.5px;color:#93c5fd;">${{_esc(r.keo_chinh)}}</td>
       <td style="font-size:11px;font-weight:700;color:${{isPend ? '#fde68a' : '#64748b'}};">${{isPend ? 'PENDING' : 'WATCH'}}</td>
       <td><input id="mgFt_${{r.pred_id}}" type="text" placeholder="2-1" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
