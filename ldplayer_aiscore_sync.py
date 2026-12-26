@@ -2679,6 +2679,25 @@ def _collect_match_row_from_xml(xml_str, now_hhmm, include_live=True, include_up
     return out
 
 
+def _norm_match_skip_key(tran_dau):
+    """Chuẩn hóa cặp đấu thành khóa 'home|away' (bỏ dấu, bỏ tiền tố CLB/FC/SC/...) để đối chiếu chống quét lại chính xác."""
+    parts = re.split(r"\s+vs\s+", str(tran_dau or "").strip(), maxsplit=1, flags=re.I)
+    if len(parts) != 2:
+        return ""
+    import unicodedata
+    noise = {"clb", "fc", "sc", "ac", "cf", "fk", "cd", "as", "ss", "sv", "bk", "if", "nk", "sk"}
+
+    def _clean(side):
+        s = str(side or "").replace("đ", "d").replace("Đ", "D")
+        s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+        s = re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+        toks = [t for t in s.split() if t not in noise]
+        return " ".join(toks).strip() or s
+
+    hn, an = _clean(parts[0]), _clean(parts[1])
+    return f"{hn}|{an}" if (hn and an) else ""
+
+
 class LDPlayerAiScoreCollector:
     """Điều khiển tự động LDPlayer9 + AiScore đi qua mục Yêu thích & 7 chặng dữ liệu."""
 
@@ -3154,17 +3173,24 @@ class LDPlayerAiScoreCollector:
 
         prior_rows = list(existing_rows or [])
         seen_keys = {
-            str(r.get("Tran_Dau") or "").strip().lower()
+            re.sub(r"\s+", " ", str(r.get("Tran_Dau") or "").strip().lower())
             for r in prior_rows
             if str(r.get("Tran_Dau") or "").strip()
         }
         if skip_keys and not target_keys:
-            seen_keys.update(str(k).strip().lower() for k in skip_keys if str(k).strip())
+            seen_keys.update(
+                re.sub(r"\s+", " ", str(k).strip().lower())
+                for k in skip_keys
+                if str(k).strip()
+            )
+        seen_norm_keys = {
+            nk for k in seen_keys for nk in (_norm_match_skip_key(k),) if nk
+        }
         rows_out = list(prior_rows)
         state_lock = threading.Lock()
         os.makedirs(CAPTURES_DIR, exist_ok=True)
         no_move_swipes = 0
-        max_swipes = 36 if (source_mode == "selected") else (12 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
+        max_swipes = 36 if (source_mode == "selected") else (18 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
         total_swipes = 0
         last_screen_sig = None
         captured_count = 0
@@ -3248,11 +3274,12 @@ class LDPlayerAiScoreCollector:
                     if self.stop_check() or captured_count >= max_matches:
                         break
                     key = re.sub(r"\s+", " ", m["tran_dau"].strip().lower())
+                    norm_key = _norm_match_skip_key(key)
                     if target_keys is not None and key not in target_keys:
                         continue
                     if target_keys is None and not _has_valid_preview_odd(m):
                         continue
-                    if key in seen_keys:
+                    if key in seen_keys or (norm_key and norm_key in seen_norm_keys):
                         skipped_here += 1
                         continue
 
@@ -3280,10 +3307,14 @@ class LDPlayerAiScoreCollector:
                         mismatch_retries[key] = mismatch_retries.get(key, 0) + 1
                         if mismatch_retries[key] >= 2:
                             seen_keys.add(key)
+                            if norm_key:
+                                seen_norm_keys.add(norm_key)
                         retry_fresh_screen = True
                         break
 
                     seen_keys.add(key)
+                    if norm_key:
+                        seen_norm_keys.add(norm_key)
                     progressed = True
                     captured_count += 1
                     self.log_cb(f"[{mode_lbl}] {resume_prefix}Đang chụp trận ({captured_count}/{max_matches}): {m['tran_dau']}")

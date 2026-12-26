@@ -856,6 +856,7 @@ def load_bot_config():
         "primary_model": "gemini-helium",
         "fallback_model": "auto",
         "night_helium_override_date": "",
+        "skip_scanned_in_prematch": True,
     }
     if os.path.exists(BOT_CONFIG_FILE):
         try:
@@ -875,7 +876,34 @@ def load_bot_config():
     fb = str(default.get("fallback_model") or "auto").strip().lower()
     allowed_fb = ("auto", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
     default["fallback_model"] = fb if fb in allowed_fb else "auto"
+    default["skip_scanned_in_prematch"] = bool(default.get("skip_scanned_in_prematch", True))
     return default
+
+
+def list_recent_predicted_match_names(days_back=1):
+    """Trả về danh sách tên các trận đã được Bot chốt/dự đoán trong N ngày gần đây (loại trừ VOID) để tùy chọn bỏ qua khi auto quét 45p."""
+    init_dna_db()
+    vn_now = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
+    min_date = (vn_now - timedelta(days=max(0, int(days_back)))).strftime("%Y-%m-%d")
+    out = set()
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT tran_dau, home_team, away_team FROM bot_predictions WHERE match_date >= ? AND COALESCE(status,'') != 'VOID'",
+                (min_date,),
+            ).fetchall()
+            for r in rows:
+                td = str(r["tran_dau"] or "").strip()
+                if td:
+                    out.add(td)
+                h = str(r["home_team"] or "").strip()
+                a = str(r["away_team"] or "").strip()
+                if h and a:
+                    out.add(f"{h} vs {a}")
+        finally:
+            conn.close()
+    return sorted(out)
 
 
 def save_bot_config(cfg):

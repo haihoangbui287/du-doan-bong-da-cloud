@@ -2158,6 +2158,10 @@ def build_ui_html():
         <option value="gemini-3.5-flash-lite">🔄 Ưu tiên Free: 3.5 Flash-Lite (lỗi → 3.1 Lite)</option>
         <option value="gemini-3.1-flash-lite">🔄 Ưu tiên Free: 3.1 Flash-Lite (ổn định nhất)</option>
       </select>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#cbd5e1;cursor:pointer;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:#0f172a;" title="Bật: auto quét 45p sẽ bỏ qua cả các trận bạn đã quét tay &amp; Bot đã chốt (tiết kiệm thời gian ngày nhiều trận). Tắt: auto 45p sẽ quét lại các trận bạn đã quét sớm.">
+        <input type="checkbox" id="botSkipScannedPrematch" checked onchange="saveBotConfig(true)" style="width:15px;height:15px;accent-color:#22c55e;cursor:pointer;" />
+        ⏭️ Bỏ qua trận đã quét/chốt khi auto 45p
+      </label>
       <button class="sec" onclick="saveBotConfig()">💾 Lưu Cấu Hình Bot</button>
     </div>
     <div id="botMetaStatus" class="status">Đang kiểm tra kho ADN &amp; kết nối Telegram...</div>
@@ -2629,6 +2633,10 @@ function renderBotUi(d) {{
     if (elFb) {{
       elFb.value = cfg.fallback_model || 'auto';
     }}
+    const elSkip = document.getElementById('botSkipScannedPrematch');
+    if (elSkip) {{
+      elSkip.checked = (cfg.skip_scanned_in_prematch !== false);
+    }}
   }}
 
   if (runBtn) runBtn.disabled = !!job.running;
@@ -2662,7 +2670,8 @@ function renderBotUi(d) {{
       ? `🧬 Kho ADN: ${{dnaTotal}} đội (${{dbTotal > 0 ? dbCur : (stats.curated_teams || 0)}} tuyển chọn + ${{dbTotal > 0 ? dbAuto : (stats.auto_teams || 0)}} tự động + ${{dbBot}} Bot tích lũy) | ${{stats.golden_rules || 0}} Quy Tắc Vàng | Fair Odds: ${{stats.fair_odds_rows || 0}} trận (sync: ${{d.dna_updated_at || '-'}})`
       : '🧬 Kho ADN chưa đồng bộ (bấm "Đồng bộ & Lưu Kho ADN" để nạp từ Google Sheet)';
     const tgLast = state.last_telegram_status ? ` | ✈️ ${{state.last_telegram_status}} (${{state.last_telegram_at || ''}})` : '';
-    const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 45}}p mỗi ${{cfg.prematch_interval_min || 15}}p` : '';
+    const skipTxt = cfg.skip_scanned_in_prematch !== false ? ' | ⏭️ Bỏ qua trận đã quét/chốt' : '';
+    const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 45}}p mỗi ${{cfg.prematch_interval_min || 15}}p${{skipTxt}}` : '';
     st.textContent = `${{dnaLine}}\n✈️ ${{tgStr}}${{tgLast}}${{pmTxt}}`;
   }}
 
@@ -3753,6 +3762,7 @@ async function saveBotConfig(silent) {{
     default_source: 'combined',
     primary_model: (document.getElementById('botPrimaryModel') || {{}}).value || 'gemini-helium',
     fallback_model: (document.getElementById('botFallbackModel') || {{}}).value || 'auto',
+    skip_scanned_in_prematch: (document.getElementById('botSkipScannedPrematch') ? !!document.getElementById('botSkipScannedPrematch').checked : true),
   }};
   const r = await apiFetch('api/bot/config', {{
     method: 'POST',
@@ -4234,9 +4244,12 @@ BOT_JOB = {"running": False, "progress": "", "error": ""}
 BOT_GRADE_JOB = {"running": False, "progress": "", "result": None, "error": ""}
 MATCH_LIST_STATE = {"matches": [], "updated_at": "", "dev_clock": "", "loading": False, "error": ""}
 PREMATCH_LEDGER_FILE = os.path.join(BASE_DIR, "prematch_scanned.json")
-PREMATCH_LEDGER_TTL_SEC = 20 * 3600   # nhớ 20 giờ (qua cả mốc 00:00), mỗi trận chỉ quét đúng 1 lần
+PREMATCH_LEDGER_TTL_SEC = 24 * 3600   # nhớ 24 giờ (qua cả mốc 00:00), mỗi trận chỉ quét đúng 1 lần
 _PREMATCH_LEDGER_LOCK = threading.Lock()
 _PREMATCH_RECENT_SCANS = {}
+MANUAL_LEDGER_FILE = os.path.join(BASE_DIR, "manual_scanned.json")
+_MANUAL_LEDGER_LOCK = threading.Lock()
+_MANUAL_RECENT_SCANS = {}
 PREMATCH_BACKLOG = {"pending": False}
 
 
@@ -4248,7 +4261,7 @@ def _load_prematch_ledger():
                 data = json.load(open(PREMATCH_LEDGER_FILE, "r", encoding="utf-8"))
                 if isinstance(data, dict):
                     for k, v in data.items():
-                        _PREMATCH_RECENT_SCANS[str(k)] = float(v)
+                        _PREMATCH_RECENT_SCANS[re.sub(r"\s+", " ", str(k).strip().lower())] = float(v)
             except Exception:
                 pass
         now = time.time()
@@ -4259,7 +4272,7 @@ def _load_prematch_ledger():
 
 
 def _mark_prematch_scanned(tran_dau):
-    mk = str(tran_dau or "").strip().lower()
+    mk = re.sub(r"\s+", " ", str(tran_dau or "").strip().lower())
     if not mk:
         return
     _load_prematch_ledger()
@@ -4270,6 +4283,54 @@ def _mark_prematch_scanned(tran_dau):
                 json.dump(_PREMATCH_RECENT_SCANS, f, ensure_ascii=False)
         except Exception:
             pass
+
+
+def _load_manual_scanned_ledger():
+    """Sổ ghi nhớ bền vững (24h) các trận người dùng đã chủ động tích chọn quét tay."""
+    with _MANUAL_LEDGER_LOCK:
+        if not _MANUAL_RECENT_SCANS and os.path.exists(MANUAL_LEDGER_FILE):
+            try:
+                data = json.load(open(MANUAL_LEDGER_FILE, "r", encoding="utf-8"))
+                if isinstance(data, dict):
+                    for k, v in data.items():
+                        _MANUAL_RECENT_SCANS[re.sub(r"\s+", " ", str(k).strip().lower())] = float(v)
+            except Exception:
+                pass
+        now = time.time()
+        for k in list(_MANUAL_RECENT_SCANS.keys()):
+            if now - _MANUAL_RECENT_SCANS.get(k, 0.0) > PREMATCH_LEDGER_TTL_SEC:
+                _MANUAL_RECENT_SCANS.pop(k, None)
+        return dict(_MANUAL_RECENT_SCANS)
+
+
+def _mark_manual_scanned(tran_dau):
+    mk = re.sub(r"\s+", " ", str(tran_dau or "").strip().lower())
+    if not mk:
+        return
+    _load_manual_scanned_ledger()
+    with _MANUAL_LEDGER_LOCK:
+        _MANUAL_RECENT_SCANS[mk] = time.time()
+        try:
+            with open(MANUAL_LEDGER_FILE, "w", encoding="utf-8") as f:
+                json.dump(_MANUAL_RECENT_SCANS, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+
+def _build_prematch_skip_keys(cfg=None):
+    """Tạo tập khóa bỏ qua cho auto 45p. Khi skip_scanned_in_prematch=True sẽ bỏ qua cả trận quét tay & trận đã có trong SQLite."""
+    keys = set(_load_prematch_ledger().keys())
+    eff_cfg = cfg if isinstance(cfg, dict) else fbot.load_bot_config()
+    if bool(eff_cfg.get("skip_scanned_in_prematch", True)):
+        keys.update(_load_manual_scanned_ledger().keys())
+        try:
+            for name in fbot.list_recent_predicted_match_names(days_back=1):
+                nk = re.sub(r"\s+", " ", str(name or "").strip().lower())
+                if nk:
+                    keys.add(nk)
+        except Exception:
+            pass
+    return keys
 
 
 def _run_refresh_matches_job(max_swipes=3):
@@ -4579,7 +4640,7 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
 
     skip_keys = None
     if is_prematch_45m and dedup_prematch:
-        skip_keys = set(_load_prematch_ledger().keys())
+        skip_keys = _build_prematch_skip_keys()
 
     collector = ldp.LDPlayerAiScoreCollector(
         log_cb=lambda msg: LDPLAYER_JOB.__setitem__("progress", msg),
@@ -4595,6 +4656,8 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
         )
         if is_prematch_45m and not row_is_live:
             _mark_prematch_scanned(row.get("Tran_Dau"))
+        if is_selected and not row_is_live:
+            _mark_manual_scanned(row.get("Tran_Dau"))
         with push_lock:
             if not is_live_tab:
                 out_rows = _merge_ldplayer_rows(preserved_base_rows, rows_so_far) if merge_preserve else rows_so_far
@@ -4681,6 +4744,15 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
             for r in rows:
                 _mark_prematch_scanned(r.get("Tran_Dau"))
 
+        if is_selected:
+            for r in rows:
+                r_live = bool(
+                    r.get("Phut_Live")
+                    or "đang diễn ra" in str(r.get("Trang_Thai_Tran") or "").lower()
+                    or "live" in str(r.get("Trang_Thai_Tran") or "").lower()
+                )
+                if not r_live:
+                    _mark_manual_scanned(r.get("Tran_Dau"))
         added_count = max(0, len(rows) - prior_count)
         final_rows = _merge_ldplayer_rows(preserved_base_rows, rows) if merge_preserve else rows
         with push_lock:
@@ -5279,6 +5351,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     "primary_model": pm,
                     "fallback_model": fb,
                     "night_helium_override_date": night_override_date,
+                    "skip_scanned_in_prematch": bool(data.get("skip_scanned_in_prematch", True)),
                 })
                 self._send_json(200, {"ok": True, "config": saved})
                 return
