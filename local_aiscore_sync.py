@@ -4436,12 +4436,14 @@ def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram
     try:
         BOT_JOB["error"] = ""
         BOT_JOB["progress"] = "Đang đồng bộ Kho ADN League-DNA Tracker & chấm điểm định lượng..."
+        ld_rows = override_ldplayer_rows if override_ldplayer_rows is not None else (LDPLAYER_STATE.get("rows") or [])
         fbot.run_football_prediction(
             source=source,
             sync_sheet_first=sync_sheet_first,
             send_telegram=send_telegram,
+            max_matches=max(12, len(ld_rows)),
             live_rows=LATEST_STATE.get("rows") or [],
-            ldplayer_rows=(override_ldplayer_rows if override_ldplayer_rows is not None else (LDPLAYER_STATE.get("rows") or [])),
+            ldplayer_rows=ld_rows,
             min_score_telegram=min_score_telegram,
             dedup_telegram=dedup_telegram,
             manual_trigger=manual_trigger,

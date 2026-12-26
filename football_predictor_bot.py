@@ -2342,12 +2342,13 @@ def run_football_prediction(
 
     stats = warehouse.get("stats") or {}
     kelly_scale, dd_note, _ = _compute_drawdown_kelly(warehouse.get("recent_journal") or [])
+    effective_max = max(int(max_matches or 12), len(ldplayer_rows) if ldplayer_rows is not None else 0)
     candidates = collect_candidate_matches(
         source=source,
         warehouse=warehouse,
         live_rows=live_rows,
         ldplayer_rows=ldplayer_rows,
-        max_matches=max_matches,
+        max_matches=effective_max,
     )
     if not candidates:
         raise RuntimeError(
@@ -2355,18 +2356,58 @@ def run_football_prediction(
             + (f" [Lỗi sync Sheet: {sync_err}]" if sync_err else "")
         )
 
-    try:
-        res = _call_gemini_prediction(
-            candidates=candidates,
-            golden_rules=warehouse.get("golden_rules") or [],
-            kelly_scale=kelly_scale,
-            drawdown_note=dd_note,
-            source=source,
-            manual_trigger=manual_trigger,
-        )
-    except Exception as gem_ex:
-        res = _deterministic_fallback_predict(candidates, kelly_scale=kelly_scale)
-        res["summary"] = f"{res['summary']} (Gemini tạm bận: {ldp._short_gemini_err(gem_ex)})"
+    batch_size = 10
+    if len(candidates) <= batch_size:
+        try:
+            res = _call_gemini_prediction(
+                candidates=candidates,
+                golden_rules=warehouse.get("golden_rules") or [],
+                kelly_scale=kelly_scale,
+                drawdown_note=dd_note,
+                source=source,
+                manual_trigger=manual_trigger,
+            )
+        except Exception as gem_ex:
+            res = _deterministic_fallback_predict(candidates, kelly_scale=kelly_scale)
+            res["summary"] = f"{res['summary']} (Gemini tạm bận: {ldp._short_gemini_err(gem_ex)})"
+    else:
+        chunks = [candidates[i:i + batch_size] for i in range(0, len(candidates), batch_size)]
+        merged_picks = []
+        merged_skipped = []
+        summaries = []
+        engines = []
+        models = []
+        for idx, chunk in enumerate(chunks, 1):
+            try:
+                cres = _call_gemini_prediction(
+                    candidates=chunk,
+                    golden_rules=warehouse.get("golden_rules") or [],
+                    kelly_scale=kelly_scale,
+                    drawdown_note=dd_note,
+                    source=source,
+                    manual_trigger=manual_trigger,
+                )
+            except Exception as gem_ex:
+                cres = _deterministic_fallback_predict(chunk, kelly_scale=kelly_scale)
+                cres["summary"] = f"Lô {idx}: {cres['summary']} (Gemini tạm bận: {ldp._short_gemini_err(gem_ex)})"
+            merged_picks.extend(cres.get("picks") or [])
+            merged_skipped.extend(cres.get("skipped") or [])
+            if cres.get("summary"):
+                summaries.append(str(cres["summary"]).strip())
+            if cres.get("engine") and cres["engine"] not in engines:
+                engines.append(str(cres["engine"]))
+            if cres.get("model_used") and cres["model_used"] not in models:
+                models.append(str(cres["model_used"]))
+        merged_picks = _dedupe_picks_one_per_match(merged_picks)
+        merged_picks = _apply_simultaneous_kelly(merged_picks, kelly_scale=kelly_scale)
+        merged_picks.sort(key=lambda x: float(x.get("diem_tin_cay") or 0), reverse=True)
+        res = {
+            "summary": f"[Phân tích đủ {len(candidates)} trận / {len(chunks)} lô] " + " | ".join(summaries),
+            "picks": merged_picks,
+            "skipped": merged_skipped,
+            "engine": " + ".join(engines) if engines else "",
+            "model_used": ", ".join(models) if models else "",
+        }
 
     report_text, tg_html = format_report_and_telegram(res, stats, dd_note)
 
