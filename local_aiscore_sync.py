@@ -2085,6 +2085,10 @@ def build_ui_html():
       <button class="blue" id="ldResumeBtn" onclick="startLdplayerCollect(true)" disabled>▶️ Tiếp tục quét</button>
       <button class="danger" id="ldStopBtn" onclick="stopLdplayerCollect()" disabled>⏹️ Dừng quét</button>
       <button class="sec" onclick="copyLdplayerPrompt()">📋 Copy Dữ Kiện Hỏi AI</button>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#cbd5e1;cursor:pointer;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:#0f172a;" title="Bật: auto 45p sẽ bỏ qua ngay từ bước mở/quét XML trên App Android với các trận bạn đã quét tay &amp; Bot đã chốt (tiết kiệm ~70-100s/trận + token AI). Tắt: auto 45p sẽ quét lại XML các trận bạn từng quét sớm.">
+        <input type="checkbox" id="botSkipScannedPrematch" checked onchange="saveBotConfig(true)" style="width:15px;height:15px;accent-color:#22c55e;cursor:pointer;" />
+        ⏭️ Bỏ qua quét XML trận đã quét/chốt (auto 45p)
+      </label>
     </div>
     <div id="ldStatus" class="status">Đang kiểm tra trạng thái {device_name}...</div>
     <div style="margin-top:12px;padding:12px;background:#0b1220;border:1px solid var(--border);border-radius:10px;">
@@ -2158,10 +2162,6 @@ def build_ui_html():
         <option value="gemini-3.5-flash-lite">🔄 Ưu tiên Free: 3.5 Flash-Lite (lỗi → 3.1 Lite)</option>
         <option value="gemini-3.1-flash-lite">🔄 Ưu tiên Free: 3.1 Flash-Lite (ổn định nhất)</option>
       </select>
-      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#cbd5e1;cursor:pointer;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:#0f172a;" title="Bật: auto quét 45p sẽ bỏ qua cả các trận bạn đã quét tay &amp; Bot đã chốt (tiết kiệm thời gian ngày nhiều trận). Tắt: auto 45p sẽ quét lại các trận bạn đã quét sớm.">
-        <input type="checkbox" id="botSkipScannedPrematch" checked onchange="saveBotConfig(true)" style="width:15px;height:15px;accent-color:#22c55e;cursor:pointer;" />
-        ⏭️ Bỏ qua trận đã quét/chốt khi auto 45p
-      </label>
       <button class="sec" onclick="saveBotConfig()">💾 Lưu Cấu Hình Bot</button>
     </div>
     <div id="botMetaStatus" class="status">Đang kiểm tra kho ADN &amp; kết nối Telegram...</div>
