@@ -42,7 +42,7 @@ WEBAPP_FILE = os.path.join(BASE_DIR, "webapp_url.txt")
 IS_LINUX = os.name != "nt"
 _RESET_COUNTER_LOCK = threading.Lock()
 _GLOBAL_MATCHES_SINCE_RESET = 0
-RESET_APP_EVERY_N_MATCHES = 4
+RESET_APP_EVERY_N_MATCHES = 6
 
 DEFAULT_SHEET_NAME = "Fair_Odds_Python"
 LDPLAYER_SECTION_ID = "AISCORE_LDPLAYER"
@@ -1165,6 +1165,57 @@ def _extract_corner_odds_for_live_detail(texts):
         return [f"{op[1]} | {op[0]} | {op[2]}", f"{op[1]} | {op[0]} | {op[2]}", f"{lv[1]} | {lv[0]} | {lv[2]}"]
     lv = first[0]
     return ["", "", f"{lv[1]} | {lv[0]} | {lv[2]}"]
+
+
+def _detail_xml_matches_target(detail_xml, expected_tran_dau):
+    """Kiểm tra màn hình chi tiết vừa mở có đúng trận expected_tran_dau hay bấm trượt sang trận khác."""
+    if not detail_xml or not str(expected_tran_dau or "").strip():
+        return True
+    parts = re.split(r"\s+vs\s+", str(expected_tran_dau).strip(), maxsplit=1, flags=re.I)
+    if len(parts) != 2:
+        return True
+    import unicodedata
+
+    def _norm(s):
+        s = str(s or "").replace("đ", "d").replace("Đ", "D")
+        s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+        return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+    noise = {
+        "clb", "fc", "sc", "ac", "fk", "cf", "cd", "as", "ss", "sv",
+        "bk", "if", "nk", "sk", "u19", "u20", "u21", "u22", "u23", "women", "reserves",
+    }
+
+    def _tokens(s):
+        return [t for t in _norm(s).split() if len(t) >= 3 and t not in noise]
+
+    nodes = parse_xml_nodes(detail_xml, include_system=False)
+    if not nodes:
+        return True
+    hdr = parse_live_header_from_xml(detail_xml)
+    hdr_parts = []
+    if hdr.get("home") or hdr.get("away"):
+        hdr_parts.extend([str(hdr.get("home") or ""), str(hdr.get("away") or "")])
+    hdr_parts.extend(str(n.get("val") or "") for n in nodes if n.get("val"))
+    haystack = _norm(" ".join(hdr_parts[:45]))
+    if not haystack:
+        return True
+
+    h_norm, a_norm = _norm(parts[0]), _norm(parts[1])
+    h_toks, a_toks = _tokens(parts[0]), _tokens(parts[1])
+
+    def _side_matches(side_norm, side_toks):
+        if side_toks:
+            return any(t in haystack for t in side_toks)
+        return bool(side_norm and side_norm in haystack)
+
+    if h_toks and a_toks:
+        return _side_matches(h_norm, h_toks) and _side_matches(a_norm, a_toks)
+    if h_toks:
+        return _side_matches(h_norm, h_toks)
+    if a_toks:
+        return _side_matches(a_norm, a_toks)
+    return _side_matches(h_norm, h_toks) and _side_matches(a_norm, a_toks)
 
 
 def parse_live_header_from_xml(xml_str):
@@ -2848,22 +2899,32 @@ class LDPlayerAiScoreCollector:
             pass
 
     def _expand_upcoming_group_if_needed(self, cur_xml=None):
-        """Tìm đúng nút 'Hiển thị các trận đấu sắp diễn ra' (lấy tọa độ mới nhất từ XML để tránh lệch khi header đang trượt) và bấm mở rộng."""
+        """Tìm đúng nút 'Hiển thị các trận đấu sắp diễn ra' (lấy tọa độ mới nhất từ XML để tránh lệch khi header đang trượt).
+        CHỈ bấm mở rộng khi chưa có trận sắp diễn ra nào hiển thị phía dưới nút (tránh bấm nhầm làm THU GỌN danh sách!).
+        """
         try:
             xml_s = self.d.dump_hierarchy(compressed=False)
         except Exception:
             xml_s = cur_xml or ""
         nodes = parse_xml_nodes(xml_s, include_system=False)
+        btn_node = None
         for n in nodes:
             txt_low = n["val"].lower()
             if ("hiển thị" in txt_low and ("sắp" in txt_low or "trận" in txt_low) and "đã kết thúc" not in txt_low) or ("show" in txt_low and "upcoming" in txt_low):
-                try:
-                    self.d.click(n["cx"], n["cy"])
-                    time.sleep(0.85)
-                    return True
-                except Exception:
-                    return False
-        return False
+                btn_node = n
+                break
+        if btn_node is None:
+            return False
+        # Nếu bên dưới nút đã có ít nhất 1 trận sắp diễn ra -> danh sách ĐANG MỞ sẵn, TUYỆT ĐỐI không bấm (sẽ bị thu gọn!)
+        vis_matches = _parse_list_matches_from_xml(xml_s, live_only=False)
+        if any((not m.get("is_live")) and int(m.get("tap_y") or 0) > int(btn_node["cy"]) for m in vis_matches):
+            return False
+        try:
+            self.d.click(btn_node["cx"], btn_node["cy"])
+            time.sleep(0.85)
+            return True
+        except Exception:
+            return False
 
     def list_current_matches(self, max_swipes=6, include_live=True, include_upcoming=True, reset_app=True):
         """Đọc nhanh danh sách trận Đang diễn ra + Sắp diễn ra từ ĐẦU DANH SÁCH (giờ VN UTC+7)."""
@@ -3103,7 +3164,7 @@ class LDPlayerAiScoreCollector:
         state_lock = threading.Lock()
         os.makedirs(CAPTURES_DIR, exist_ok=True)
         no_move_swipes = 0
-        max_swipes = 22 if (source_mode == "selected") else (12 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
+        max_swipes = 36 if (source_mode == "selected") else (12 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
         total_swipes = 0
         last_screen_sig = None
         captured_count = 0
@@ -3155,6 +3216,9 @@ class LDPlayerAiScoreCollector:
 
         futures = []
         expanded_for_selected = False
+        has_upcoming_seen = False
+        reset_cycles = 0
+        mismatch_retries = {}
         with ThreadPoolExecutor(max_workers=2) as pool:
             while captured_count < max_matches and no_move_swipes < 4 and total_swipes < max_swipes:
                 if self.stop_check():
@@ -3173,8 +3237,11 @@ class LDPlayerAiScoreCollector:
                         "Hiển thị các trận đấu sắp diễn ra" in list_xml
                         or "tv_match_list_group" in list_xml
                     )
+                if any(not m.get("is_live") for m in visible_matches):
+                    has_upcoming_seen = True
                 screen_sig = tuple(m["tran_dau"].strip().lower() for m in visible_matches)
                 progressed = False
+                retry_fresh_screen = False
                 skipped_here = 0
 
                 for m in visible_matches:
@@ -3188,9 +3255,6 @@ class LDPlayerAiScoreCollector:
                     if key in seen_keys:
                         skipped_here += 1
                         continue
-                    seen_keys.add(key)
-                    progressed = True
-                    captured_count += 1
 
                     mode_lbl = (
                         "Tích chọn"
@@ -3203,10 +3267,26 @@ class LDPlayerAiScoreCollector:
                     )
                     if m.get("is_live") and not live_quick:
                         mode_lbl = f"{mode_lbl}+LIVE"
-                    resume_prefix = f"Tiếp tục · Tổng {len(prior_rows) + captured_count} | " if prior_rows else ""
-                    self.log_cb(f"[{mode_lbl}] {resume_prefix}Đang chụp trận ({captured_count}/{max_matches}): {m['tran_dau']}")
+                    resume_prefix = f"Tiếp tục · Tổng {len(prior_rows) + captured_count + 1} | " if prior_rows else ""
+                    self.log_cb(f"[{mode_lbl}] {resume_prefix}Đang mở trận ({captured_count + 1}/{max_matches}): {m['tran_dau']}")
                     self.d.click(m["tap_x"], m["tap_y"])
                     time.sleep(1.1)
+
+                    check_xml = self.d.dump_hierarchy(compressed=False)
+                    if not _detail_xml_matches_target(check_xml, m["tran_dau"]):
+                        self.log_cb(f"⚠️ Mở nhầm màn hình khác khi bấm {m['tran_dau']} → quay lại làm mới danh sách (không khóa trận).")
+                        self.d.press("back")
+                        time.sleep(0.6)
+                        mismatch_retries[key] = mismatch_retries.get(key, 0) + 1
+                        if mismatch_retries[key] >= 2:
+                            seen_keys.add(key)
+                        retry_fresh_screen = True
+                        break
+
+                    seen_keys.add(key)
+                    progressed = True
+                    captured_count += 1
+                    self.log_cb(f"[{mode_lbl}] {resume_prefix}Đang chụp trận ({captured_count}/{max_matches}): {m['tran_dau']}")
 
                     safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", m["tran_dau"])[:50].strip("_")
                     folder_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe_slug}"
@@ -3241,8 +3321,22 @@ class LDPlayerAiScoreCollector:
                         purge_all_png_captures()
                         if captured_count < max_matches and not self.stop_check():
                             self._ensure_aiscore_favorites(source_mode=source_mode)
+                            reset_cycles += 1
+                            if reset_cycles <= 5:
+                                total_swipes = 0
+                            expanded_for_selected = False
+                            has_upcoming_seen = False
+                            last_screen_sig = None
+                            no_move_swipes = 0
                             if is_prematch_45m or source_mode == "selected":
                                 self._expand_upcoming_group_if_needed()
+                    # Luôn đọc lại danh sách tươi với tọa độ mới nhất trước khi bấm trận kế tiếp
+                    break
+
+                if progressed or retry_fresh_screen:
+                    no_move_swipes = 0
+                    last_screen_sig = screen_sig
+                    continue
 
                 if source_mode == "live" and hit_upcoming_divider:
                     self.log_cb("Đã hết danh sách trận Đang diễn ra (đụng nhóm trận sắp diễn ra).")
@@ -3252,19 +3346,16 @@ class LDPlayerAiScoreCollector:
                     self.log_cb(f"Đã quét hết toàn bộ trận bắt đầu trong {prematch_window_min} phút tới.")
                     break
 
-                if progressed:
-                    no_move_swipes = 0
+                if skipped_here > 0:
+                    self.log_cb(f"Đã bỏ qua {skipped_here} trận cũ trên màn hình, đang cuộn xuống tìm trận mới...")
+                if screen_sig == last_screen_sig or not visible_matches:
+                    no_move_swipes += 1
                 else:
-                    if skipped_here > 0:
-                        self.log_cb(f"Đã bỏ qua {skipped_here} trận cũ trên màn hình, đang cuộn xuống tìm trận mới...")
-                    if screen_sig == last_screen_sig or not visible_matches:
-                        no_move_swipes += 1
-                    else:
-                        no_move_swipes = 0
+                    no_move_swipes = 0
                 last_screen_sig = screen_sig
 
                 if captured_count < max_matches and not self.stop_check() and no_move_swipes < 4:
-                    if source_mode == "selected" and not expanded_for_selected:
+                    if source_mode == "selected" and not expanded_for_selected and not has_upcoming_seen:
                         if self._expand_upcoming_group_if_needed(list_xml):
                             expanded_for_selected = True
                             last_screen_sig = None

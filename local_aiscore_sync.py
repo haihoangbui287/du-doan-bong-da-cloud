@@ -4400,9 +4400,9 @@ def _bot_scheduler_loop():
             # 1) Tự động quét toàn bộ trận sắp đá trong <= 45 phút trên AiScore Android (mặc định mỗi 15 phút)
             if cfg.get("auto_prematch_45m", True) and not LDPLAYER_JOB.get("running") and not BOT_JOB.get("running"):
                 pm_interval_sec = max(5, int(cfg.get("prematch_interval_min") or 15)) * 60
-                # Nếu lượt trước còn tồn trận chưa quét (ngày nhiều trận) → quét lượt kế tiếp sớm sau 4 phút
+                # Nếu lượt trước còn tồn trận chưa quét (ngày nhiều trận) → quét lượt kế tiếp sớm sau 30 giây
                 if PREMATCH_BACKLOG.get("pending"):
-                    pm_interval_sec = min(pm_interval_sec, 240)
+                    pm_interval_sec = min(pm_interval_sec, 30)
                 if (now - last_prematch_ts) >= pm_interval_sec:
                     last_prematch_ts = now
                     win_min = max(15, min(120, int(cfg.get("prematch_window_min") or 45)))
@@ -4411,7 +4411,7 @@ def _bot_scheduler_loop():
                     LDPLAYER_JOB["error"] = ""
                     LDPLAYER_JOB["progress"] = f"[Auto 24/7] Đang quét các trận sắp đá trong {win_min} phút tới..."
                     _run_ldplayer_collect_job(
-                        max_matches=4,
+                        max_matches=6,
                         sheet_name=DEFAULT_LIVE_SHEET,
                         auto_push=True,
                         fast_mode=True,
@@ -4422,6 +4422,7 @@ def _bot_scheduler_loop():
                         dedup_prematch=True,
                         manual_trigger=False,
                     )
+                    last_prematch_ts = time.time()
 
             # 2) Tự động chấm điểm trận FT cố định lúc 06:00 sáng & 18:00 chiều (giờ VN) hằng ngày, KHÔNG gửi Telegram.
             # Trận chưa có kết quả FT trên nguồn tự động sẽ giữ nguyên PENDING/WATCH_LIVE để người dùng chủ động cập nhật.
@@ -4586,7 +4587,12 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
 
     def _on_match_done(row, rows_so_far):
         nonlocal live_batch_rows
-        if is_prematch_45m:
+        row_is_live = bool(
+            row.get("Phut_Live")
+            or "đang diễn ra" in str(row.get("Trang_Thai_Tran") or "").lower()
+            or "live" in str(row.get("Trang_Thai_Tran") or "").lower()
+        )
+        if is_prematch_45m and not row_is_live:
             _mark_prematch_scanned(row.get("Tran_Dau"))
         with push_lock:
             if not is_live_tab:
