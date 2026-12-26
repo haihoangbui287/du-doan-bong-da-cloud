@@ -2945,8 +2945,8 @@ class LDPlayerAiScoreCollector:
         except Exception:
             return False
 
-    def list_current_matches(self, max_swipes=6, include_live=True, include_upcoming=True, reset_app=True):
-        """Đọc nhanh danh sách trận Đang diễn ra + Sắp diễn ra từ ĐẦU DANH SÁCH (giờ VN UTC+7)."""
+    def list_current_matches(self, max_swipes=45, include_live=True, include_upcoming=True, reset_app=True, window_hours=12):
+        """Đọc danh sách trận Đang diễn ra + Sắp diễn ra trong khung window_hours giờ tới (mặc định 12h, giờ VN UTC+7)."""
         self.connect()
         if reset_app:
             # Restart nhanh app AiScore để đảm bảo vị trí cuộn LUÔN về 0 (thấy đủ Live + 09:00 + 13:00 + 15:00) & xả RAM
@@ -2966,6 +2966,7 @@ class LDPlayerAiScoreCollector:
         seen = {}
         ordered = []
         now_vn_hhmm = _now_vn("%H:%M")
+        max_window_mins = max(60, int(float(window_hours) * 60)) if (window_hours and float(window_hours) > 0) else None
         expanded_once = False
         has_upcoming = False
         last_sig = None
@@ -2980,12 +2981,36 @@ class LDPlayerAiScoreCollector:
             )
             cur_sig = tuple(r["key"] for r in rows)
             for r in rows:
+                if not r.get("is_live") and r.get("mins_until_kickoff") is not None:
+                    raw_m = int(r["mins_until_kickoff"])
+                    fwd = raw_m if raw_m >= -15 else (raw_m + 1440)
+                    r["mins_until_kickoff"] = fwd
+                    has_upcoming = True
+                    if max_window_mins is not None and fwd > max_window_mins:
+                        continue
+                elif not r.get("is_live"):
+                    has_upcoming = True
                 k = r["key"]
                 if k and k not in seen:
                     seen[k] = True
                     ordered.append(r)
-                    if not r.get("is_live"):
-                        has_upcoming = True
+
+            # Kiểm tra toàn bộ trận sắp đá trên màn hình (kể cả không có odds) xem đã vượt quá khung window_hours chưa
+            if max_window_mins is not None:
+                raw_vis = _parse_list_matches_from_xml(cur_xml, live_only=False)
+                screen_up_fwds = []
+                for vm in raw_vis:
+                    if vm.get("is_live"):
+                        continue
+                    mm = _minutes_until_kickoff(vm.get("time_status"), now_vn_hhmm)
+                    if mm is not None:
+                        screen_up_fwds.append(mm if mm >= -15 else (mm + 1440))
+                if screen_up_fwds and (
+                    min(screen_up_fwds) > max_window_mins
+                    or sum(1 for x in screen_up_fwds if x > max_window_mins) >= 3
+                ):
+                    break
+
             if step < max_swipes:
                 if (not has_upcoming) and (not expanded_once or step <= 2) and self._expand_upcoming_group_if_needed(cur_xml):
                     expanded_once = True
@@ -3005,7 +3030,7 @@ class LDPlayerAiScoreCollector:
         ordered.sort(key=lambda r: (
             0 if r.get("is_live") else 1,
             99999 if (r.get("mins_until_kickoff") is None) else (
-                r["mins_until_kickoff"] if r["mins_until_kickoff"] >= -10 else r["mins_until_kickoff"] + 1440
+                r["mins_until_kickoff"] if r["mins_until_kickoff"] >= -15 else r["mins_until_kickoff"] + 1440
             ),
         ))
         return ordered, now_vn_hhmm
@@ -3190,7 +3215,7 @@ class LDPlayerAiScoreCollector:
         state_lock = threading.Lock()
         os.makedirs(CAPTURES_DIR, exist_ok=True)
         no_move_swipes = 0
-        max_swipes = 36 if (source_mode == "selected") else (18 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
+        max_swipes = 60 if (source_mode == "selected") else (18 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
         total_swipes = 0
         last_screen_sig = None
         captured_count = 0

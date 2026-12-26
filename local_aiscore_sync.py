@@ -2099,7 +2099,7 @@ def build_ui_html():
           <select id="mpFilter" class="ctrl-select" style="width:auto;" onchange="renderMatchPicker()">
             <option value="2h" selected>⏰ Trong 2 giờ tới (≤120p)</option>
             <option value="all">Tất cả (Live + Sắp đá)</option>
-            <option value="upcoming">⏰ Tất cả Sắp diễn ra</option>
+            <option value="upcoming">⏰ Sắp diễn ra (12h tới)</option>
             <option value="live">🔴 Chỉ Đang diễn ra</option>
           </select>
           <button class="sec" onclick="mpSelectAll(true)">☑️ Chọn hết</button>
@@ -3943,7 +3943,7 @@ async function refreshMatchPicker() {{
     const r = await apiFetch('api/bot/refresh-matches', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ max_swipes: 12 }})
+      body: JSON.stringify({{ max_swipes: 45, window_hours: 12 }})
     }});
     const d = await r.json();
     if (!d.ok) alert(d.error || 'Không thể tải danh sách trận từ AiScore');
@@ -4333,11 +4333,16 @@ def _build_prematch_skip_keys(cfg=None):
     return keys
 
 
-def _run_refresh_matches_job(max_swipes=3):
+def _run_refresh_matches_job(max_swipes=45, window_hours=12):
     try:
         MATCH_LIST_STATE["error"] = ""
         collector = ldp.LDPlayerAiScoreCollector()
-        matches, dev_clock = collector.list_current_matches(max_swipes=max_swipes, include_live=True, include_upcoming=True)
+        matches, dev_clock = collector.list_current_matches(
+            max_swipes=max_swipes,
+            include_live=True,
+            include_upcoming=True,
+            window_hours=window_hours,
+        )
         MATCH_LIST_STATE["matches"] = matches
         MATCH_LIST_STATE["dev_clock"] = dev_clock
         MATCH_LIST_STATE["updated_at"] = _now_vn("%H:%M:%S")
@@ -5421,10 +5426,11 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     self._send_json(200, {"ok": True, "already_loading": True})
                     return
                 data = self._read_json()
-                max_sw = max(1, min(16, int(data.get("max_swipes") or 12)))
+                max_sw = max(1, min(60, int(data.get("max_swipes") or 45)))
+                win_h = max(2, min(24, int(data.get("window_hours") or 12)))
                 MATCH_LIST_STATE["loading"] = True
                 MATCH_LIST_STATE["error"] = ""
-                threading.Thread(target=_run_refresh_matches_job, args=(max_sw,), daemon=True).start()
+                threading.Thread(target=_run_refresh_matches_job, args=(max_sw, win_h), daemon=True).start()
                 self._send_json(200, {"ok": True})
                 return
 
