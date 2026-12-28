@@ -2767,7 +2767,7 @@ class LDPlayerAiScoreCollector:
         return self.d.dump_hierarchy(compressed=True)
 
     def _apply_fast_headless_tuning(self):
-        """Tối ưu Redroid headless trên Oracle 1 OCPU: tắt animation + hạ 720x1280@280dpi (giảm ~55% pixel render CPU)."""
+        """Tối ưu Redroid ultra-headless trên Oracle 1 OCPU: tắt animation + hạ 540x960@210dpi (giảm ~75% pixel render CPU) + tắt app nền."""
         if not IS_LINUX or not self.connected_serial:
             return
         if self.connected_serial in _HEADLESS_TUNED_SERIALS:
@@ -2776,12 +2776,21 @@ class LDPlayerAiScoreCollector:
             self.d.shell("settings put global window_animation_scale 0")
             self.d.shell("settings put global transition_animation_scale 0")
             self.d.shell("settings put global animator_duration_scale 0")
-            if self.width > 720:
-                self.d.shell("wm size 720x1280")
-                self.d.shell("wm density 280")
+            for bloat_pkg in (
+                "org.chromium.webview_shell",
+                "com.aurora.store",
+                "com.android.quicksearchbox",
+            ):
+                try:
+                    self.d.shell(f"am force-stop {bloat_pkg}")
+                except Exception:
+                    pass
+            if self.width > 540:
+                self.d.shell("wm size 540x960")
+                self.d.shell("wm density 210")
                 time.sleep(0.5)
-                self.width = 720
-                self.height = 1280
+                self.width = 540
+                self.height = 960
             _HEADLESS_TUNED_SERIALS.add(self.connected_serial)
         except Exception:
             pass
@@ -2878,22 +2887,29 @@ class LDPlayerAiScoreCollector:
             time.sleep(0.10)
         return True
 
-    def _ensure_odds_toggle(self, want_on=True, cached_xml=None):
-        """Đảm bảo nút '1x2 | %' (com.onesports.score:id/view_odds) ở đúng trạng thái BẬT/TẮT (XML-first, 0 click nếu đã đúng)."""
+    def _ensure_odds_toggle_ex(self, want_on=True, cached_xml=None):
+        """Đảm bảo nút '1x2 | %' (com.onesports.score:id/view_odds) ở đúng trạng thái BẬT/TẮT. Trả về (ok, changed)."""
         x = cached_xml or self._dump_xml()
         states = _inspect_h2h_control_states(x)
         vo = states.get("view_odds")
+        swiped = False
         if vo is None:
             self._swipe_down(0.30)
+            swiped = True
             x = self._dump_xml()
             vo = _inspect_h2h_control_states(x).get("view_odds")
         if vo is None:
-            return False
+            return False, swiped
         if bool(vo["selected"]) == bool(want_on):
-            return True
+            return True, swiped
         self.d.click(vo["cx"], vo["cy"])
         time.sleep(0.35)
-        return True
+        return True, True
+
+    def _ensure_odds_toggle(self, want_on=True, cached_xml=None):
+        """Đảm bảo nút '1x2 | %' (com.onesports.score:id/view_odds) ở đúng trạng thái BẬT/TẮT (XML-first, 0 click nếu đã đúng)."""
+        ok, _ = self._ensure_odds_toggle_ex(want_on=want_on, cached_xml=cached_xml)
+        return ok
 
     def restart_aiscore_app(self, wait_after=4.5):
         """Khởi động lại app AiScore trên Redroid/LDPlayer để giải phóng RAM và chống đơ lag."""
@@ -3768,18 +3784,19 @@ class LDPlayerAiScoreCollector:
 
         # Chặng 1: Tỷ lệ cá cược (1X2 / Kèo châu Á / Tổng bàn thắng / Tổng kèo phạt góc)
         if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], wait_after=0.30, cached_xml=entry_xml):
-            x00 = self._dump_xml()
-            if not self._tap_text_fast_xml(["1 X 2", "1X2"], xml_str=x00, wait_after=0.22):
-                self._tap_text(["1 X 2", "1X2"], timeout=0.4, wait_after=0.22)
             x01 = _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
+            if not _parse_1x2_from_texts(parse_xml_texts(x01), is_live=is_live):
+                if self._tap_text_fast_xml(["1 X 2", "1X2"], xml_str=x01, wait_after=0.22) or self._tap_text(["1 X 2", "1X2"], timeout=0.4, wait_after=0.22):
+                    x01 = _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
             x02 = x01
             if self._tap_text_fast_xml(["Kèo châu Á", "Châu Á", "Asian Handicap"], xml_str=x01, wait_after=0.26) or self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=0.4, wait_after=0.26):
                 x02 = _capture_odds_with_retry("02_keo_chau_a", _parse_ah_from_texts)
             x03 = x02
             if self._tap_text_fast_xml(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], xml_str=x02, wait_after=0.26) or self._tap_text(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], timeout=0.4, wait_after=0.26):
                 x03 = _capture_odds_with_retry("03_tong_ban_thang", _parse_ou_from_texts)
-            if self._tap_text_fast_xml(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], xml_str=x03, wait_after=0.26) or self._tap_text(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], timeout=0.4, wait_after=0.26):
-                self._capture(match_dir, "03b_tong_keo_phat_goc", xml_map, img_paths)
+            if is_live or not fast_mode:
+                if self._tap_text_fast_xml(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], xml_str=x03, wait_after=0.26) or self._tap_text(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], timeout=0.4, wait_after=0.26):
+                    self._capture(match_dir, "03b_tong_keo_phat_goc", xml_map, img_paths)
 
         # Nếu chọn Quét Live Nhanh (chỉ lấy diễn biến + thống kê + kèo để vào lệnh Góc v2.0 tức thì)
         if live_quick:
@@ -3815,10 +3832,13 @@ class LDPlayerAiScoreCollector:
 
         # Chặng 4: H2H -> H2H (Xu hướng 10T + Góc/Thẻ + Lịch sử đối kháng kèo 1x2|%)
         if self._tap_top_tab(["H2H"], wait_after=0.30, cached_xml=x_last, max_swipes=1):
-            # Chờ dữ liệu H2H tải xong trước khi vuốt
-            self.d(packageName=AISCORE_PKG, text="Xu hướng").exists(timeout=1.1)
+            # Chờ dữ liệu H2H tải xong bằng kiểm tra XML 2 bước (nhanh hơn exists(timeout=1.1))
+            x_h2h_top = self._dump_xml()
+            if "Xu hướng" not in str(x_h2h_top or ""):
+                time.sleep(0.25)
+                x_h2h_top = self._dump_xml()
             if not fast_mode:
-                self._capture(match_dir, "07_h2h_xu_huong", xml_map, img_paths)
+                xml_map["07_h2h_xu_huong"] = x_h2h_top
             # Vuốt vừa đủ để lộ trọn khối Xu hướng 10T (Trên 2.5, BTTS, Thẻ, Phạt góc)
             self._swipe_down(0.52)
             x_tr = self._capture(match_dir, "07b_h2h_xu_huong_duoi", xml_map, img_paths)
@@ -3828,8 +3848,12 @@ class LDPlayerAiScoreCollector:
                 self._capture(match_dir, "07c_h2h_xu_huong_them", xml_map, img_paths)
             self._swipe_down(0.45)
             x8 = self._capture(match_dir, "08_h2h_lich_su_1x2", xml_map, img_paths) if not fast_mode else self._dump_xml()
-            self._ensure_odds_toggle(want_on=True, cached_xml=x8)
-            x_h2h_k = self._capture(match_dir, "09_h2h_lich_su_keo", xml_map, img_paths)
+            _, changed8 = self._ensure_odds_toggle_ex(want_on=True, cached_xml=x8)
+            if not changed8:
+                xml_map["09_h2h_lich_su_keo"] = x8
+                x_h2h_k = x8
+            else:
+                x_h2h_k = self._capture(match_dir, "09_h2h_lich_su_keo", xml_map, img_paths)
 
             # Chặng 5: H2H -> Đội nhà (Mật độ ngày nghỉ + Kèo 1x2|% 6 trận + Sân nhà + Giải đấu này)
             if home and self._tap_h2h_subtab(home, wait_after=0.30, cached_xml=x_h2h_k):
@@ -3837,8 +3861,12 @@ class LDPlayerAiScoreCollector:
                     self._capture(match_dir, "10_doi_nha_lich_ngay", xml_map, img_paths)
                 self._swipe_down(0.32)
                 x11_pre = self._dump_xml()
-                self._ensure_odds_toggle(want_on=True, cached_xml=x11_pre)
-                x11 = self._capture(match_dir, "11_doi_nha_gan_day_keo", xml_map, img_paths)
+                _, changed11 = self._ensure_odds_toggle_ex(want_on=True, cached_xml=x11_pre)
+                if not changed11:
+                    xml_map["11_doi_nha_gan_day_keo"] = x11_pre
+                    x11 = x11_pre
+                else:
+                    x11 = self._capture(match_dir, "11_doi_nha_gan_day_keo", xml_map, img_paths)
                 self._ensure_h2h_filters("Sân nhà", want_odds=True, cached_xml=x11)
                 x_h2h_k = self._capture(match_dir, "12_doi_nha_san_nha_giai_keo", xml_map, img_paths)
 
@@ -3848,8 +3876,12 @@ class LDPlayerAiScoreCollector:
                     self._capture(match_dir, "13_doi_khach_lich_ngay", xml_map, img_paths)
                 self._swipe_down(0.32)
                 x14_pre = self._dump_xml()
-                self._ensure_odds_toggle(want_on=True, cached_xml=x14_pre)
-                x14 = self._capture(match_dir, "14_doi_khach_gan_day_keo", xml_map, img_paths)
+                _, changed14 = self._ensure_odds_toggle_ex(want_on=True, cached_xml=x14_pre)
+                if not changed14:
+                    xml_map["14_doi_khach_gan_day_keo"] = x14_pre
+                    x14 = x14_pre
+                else:
+                    x14 = self._capture(match_dir, "14_doi_khach_gan_day_keo", xml_map, img_paths)
                 self._ensure_h2h_filters("Sân khách", want_odds=True, cached_xml=x14)
                 x_last = self._capture(match_dir, "15_doi_khach_san_khach_giai_keo", xml_map, img_paths)
 
