@@ -2097,10 +2097,11 @@ def build_ui_html():
         <div class="row" style="gap:6px;">
           <button class="blue" id="mpRefreshBtn" onclick="refreshMatchPicker()">🔄 Tải DS trận từ AiScore</button>
           <select id="mpFilter" class="ctrl-select" style="width:auto;" onchange="renderMatchPicker()">
-            <option value="2h" selected>⏰ Trong 2 giờ tới (≤120p)</option>
-            <option value="all">Tất cả (Live + Sắp đá)</option>
-            <option value="upcoming">⏰ Sắp diễn ra (12h tới)</option>
-            <option value="live">🔴 Chỉ Đang diễn ra</option>
+            <option value="live" selected>🔴 Đang diễn ra (Live)</option>
+            <option value="2h">⏰ Sắp diễn ra (2 giờ tới)</option>
+            <option value="4h">⏰ Sắp diễn ra (4 giờ tới)</option>
+            <option value="6h">⏰ Sắp diễn ra (6 giờ tới)</option>
+            <option value="12h">⏰ Sắp diễn ra (12 giờ tới)</option>
           </select>
           <button class="sec" onclick="mpSelectAll(true)">☑️ Chọn hết</button>
           <button class="sec" onclick="mpSelectAll(false)">☐ Bỏ chọn</button>
@@ -2132,6 +2133,7 @@ def build_ui_html():
     <p>Lưu trữ bền vững <b>Kho ADN Đội Bóng</b> (SQLite cục bộ + Google Sheet <code>League-DNA Tracker</code>), tự động quét toàn bộ trận trước 45 phút trên AiScore, chấm kèo tối ưu gửi <b>Telegram riêng (@bongdalocal_bot) 24/7</b>, và tự đối soát kết quả trận đã kết thúc để <b>tích lũy ADN 4 chiều</b> sau mỗi trận.</p>
     <div class="row" style="margin-bottom:10px;">
       <button id="botPrematchBtn" onclick="runPrematch45mNow()">⏰ Quét Trận Trước 45p &amp; Chốt Kèo Ngay</button>
+      <button class="blue" id="botAnalyzeCollectedBtn" onclick="analyzeCollectedMatches(false)" disabled>🤖 Chốt Kèo Trận Đã Thu Thập</button>
       <button class="warn" id="botTgBtn" onclick="sendBotTelegram()" disabled>✈️ Gửi Lại TG</button>
       <button class="sec" onclick="copyBotReport()">📋 Copy Báo Cáo</button>
     </div>
@@ -2150,15 +2152,17 @@ def build_ui_html():
         <option value="8.5" selected>🎯 TG AH / 1X2 ≥ 8.5</option>
         <option value="99.0">🎯 TG AH / 1X2: Tắt</option>
       </select>
-      <select id="botPrimaryModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chọn Gemini Helium có giới hạn (06h-24h, khóa cứng $9.50), Helium 24/7 không giới hạn (vượt cả $9.50), hoặc Gemini 3.8 Flash Free ($0)">
-        <option value="gemini-helium">🧠 Model: Gemini Helium (06h-24h; hết trần/00h-06h → 3.8 Flash Free)</option>
+      <select id="botPrimaryModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chọn Gemini Helium có giới hạn (06h-24h, khóa cứng $9.50), Helium 24/7 không giới hạn (vượt cả $9.50), hoặc chỉ dùng Free ($0: 3.5 → 3.8 → 3.6 → Hydrogen → Lite)">
+        <option value="gemini-helium">🧠 Model: Gemini Helium (06h-24h; hết trần/00h-06h → 3.5 Flash Free)</option>
         <option value="gemini-helium-unlimited">🚀 Model: Gemini Helium 24/7 (Không giới hạn — vượt cả $9.50)</option>
-        <option value="gemini-3.8-flash">⚡ Model: Gemini 3.8 Flash (Free - $0)</option>
+        <option value="gemini-3.5-flash">⚡ Model: Gemini 3.5 Flash (Free - $0)</option>
       </select>
-      <select id="botFallbackModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Model Free dự phòng khi hết trần Helium, khung 00h-06h, hoặc 3.8 Flash Free gặp lỗi">
-        <option value="auto">🔄 Dự phòng Free: Tự động (3.8 → 3.6 → Lite)</option>
-        <option value="gemini-3.8-flash">🔄 Ưu tiên Free: 3.8 Flash (lỗi → 3.6 / Lite)</option>
-        <option value="gemini-3.6-flash">🔄 Ưu tiên Free: 3.6 Flash (lỗi → 3.8 / Lite)</option>
+      <select id="botFallbackModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Model Free dự phòng khi hết trần Helium, khung 00h-06h, hoặc model Free gặp lỗi">
+        <option value="auto">🔄 Dự phòng Free: Tự động (3.5 → 3.8 → 3.6 → Hydrogen → Lite)</option>
+        <option value="gemini-3.5-flash">🔄 Ưu tiên Free: 3.5 Flash (lỗi → 3.8 / 3.6 / Hydrogen / Lite)</option>
+        <option value="gemini-3.8-flash">🔄 Ưu tiên Free: 3.8 Flash (lỗi → 3.5 / 3.6 / Hydrogen / Lite)</option>
+        <option value="gemini-3.6-flash">🔄 Ưu tiên Free: 3.6 Flash (lỗi → 3.5 / 3.8 / Hydrogen / Lite)</option>
+        <option value="gemini-4-hydrogen">🔄 Ưu tiên Free: 4 Hydrogen (lỗi → 3.5 / 3.8 / 3.6 / Lite)</option>
         <option value="gemini-3.5-flash-lite">🔄 Ưu tiên Free: 3.5 Flash-Lite (lỗi → 3.1 Lite)</option>
         <option value="gemini-3.1-flash-lite">🔄 Ưu tiên Free: 3.1 Flash-Lite (ổn định nhất)</option>
       </select>
@@ -2254,10 +2258,10 @@ def build_ui_html():
         <div class="table-box" style="max-height:290px;">
           <table>
             <thead>
-              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Giải đấu</th><th>Kèo</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
+              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Giải đấu</th><th>Kèo</th><th>Mô hình / Suy nghĩ</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
             </thead>
             <tbody id="openPredsBody">
-              <tr><td colspan="10" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
+              <tr><td colspan="11" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
             </tbody>
           </table>
         </div>
@@ -2626,7 +2630,7 @@ function renderBotUi(d) {{
     }}
     if (elMod) {{
       if (cfg.primary_model === 'gemini-helium-unlimited') elMod.value = 'gemini-helium-unlimited';
-      else if (cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.5-flash-lite') elMod.value = 'gemini-3.8-flash';
+      else if (cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-4-hydrogen' || cfg.primary_model === 'gemini-3.5-flash-lite') elMod.value = 'gemini-3.5-flash';
       else elMod.value = 'gemini-helium';
     }}
     const elFb = document.getElementById('botFallbackModel');
@@ -2642,6 +2646,15 @@ function renderBotUi(d) {{
   if (runBtn) runBtn.disabled = !!job.running;
   if (gradeBtn) gradeBtn.disabled = !!gradeJob.running;
   if (prematchBtn) prematchBtn.disabled = !!d.ldplayer_running || !!job.running;
+  const ldCnt = Number(d.ldplayer_count ?? ((typeof ldRows !== 'undefined' && Array.isArray(ldRows)) ? ldRows.length : 0));
+  const ldAnLabel = ldCnt > 0 ? `🤖 Chốt Kèo (${{ldCnt}}) Trận Đã Thu Thập` : '🤖 Chốt Kèo Trận Đã Thu Thập';
+  for (const btnId of ['botAnalyzeCollectedBtn']) {{
+    const elAn = document.getElementById(btnId);
+    if (elAn) {{
+      elAn.textContent = ldAnLabel;
+      elAn.disabled = !!job.running || ldCnt === 0;
+    }}
+  }}
   const picks = state.picks || [];
   if (tgBtn) tgBtn.disabled = !!job.running || !state.telegram_html;
   lastBotReportText = state.report_text || '';
@@ -2671,7 +2684,7 @@ function renderBotUi(d) {{
       : '🧬 Kho ADN chưa đồng bộ (bấm "Đồng bộ & Lưu Kho ADN" để nạp từ Google Sheet)';
     const tgLast = state.last_telegram_status ? ` | ✈️ ${{state.last_telegram_status}} (${{state.last_telegram_at || ''}})` : '';
     const skipTxt = cfg.skip_scanned_in_prematch !== false ? ' | ⏭️ Bỏ qua trận đã quét/chốt' : '';
-    const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 45}}p mỗi ${{cfg.prematch_interval_min || 15}}p${{skipTxt}}` : '';
+    const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 35}}p mỗi ${{cfg.prematch_interval_min || 15}}p${{skipTxt}}` : '';
     st.textContent = `${{dnaLine}}\n✈️ ${{tgStr}}${{tgLast}}${{pmTxt}}`;
   }}
 
@@ -2687,18 +2700,19 @@ function renderBotUi(d) {{
     const badge = mode === 'hard_stop'
       ? (isHeliumUnlimited ? ' | 🚀 Đang vượt trần $9.50 (Helium 24/7 không giới hạn)' : ' | 🛑 ĐÃ KHÓA CỨNG (≥$9.50)')
       : (mode === 'downgrade_lite' ? (isHeliumUnlimited ? ' | ⚠️ Vượt $8.00 (Helium 24/7 vẫn chạy)' : ' | ⚡ Tự hạ Flash-Lite (≥$8.00)') : '');
-    const isFlashOnly = (cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.5-flash-lite');
+    const isFlashOnly = (cfg.primary_model === 'gemini-4-hydrogen' || cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.5-flash-lite');
     const isNightAutoLite = !isFlashOnly && !isHeliumUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date !== gb.vn_today);
     const isNightManualHelium = !isFlashOnly && !isHeliumUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date === gb.vn_today);
     const capHit = !isHeliumUnlimited && (Number(gb.today_flash_calls || 0) >= Number(gb.daily_flash_cap || 20));
     const fbMap = {{
-      'gemini-3.6-flash': '3.6 Flash Free',
+      'gemini-3.5-flash': '3.5 Flash Free',
       'gemini-3.8-flash': '3.8 Flash Free',
+      'gemini-3.6-flash': '3.6 Flash Free',
+      'gemini-4-hydrogen': '4 Hydrogen Free',
       'gemini-3.5-flash-lite': '3.5 Lite Free',
       'gemini-3.1-flash-lite': '3.1 Lite Free',
-      'gemini-4-hydrogen': '4 Hydrogen Free',
     }};
-    const fbLbl = fbMap[cfg.fallback_model] || '3.8 Flash Free';
+    const fbLbl = fbMap[cfg.fallback_model] || '3.5 Flash Free';
     const modLabel = isFlashOnly
       ? `⚡ ${{fbLbl}}`
       : (isHeliumUnlimited
@@ -3329,12 +3343,22 @@ function _renderOpenPredictions(rows) {{
   if (!tb) return;
   tb.innerHTML = '';
   if (!rows || !rows.length) {{
-    tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#86efac;padding:10px;">✅ Không còn trận nào đang mở!</td></tr>';
+    tb.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#86efac;padding:10px;">✅ Không còn trận nào đang mở!</td></tr>';
     return;
   }}
   const _esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const _tlStyle = tl => {{
+    const k = String(tl || '').trim().toLowerCase();
+    if (k === 'dynamic') return 'color:#34d399;border-color:rgba(52,211,153,.45);background:rgba(52,211,153,.12);';
+    if (k === 'medium') return 'color:#38bdf8;border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.12);';
+    if (k === 'low') return 'color:#fbbf24;border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.12);';
+    if (k.includes('mặc định') || k.includes('default')) return 'color:#a5b4fc;border-color:rgba(165,180,252,.45);background:rgba(165,180,252,.12);';
+    return 'color:#94a3b8;border-color:rgba(148,163,184,.35);background:rgba(148,163,184,.10);';
+  }};
   for (const r of rows) {{
     const isPend = r.status === 'PENDING';
+    const mdl = r.model_used || '—';
+    const tl = r.thinking_level || '—';
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td style="font-weight:700;color:${{isPend ? '#fbbf24' : '#94a3b8'}};">#${{r.pred_id}}</td>
@@ -3342,6 +3366,10 @@ function _renderOpenPredictions(rows) {{
       <td style="font-size:12px;"><b>${{_esc(r.tran_dau)}}</b></td>
       <td style="font-size:11.5px;color:#cbd5e1;">${{_esc(r.giai_dau || '—')}}</td>
       <td style="font-size:11.5px;color:#93c5fd;">${{_esc(r.keo_chinh)}}</td>
+      <td style="white-space:nowrap;line-height:1.35;">
+        <div style="font-size:11px;color:#d8b4fe;font-weight:600;">${{_esc(mdl)}}</div>
+        <span style="display:inline-block;margin-top:2px;padding:1px 6px;border-radius:999px;border:1px solid;font-size:10px;font-weight:700;${{_tlStyle(tl)}}">${{_esc(tl)}}</span>
+      </td>
       <td style="font-size:11px;font-weight:700;color:${{isPend ? '#fde68a' : '#64748b'}};">${{isPend ? 'PENDING' : 'WATCH'}}</td>
       <td><input id="mgFt_${{r.pred_id}}" type="text" placeholder="2-1" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
       <td><input id="mgHt_${{r.pred_id}}" type="text" placeholder="1-0" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
@@ -3412,7 +3440,8 @@ function _renderAiscoreWebMsg(d) {{
     box.className = 'status warn';
     box.style.whiteSpace = 'pre-wrap';
     const smp = (d.parsed_sample || []).length ? ('\\nCác trận đã đọc: ' + d.parsed_sample.join(' | ')) : '';
-    box.textContent = `Đã đọc ${{d.parsed_count || 0}} trận từ văn bản nhưng chưa khớp với kèo PENDING/WATCH_LIVE nào đang mở.` + smp;
+    const tip = '\\n💡 Mẹo: Web aiscore.com chỉ tải ~20 trận đang hiển thị quanh vị trí cuộn khi Ctrl+A/C. Hãy cuộn đúng tới nhóm trận cần chốt rồi copy, hoặc chụp ảnh màn hình dán (Ctrl+V) để OCR đọc đủ FT + HT + Góc.';
+    box.textContent = `Đã đọc ${{d.parsed_count || 0}} trận từ văn bản nhưng chưa khớp với kèo PENDING/WATCH_LIVE nào đang mở.` + smp + tip;
     return;
   }}
   const lines = rows.map(r => `[#${{r.pred_id}}] ${{r.tran_dau}} | FT ${{r.score_ft}}${{r.score_ht ? ` (HT ${{r.score_ht}})` : ''}}${{r.corners_ft ? ` | Góc ${{r.corners_ft}}` : ''}} → ${{r.outcome}}${{r.tracked_only ? ' (DNA only)' : ` (${{Number(r.pnl_units || 0) >= 0 ? '+' : ''}}${{Number(r.pnl_units || 0).toFixed(2)}}u)`}}`).join('\\n');
@@ -3683,6 +3712,29 @@ async function pushDnaSheet() {{
   }}
 }}
 
+async function analyzeCollectedMatches(switchToBot) {{
+  for (const btnId of ['botAnalyzeCollectedBtn']) {{
+    const el = document.getElementById(btnId);
+    if (el) el.disabled = true;
+  }}
+  try {{
+    const r = await apiFetch('api/bot/predict', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ source: 'aiscore', sync_sheet_first: true, send_telegram: true, use_cfg_tg: true }})
+    }});
+    const d = await r.json();
+    if (!d.ok) {{
+      alert(d.error || 'Không thể phân tích các trận đã thu thập');
+    }} else if (switchToBot) {{
+      switchStep(3);
+    }}
+    await pollBotStatus();
+  }} finally {{
+    await pollBotStatus();
+  }}
+}}
+
 async function runBotPredict() {{
   const source = (document.getElementById('botSource') || {{}}).value || 'combined';
   const sendTg = document.getElementById('botSendTg') ? document.getElementById('botSendTg').checked : true;
@@ -3781,7 +3833,7 @@ async function runPrematch45mNow() {{
     const r = await apiFetch('api/bot/run-prematch-45m', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ window_minutes: 45, max_matches: 8 }})
+      body: JSON.stringify({{ window_minutes: 35, max_matches: 8 }})
     }});
     const d = await r.json();
     if (!d.ok) alert(d.error || 'Không thể chạy quét trước 45 phút');
@@ -3809,12 +3861,19 @@ async function runBotGrade() {{
   }}
 }}
 
+const MP_MODE_CFG = {{
+  live: {{ include_live: true,  include_upcoming: false, max_swipes: 28,  window_hours: 0,  max_seconds: 55,  label: 'Đang diễn ra (Live)' }},
+  '2h': {{ include_live: false, include_upcoming: true,  max_swipes: 35,  window_hours: 2,  max_seconds: 95,  label: 'Sắp diễn ra (2 giờ tới)' }},
+  '4h': {{ include_live: false, include_upcoming: true,  max_swipes: 55,  window_hours: 4,  max_seconds: 125, label: 'Sắp diễn ra (4 giờ tới)' }},
+  '6h': {{ include_live: false, include_upcoming: true,  max_swipes: 75,  window_hours: 6,  max_seconds: 165, label: 'Sắp diễn ra (6 giờ tới)' }},
+  '12h': {{ include_live: false, include_upcoming: true, max_swipes: 115, window_hours: 12, max_seconds: 230, label: 'Sắp diễn ra (12 giờ tới)' }},
+}};
+
 function _mpFilteredRows() {{
-  const f = (document.getElementById('mpFilter') || {{}}).value || '2h';
-  if (f === '2h') return mpMatches.filter(m => !m.is_live && m.mins_until_kickoff !== null && m.mins_until_kickoff !== undefined && m.mins_until_kickoff >= -5 && m.mins_until_kickoff <= 120);
+  const f = (document.getElementById('mpFilter') || {{}}).value || 'live';
   if (f === 'live') return mpMatches.filter(m => m.is_live);
-  if (f === 'upcoming') return mpMatches.filter(m => !m.is_live);
-  return mpMatches;
+  const maxMins = f === '2h' ? 120 : (f === '4h' ? 240 : (f === '6h' ? 360 : 720));
+  return mpMatches.filter(m => !m.is_live && m.mins_until_kickoff !== null && m.mins_until_kickoff !== undefined && m.mins_until_kickoff >= -5 && m.mins_until_kickoff <= maxMins);
 }}
 
 function updateMpScanBtn() {{
@@ -3826,10 +3885,25 @@ function updateMpScanBtn() {{
   }}
 }}
 
+function _mpModeNeedsReload(fCur) {{
+  if (!mpMatches.length) return false;
+  if (fCur === 'live') return window.__mpLoadedHasLive === false;
+  const needH = Number((MP_MODE_CFG[fCur] || {{}}).window_hours || 2);
+  return Number(window.__mpWindowHours || 0) < needH;
+}}
+
 function renderMatchPicker() {{
   const box = document.getElementById('mpTableBox');
   const body = document.getElementById('mpBody');
   if (!box || !body) return;
+  const fCur = (document.getElementById('mpFilter') || {{}}).value || 'live';
+  const stEl = document.getElementById('mpStatus');
+  if (stEl && !mpLoading && mpMatches.length && _mpModeNeedsReload(fCur)) {{
+    const lbl = (MP_MODE_CFG[fCur] || {{}}).label || fCur;
+    const curDesc = window.__mpLoadedMode === 'live' ? 'Đang diễn ra (Live)' : `khung ${{window.__mpWindowHours || 0}}h`;
+    stEl.className = 'status warn';
+    stEl.textContent = `ℹ️ Đang có dữ liệu ${{curDesc}} — bấm "🔄 Tải DS trận từ AiScore" để tải ${{lbl}}.`;
+  }}
   const rows = _mpFilteredRows();
   if (!rows.length) {{
     box.style.display = 'none';
@@ -3911,25 +3985,41 @@ async function pollMatchPicker() {{
     if (!d.ok) return;
     mpLoading = !!d.loading;
     mpMatches = d.matches || [];
+    window.__mpWindowHours = Number(d.window_hours || 0);
+    window.__mpLoadedMode = String(d.mode || '');
+    window.__mpLoadedHasLive = d.has_live !== false;
     const st = document.getElementById('mpStatus');
     const refBtn = document.getElementById('mpRefreshBtn');
     if (refBtn) refBtn.disabled = mpLoading;
     if (st) {{
+      const fCur = (document.getElementById('mpFilter') || {{}}).value || 'live';
+      const lbl = (MP_MODE_CFG[fCur] || {{}}).label || fCur;
       if (mpLoading) {{
         st.className = 'status';
-        st.textContent = '⏳ Đang đọc nhanh danh sách trận từ AiScore (chỉ cuộn nhẹ 3 lần, ~3-5s)...';
+        st.textContent = d.progress
+          ? `⏳ Đang tải DS trận: ${{d.progress}}`
+          : `⏳ Đang tải ${{lbl}} từ AiScore...`;
       }} else if (d.error) {{
         st.className = 'status err';
         st.textContent = `⚠️ ${{d.error}}`;
       }} else if (mpMatches.length) {{
-        const liveCnt = mpMatches.filter(m => m.is_live).length;
-        const upCnt = mpMatches.length - liveCnt;
-        const twoHCnt = mpMatches.filter(m => !m.is_live && m.mins_until_kickoff !== null && m.mins_until_kickoff !== undefined && m.mins_until_kickoff >= -5 && m.mins_until_kickoff <= 120).length;
-        st.className = 'status ok';
-        st.textContent = `✅ Đã tải ${{mpMatches.length}} trận (${{liveCnt}} Live, ${{twoHCnt}} sắp đá trong 2h tới, ${{upCnt}} tổng sắp đá) lúc ${{d.updated_at || ''}} | Giờ VN: ${{d.dev_clock || '-'}} — Tích chọn các trận cần quét rồi bấm "Quét (N) trận đã tích".`;
+        const validKeys = new Set(mpMatches.map(m => m.key));
+        for (const k of Array.from(mpSelectedKeys)) {{
+          if (!validKeys.has(k)) mpSelectedKeys.delete(k);
+        }}
+        if (_mpModeNeedsReload(fCur)) {{
+          const curDesc = window.__mpLoadedMode === 'live' ? 'Đang diễn ra (Live)' : `khung ${{window.__mpWindowHours || 0}}h`;
+          st.className = 'status warn';
+          st.textContent = `ℹ️ Đang có dữ liệu ${{curDesc}} — bấm "🔄 Tải DS trận từ AiScore" để tải ${{lbl}}.`;
+        }} else {{
+          const shown = _mpFilteredRows().length;
+          st.className = 'status ok';
+          st.textContent = `✅ ${{lbl}}: ${{shown}} trận (tải lúc ${{d.updated_at || ''}} | Giờ VN: ${{d.dev_clock || '-'}}) — Tích chọn các trận cần quét rồi bấm "Quét (N) trận đã tích".`;
+        }}
       }} else {{
+        mpSelectedKeys.clear();
         st.className = 'status';
-        st.textContent = 'Bấm "🔄 Tải DS trận từ AiScore" để lấy danh sách nhẹ (~3-5s), sau đó tích đúng các trận bạn muốn quét.';
+        st.textContent = 'Chọn chế độ (Đang diễn ra / 2h / 4h / 6h / 12h) rồi bấm "🔄 Tải DS trận từ AiScore".';
       }}
     }}
     renderMatchPicker();
@@ -3939,11 +4029,21 @@ async function pollMatchPicker() {{
 async function refreshMatchPicker() {{
   const refBtn = document.getElementById('mpRefreshBtn');
   if (refBtn) refBtn.disabled = true;
+  const fCur = (document.getElementById('mpFilter') || {{}}).value || 'live';
+  const cfg = MP_MODE_CFG[fCur] || MP_MODE_CFG.live;
+  const reqBody = {{
+    mode: fCur,
+    include_live: cfg.include_live,
+    include_upcoming: cfg.include_upcoming,
+    max_swipes: cfg.max_swipes,
+    window_hours: cfg.window_hours,
+    max_seconds: cfg.max_seconds,
+  }};
   try {{
     const r = await apiFetch('api/bot/refresh-matches', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ max_swipes: 45, window_hours: 12 }})
+      body: JSON.stringify(reqBody)
     }});
     const d = await r.json();
     if (!d.ok) alert(d.error || 'Không thể tải danh sách trận từ AiScore');
@@ -3957,13 +4057,18 @@ async function refreshMatchPicker() {{
 async function scanSelectedMatches() {{
   const keys = Array.from(mpSelectedKeys);
   if (!keys.length) {{ alert('Vui lòng tích chọn ít nhất 1 trận để quét.'); return; }}
+  const selRows = mpMatches.filter(m => mpSelectedKeys.has(m.key));
+  const maxMins = selRows.reduce((mx, m) => m.is_live ? mx : Math.max(mx, Number(m.mins_until_kickoff || 0)), 0);
+  const allLive = selRows.length > 0 && selRows.every(m => m.is_live);
+  const allUpcoming = selRows.length > 0 && selRows.every(m => !m.is_live);
+  const scanMaxSwipes = allLive ? 35 : (maxMins <= 120 ? 55 : (maxMins <= 240 ? 80 : (maxMins <= 360 ? 105 : 160)));
   const btn = document.getElementById('mpScanBtn');
   if (btn) btn.disabled = true;
   try {{
     const r = await apiFetch('api/bot/scan-selected', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ selected_keys: keys, fast_mode: true, auto_push: true }})
+      body: JSON.stringify({{ selected_keys: keys, fast_mode: true, auto_push: true, max_swipes: scanMaxSwipes, skip_live_first: allUpcoming }})
     }});
     const d = await r.json();
     if (!d.ok) alert(d.error || 'Không thể bắt đầu quét các trận đã chọn');
@@ -4242,7 +4347,7 @@ LDPLAYER_JOB = {"running": False, "stop": False, "progress": "", "error": ""}
 LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
 BOT_JOB = {"running": False, "progress": "", "error": ""}
 BOT_GRADE_JOB = {"running": False, "progress": "", "result": None, "error": ""}
-MATCH_LIST_STATE = {"matches": [], "updated_at": "", "dev_clock": "", "loading": False, "error": ""}
+MATCH_LIST_STATE = {"matches": [], "updated_at": "", "dev_clock": "", "mode": "live", "has_live": True, "window_hours": 0, "loading": False, "progress": "", "error": ""}
 PREMATCH_LEDGER_FILE = os.path.join(BASE_DIR, "prematch_scanned.json")
 PREMATCH_LEDGER_TTL_SEC = 24 * 3600   # nhớ 24 giờ (qua cả mốc 00:00), mỗi trận chỉ quét đúng 1 lần
 _PREMATCH_LEDGER_LOCK = threading.Lock()
@@ -4333,22 +4438,30 @@ def _build_prematch_skip_keys(cfg=None):
     return keys
 
 
-def _run_refresh_matches_job(max_swipes=45, window_hours=12):
+def _run_refresh_matches_job(max_swipes=12, window_hours=0, include_live=True, include_upcoming=False, mode="live", max_seconds=35):
     try:
         MATCH_LIST_STATE["error"] = ""
-        collector = ldp.LDPlayerAiScoreCollector()
+        MATCH_LIST_STATE["progress"] = "Đang khởi động lại AiScore về đầu danh sách..."
+        collector = ldp.LDPlayerAiScoreCollector(
+            log_cb=lambda msg: MATCH_LIST_STATE.__setitem__("progress", msg)
+        )
         matches, dev_clock = collector.list_current_matches(
             max_swipes=max_swipes,
-            include_live=True,
-            include_upcoming=True,
+            include_live=include_live,
+            include_upcoming=include_upcoming,
             window_hours=window_hours,
+            max_seconds=max_seconds,
         )
         MATCH_LIST_STATE["matches"] = matches
         MATCH_LIST_STATE["dev_clock"] = dev_clock
+        MATCH_LIST_STATE["mode"] = mode
+        MATCH_LIST_STATE["has_live"] = bool(include_live)
+        MATCH_LIST_STATE["window_hours"] = window_hours
         MATCH_LIST_STATE["updated_at"] = _now_vn("%H:%M:%S")
     except Exception as ex:
         MATCH_LIST_STATE["error"] = str(ex)
     finally:
+        MATCH_LIST_STATE["progress"] = ""
         MATCH_LIST_STATE["loading"] = False
 
 
@@ -4474,7 +4587,7 @@ def _bot_scheduler_loop():
                     pm_interval_sec = min(pm_interval_sec, 30)
                 if (now - last_prematch_ts) >= pm_interval_sec:
                     last_prematch_ts = now
-                    win_min = max(15, min(120, int(cfg.get("prematch_window_min") or 45)))
+                    win_min = max(15, min(120, int(cfg.get("prematch_window_min") or 35)))
                     LDPLAYER_JOB["running"] = True
                     LDPLAYER_JOB["stop"] = False
                     LDPLAYER_JOB["error"] = ""
@@ -4622,7 +4735,7 @@ def _merge_ldplayer_rows(base_rows, new_rows, max_rows=30):
     return _prune_past_ldplayer_rows(merged)[:max_rows]
 
 
-def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites", use_gemini=False, prematch_window_min=45, dedup_prematch=False, only_keys=None, manual_trigger=False):
+def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True, resume=False, source_mode="favorites", use_gemini=False, prematch_window_min=45, dedup_prematch=False, only_keys=None, manual_trigger=False, max_swipes_override=None, skip_live_first=False):
     push_lock = threading.Lock()
     target_sheet = sheet_name or DEFAULT_LIVE_SHEET
     url = resolve_webapp_url()
@@ -4716,6 +4829,8 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
             prematch_window_min=prematch_window_min,
             skip_keys=skip_keys,
             only_keys=only_keys,
+            max_swipes_override=max_swipes_override,
+            skip_live_first=skip_live_first,
         )
         if not rows:
             if is_prematch_45m and dedup_prematch:
@@ -4947,7 +5062,11 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 "matches": list(MATCH_LIST_STATE.get("matches") or []),
                 "updated_at": MATCH_LIST_STATE.get("updated_at", ""),
                 "dev_clock": MATCH_LIST_STATE.get("dev_clock", ""),
+                "mode": MATCH_LIST_STATE.get("mode", "live"),
+                "has_live": bool(MATCH_LIST_STATE.get("has_live", True)),
+                "window_hours": int(MATCH_LIST_STATE.get("window_hours") or 0),
                 "loading": bool(MATCH_LIST_STATE.get("loading")),
+                "progress": MATCH_LIST_STATE.get("progress", ""),
                 "error": MATCH_LIST_STATE.get("error", ""),
             })
             return
@@ -4975,6 +5094,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 "job": dict(BOT_JOB),
                 "grade_job": dict(BOT_GRADE_JOB),
                 "ldplayer_running": bool(LDPLAYER_JOB.get("running")),
+                "ldplayer_count": len(LDPLAYER_STATE.get("rows") or []),
                 "dna_updated_at": wh.get("updated_at", ""),
                 "dna_stats": wh.get("stats") or {},
                 "telegram": {
@@ -5282,13 +5402,30 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 src = str(data.get("source") or "combined").strip()
                 sync_first = bool(data.get("sync_sheet_first", True))
                 send_tg = bool(data.get("send_telegram", True))
+                use_cfg_tg = bool(data.get("use_cfg_tg", False))
+                cur_ld = None
+                min_score_tg = 0.0
+                dedup_tg = False
+                if src == "aiscore":
+                    cur_ld = list(LDPLAYER_STATE.get("rows") or [])
+                    if not cur_ld:
+                        self._send_json(400, {"ok": False, "error": "Chưa có trận nào được thu thập ở tab App AiScore (0 trận)."})
+                        return
+                if use_cfg_tg or src == "aiscore":
+                    cfg_tg = fbot.load_bot_config()
+                    min_score_tg = float(cfg_tg.get("min_score_telegram") or 8.0)
+                    dedup_tg = True
                 BOT_JOB["running"] = True
                 BOT_JOB["error"] = ""
-                BOT_JOB["progress"] = "Đang khởi tạo Bot Dự Đoán League-DNA..."
+                BOT_JOB["progress"] = (
+                    f"Đang phân tích & chốt kèo {len(cur_ld)} trận đã thu thập từ App AiScore..."
+                    if src == "aiscore"
+                    else "Đang khởi tạo Bot Dự Đoán League-DNA..."
+                )
                 threading.Thread(
                     target=_run_bot_predict_job,
-                    args=(src, sync_first, send_tg, 0.0, False),
-                    kwargs={"manual_trigger": True},
+                    args=(src, sync_first, send_tg, min_score_tg, dedup_tg),
+                    kwargs={"manual_trigger": True, "override_ldplayer_rows": cur_ld},
                     daemon=True,
                 ).start()
                 self._send_json(200, {"ok": True})
@@ -5339,12 +5476,12 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 raw_pm = str(data.get("primary_model") or "").strip().lower()
                 if raw_pm == "gemini-helium-unlimited":
                     pm = "gemini-helium-unlimited"
-                elif raw_pm in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
-                    pm = "gemini-3.8-flash"
+                elif raw_pm in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"):
+                    pm = "gemini-3.5-flash"
                 else:
                     pm = "gemini-helium"
                 raw_fb = str(data.get("fallback_model") or "auto").strip().lower()
-                allowed_fb = ("auto", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
+                allowed_fb = ("auto", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
                 fb = raw_fb if raw_fb in allowed_fb else "auto"
                 night_override_date = ldp.today_vn_date_str() if (pm == "gemini-helium" and not ldp.is_helium_active_hours_vn()) else ""
                 saved = fbot.save_bot_config({
@@ -5428,11 +5565,27 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     self._send_json(200, {"ok": True, "already_loading": True})
                     return
                 data = self._read_json()
-                max_sw = max(1, min(60, int(data.get("max_swipes") or 45)))
-                win_h = max(2, min(24, int(data.get("window_hours") or 12)))
+                mode = str(data.get("mode") or "live").strip().lower()
+                inc_live = bool(data.get("include_live", mode == "live"))
+                inc_up = bool(data.get("include_upcoming", mode != "live"))
+                max_sw = max(1, min(180, int(data.get("max_swipes") or (28 if mode == "live" else 35))))
+                win_h = max(0, min(24, int(data.get("window_hours") if data.get("window_hours") is not None else (0 if mode == "live" else 2))))
+                max_sec = max(20, min(260, int(data.get("max_seconds") or (55 if mode == "live" else 125))))
                 MATCH_LIST_STATE["loading"] = True
+                MATCH_LIST_STATE["progress"] = "Đang khởi tạo tải danh sách..."
                 MATCH_LIST_STATE["error"] = ""
-                threading.Thread(target=_run_refresh_matches_job, args=(max_sw, win_h), daemon=True).start()
+                threading.Thread(
+                    target=_run_refresh_matches_job,
+                    kwargs={
+                        "max_swipes": max_sw,
+                        "window_hours": win_h,
+                        "include_live": inc_live,
+                        "include_upcoming": inc_up,
+                        "mode": mode,
+                        "max_seconds": max_sec,
+                    },
+                    daemon=True,
+                ).start()
                 self._send_json(200, {"ok": True})
                 return
 
@@ -5450,6 +5603,8 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     return
                 fast_mode = bool(data.get("fast_mode", True))
                 auto_push = bool(data.get("auto_push", True))
+                scan_max_sw = max(10, min(180, int(data.get("max_swipes") or 60)))
+                skip_live_first = bool(data.get("skip_live_first", False))
                 LDPLAYER_JOB["running"] = True
                 LDPLAYER_JOB["stop"] = False
                 LDPLAYER_JOB["error"] = ""
@@ -5468,6 +5623,8 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                         "dedup_prematch": False,
                         "only_keys": sel,
                         "manual_trigger": True,
+                        "max_swipes_override": scan_max_sw,
+                        "skip_live_first": skip_live_first,
                     },
                     daemon=True,
                 ).start()
@@ -5479,7 +5636,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": "Đang chạy thu thập trên thiết bị Android."})
                     return
                 data = self._read_json()
-                win_min = max(15, min(120, int(data.get("window_minutes") or 45)))
+                win_min = max(15, min(120, int(data.get("window_minutes") or 35)))
                 max_m = max(1, min(30, int(data.get("max_matches") or 8)))
                 force_rescan = bool(data.get("force", False))
                 LDPLAYER_JOB["running"] = True

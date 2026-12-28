@@ -185,6 +185,16 @@ _TEAM_ALIAS_MAP = {
     "hamburg sv": "Hamburger SV",
     "real sociedad ii": "Real Sociedad B",
     "sporting": "Sporting CP",
+    "java united": "Malut United",
+    "java united fc": "Malut United",
+    "cao dang bac bangkok": "North Bangkok University FC",
+    "bong da thi tran huddersfield": "Huddersfield Town",
+    "cong an ho chi minh city": "Ho Chi Minh City Police",
+    "thanh pho kowloon": "Kowloon City",
+    "tro treu beit shemesh": "Ironi Beit Shemesh",
+    "trang chu ngoi sao": "Home Stars",
+    "nguoi thuy dien tat ca nguoi da den": "Swedru All Blacks",
+    "the thao tre omrane": "JS Omrane",
     "giao huu": "",
 }
 
@@ -850,7 +860,7 @@ def load_bot_config():
         "min_score_ah_telegram": 8.5,
         "default_source": "combined",
         "auto_prematch_45m": True,
-        "prematch_window_min": 45,
+        "prematch_window_min": 35,
         "prematch_interval_min": 15,
         "auto_grade_hours": 3,
         "primary_model": "gemini-helium",
@@ -869,12 +879,12 @@ def load_bot_config():
     pm = str(default.get("primary_model") or "gemini-helium").strip().lower()
     if pm == "gemini-helium-unlimited":
         default["primary_model"] = "gemini-helium-unlimited"
-    elif pm in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
-        default["primary_model"] = "gemini-3.8-flash"
+    elif pm in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"):
+        default["primary_model"] = "gemini-3.5-flash"
     else:
         default["primary_model"] = "gemini-helium"
     fb = str(default.get("fallback_model") or "auto").strip().lower()
-    allowed_fb = ("auto", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
+    allowed_fb = ("auto", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     default["fallback_model"] = fb if fb in allowed_fb else "auto"
     default["skip_scanned_in_prematch"] = bool(default.get("skip_scanned_in_prematch", True))
     return default
@@ -1480,6 +1490,15 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
             except Exception:
                 pass
 
+        chan_thuong_raw = str(r.get("Chan_Thuong_Treo_Gio") or "").strip()
+        if chan_thuong_raw.lower() == "không có thông tin chấn thương":
+            chan_thuong_raw = ""
+        doi_hinh_raw = str(r.get("Doi_Hinh") or "").strip()
+        if not doi_hinh_raw:
+            tom_tat_raw = str(r.get("Tom_Tat_Nhan_Dinh_AI") or "")
+            if "Đội hình:" in tom_tat_raw:
+                doi_hinh_raw = tom_tat_raw.split("Đội hình:", 1)[1].strip()
+        quant_precalc = _compute_match_quant_precalc(r, devig)
         # Gắn nhãn rõ [riêng từng đội, KHÔNG phải tổng 2 đội] cho các thống kê 1 bên đội bóng trong bảng Xu hướng 10T AiScore
         # (Trên/Dưới 2.5 bàn, Dưới 4.5 thẻ, Dưới 10.5 phạt góc) để AI hiểu đúng bản chất dữ liệu.
         item = {
@@ -1501,8 +1520,9 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
             "keo_tai_xiu": str(r.get("Keo_Tai_Xiu") or r.get("Keo_Tai_Xiu_Live") or "").strip(),
             "ty_le_1x2": str(r.get("Ty_Le_1X2") or r.get("Keo_1X2_Live") or "").strip(),
             "thanh_tich_5t": str(r.get("Thanh_Tich_5T") or "").strip(),
-            "bxh_mini": str(r.get("BXH_Mini") or r.get("Du_Lieu_BXH") or "").strip()[:220],
-            "chan_thuong": str(r.get("Chan_Thuong_Treo_Gio") or "").strip()[:220],
+            "bxh_mini": str(r.get("BXH_Mini") or r.get("Du_Lieu_BXH") or "").strip()[:360],
+            "chan_thuong": chan_thuong_raw[:360],
+            "doi_hinh": doi_hinh_raw[:600],
             "mat_do_nghi": str(r.get("Mat_Do_Nghi_Nha_Khach") or "").strip(),
             "rest_under_72h_alert": rest_alert,
             "xu_huong_10t": _sanitize_xu_huong_10t(r.get("Xu_Huong_10T_Tong_Hop") or ""),
@@ -1512,20 +1532,146 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
                     _sanitize_xu_huong_10t(r.get("Xu_Huong_The_10T") or ""),
                 ) if x
             ),
-            "h2h": str(r.get("H2H_Doi_Khang") or "").strip()[:450],
+            "h2h": str(r.get("H2H_Doi_Khang") or "").strip()[:600],
             "keo_h2h": f"AH: {r.get('Thang_Thua_Keo_H2H','')} | TX: {r.get('Thang_Thua_Tai_Xiu_H2H','')}".strip()[:320],
-            "keo_nha": f"AH: {r.get('Thang_Thua_Keo_Nha','')} | TX: {r.get('Thang_Thua_Tai_Xiu_Nha','')} | Phong độ: {r.get('Phong_Do_San_Nha_Giai','')}".strip()[:450],
-            "keo_khach": f"AH: {r.get('Thang_Thua_Keo_Khach','')} | TX: {r.get('Thang_Thua_Tai_Xiu_Khach','')} | Phong độ: {r.get('Phong_Do_San_Khach_Giai','')}".strip()[:450],
+            "keo_nha": f"AH: {r.get('Thang_Thua_Keo_Nha','')} | TX: {r.get('Thang_Thua_Tai_Xiu_Nha','')} | Phong độ: {_compact_recent_form(r.get('Phong_Do_San_Nha_Giai',''), home)}".strip()[:850],
+            "keo_khach": f"AH: {r.get('Thang_Thua_Keo_Khach','')} | TX: {r.get('Thang_Thua_Tai_Xiu_Khach','')} | Phong độ: {_compact_recent_form(r.get('Phong_Do_San_Khach_Giai',''), away)}".strip()[:850],
             "dien_bien_live": str(r.get("Dien_Bien_Live") or "").strip(),
             "ty_so_live": str(r.get("Ty_So_Live") or r.get("Ty_So_FT") or "").strip(),
             "phut_live": str(r.get("Phut_Live") or "").strip(),
             "fair_odds_model": fo_clean,
+            "quant_precalc": quant_precalc,
         }
         merged.append(item)
         if len(merged) >= max_matches:
             break
 
     return merged
+
+
+def _compact_recent_form(raw_str, team_name=""):
+    """Rút gọn tên đội lặp lại trong chuỗi 6 trận gần nhất để giữ đủ 6/6 trận mà không bị cắt cụt hay tốn token."""
+    s = str(raw_str or "").strip()
+    tn = str(team_name or "").strip()
+    if s and len(tn) >= 8:
+        s = re.sub(re.escape(tn), "[Đội]", s, flags=re.I)
+    return s
+
+
+def _compute_two_way_vig_pct(odds_str):
+    """Tính biên nhà cái (overround/vig %) của cặp kèo 2 chiều Live (sau '→', hoặc Mở nếu chưa có Live)."""
+    s = str(odds_str or "").strip()
+    if not s:
+        return None
+    seg = s.split("→")[-1] if "→" in s else s
+    m = re.search(r"\(\s*(?:[TX]\s*:\s*)?(\d+(?:[.,]\d+)?)\s*/\s*(?:[TX]\s*:\s*)?(\d+(?:[.,]\d+)?)\s*\)", seg, re.I)
+    if not m:
+        return None
+    try:
+        o1 = float(m.group(1).replace(",", "."))
+        o2 = float(m.group(2).replace(",", "."))
+    except Exception:
+        return None
+    if o1 <= 1.01 or o2 <= 1.01:
+        return None
+    return round(((1.0 / o1) + (1.0 / o2) - 1.0) * 100.0, 2)
+
+
+def _compute_match_quant_precalc(r, devig=None):
+    """Tính sẵn bằng Python các chỉ số định lượng (biến động kèo, vig, TB bàn & tỷ lệ vượt mốc Live, cờ chất lượng đầu vào)."""
+    ou_s = str(r.get("Keo_Tai_Xiu") or r.get("Keo_Tai_Xiu_Live") or "").strip()
+    ah_s = str(r.get("Keo_Chau_A") or r.get("Keo_Chau_A_Live") or "").strip()
+    x2_s = str(r.get("Ty_Le_1X2") or r.get("Keo_1X2_Live") or "").strip()
+    is_live = bool(
+        r.get("Phut_Live")
+        or "đang diễn ra" in str(r.get("Trang_Thai_Tran") or "").lower()
+        or "live" in str(r.get("Trang_Thai_Tran") or "").lower()
+    )
+
+    out = {}
+    # 1. O/U movement & vig
+    ou_open, ou_live, _ = _parse_ou_movement(ou_s)
+    if ou_open is not None:
+        out["ou_open"] = round(ou_open, 2)
+    if ou_live is not None:
+        out["ou_live"] = round(ou_live, 2)
+    if ou_open is not None and ou_live is not None:
+        out["ou_delta"] = round(ou_live - ou_open, 2)
+    ou_has_live = ("→" in ou_s)
+    if ou_s:
+        out["ou_has_live"] = ou_has_live
+    ou_vig = _compute_two_way_vig_pct(ou_s)
+    if ou_vig is not None:
+        out["ou_vig_pct"] = ou_vig
+
+    # 2. AH movement & vig
+    m_ao = re.search(r"Mở\s*:\s*([+\-]?\d+(?:[.,]\d+)?(?:/[+\-]?\d+(?:[.,]\d+)?)?)", ah_s, re.I)
+    m_al = re.search(r"Live\s*:\s*([+\-]?\d+(?:[.,]\d+)?(?:/[+\-]?\d+(?:[.,]\d+)?)?)", ah_s, re.I)
+    ah_open = _parse_signed_ah_val(m_ao.group(1)) if m_ao else None
+    ah_live = _parse_signed_ah_val(m_al.group(1)) if m_al else None
+    if ah_open is not None:
+        out["ah_open"] = round(ah_open, 2)
+    if ah_live is not None:
+        out["ah_live"] = round(ah_live, 2)
+    if ah_open is not None and ah_live is not None:
+        out["ah_delta"] = round(ah_live - ah_open, 2)
+    ah_has_live = ("→" in ah_s)
+    if ah_s:
+        out["ah_has_live"] = ah_has_live
+    ah_vig = _compute_two_way_vig_pct(ah_s)
+    if ah_vig is not None:
+        out["ah_vig_pct"] = ah_vig
+
+    # 3. 1X2 live & vig + AH↔1X2 divergence
+    if x2_s:
+        out["x2_has_live"] = ("→" in x2_s)
+    if isinstance(devig, dict) and devig.get("overround_pct") is not None:
+        out["x2_vig_pct"] = devig["overround_pct"]
+    div_msg = _detect_ah_1x2_divergence(ah_s, x2_s)
+    if div_msg:
+        out["ah_1x2_divergence"] = div_msg
+
+    # 4. Goal totals from recent home/away matches (ignore bracketed [AH:...] and decimal averages)
+    score_totals = []
+    for raw_form in (r.get("Phong_Do_San_Nha_Giai") or "", r.get("Phong_Do_San_Khach_Giai") or ""):
+        cleaned = re.sub(r"\[[^\]]*\]", " ", str(raw_form))
+        for seg in cleaned.split("|"):
+            seg_s = seg.strip()
+            if not seg_s or "/trận" in seg_s.lower() or seg_s.startswith("T:x"):
+                continue
+            m_sc = re.search(r"(?<![\d.])(\d{1,2})\s*-\s*(\d{1,2})(?![\d.])", seg_s)
+            if m_sc:
+                score_totals.append(int(m_sc.group(1)) + int(m_sc.group(2)))
+    if score_totals:
+        n_g = len(score_totals)
+        out["recent_goals_sample_n"] = n_g
+        out["recent_avg_total_goals"] = round(sum(score_totals) / float(n_g), 2)
+        if ou_live is not None:
+            over_cnt = sum(1 for g in score_totals if g > ou_live)
+            push_cnt = sum(1 for g in score_totals if abs(g - ou_live) < 1e-6)
+            push_txt = f" ({push_cnt} hòa)" if push_cnt else ""
+            out["recent_over_at_live_ou"] = f"{over_cnt}/{n_g} trận > {ou_live:g} bàn{push_txt}"
+
+    # 5. Standings games played check (early season detector)
+    bxh_txt = str(r.get("BXH_Mini") or r.get("Du_Lieu_BXH") or "")
+    played_vals = [int(x) for x in re.findall(r"\((\d{1,2})T\b", bxh_txt)]
+    bxh_min = min(played_vals) if played_vals else None
+    if bxh_min is not None:
+        out["bxh_min_played"] = bxh_min
+
+    # 6. Input data-quality flags (for pre-match filtering)
+    flags = []
+    if bxh_min is not None and bxh_min < 3:
+        flags.append("EARLY_SEASON(<3T)")
+    if ou_vig is not None and ou_vig > 7.5:
+        flags.append("HIGH_VIG_OU(>7.5%)")
+    if ah_vig is not None and ah_vig > 7.5:
+        flags.append("HIGH_VIG_AH(>7.5%)")
+    if (not is_live) and (not ou_has_live) and (not ah_has_live) and (ou_s or ah_s):
+        flags.append("MISSING_LIVE_ODDS")
+    if flags:
+        out["data_quality_flags"] = flags
+    return out
 
 
 def _sanitize_xu_huong_10t(raw_text):
@@ -1727,14 +1873,32 @@ def _apply_rlm_guardrails(picks, candidates):
 
             # Phát hiện nghịch lý 1X2 biến động ngược chiều AH (bẫy chấp sâu kiểu Dewa / Rayong)
             div_msg = _detect_ah_1x2_divergence(
-                c.get("keo_chap") or c.get("keo_chap_live") or "",
-                c.get("keo_1x2") or c.get("keo_1x2_live") or "",
+                c.get("keo_chau_a") or c.get("keo_chap") or c.get("keo_chap_live") or "",
+                c.get("ty_le_1x2") or c.get("keo_1x2") or c.get("keo_1x2_live") or "",
             )
             if div_msg and is_ah_pick:
                 cur_sc = round(max(5.5, cur_sc - 0.8), 1)
                 p["diem_tin_cay"] = cur_sc
                 p["action"] = "WATCH_LIVE"
                 warns.append(f"[BẪY 1X2↔AH -0.8đ] {div_msg} — né kèo chấp, ưu tiên xem xét O/U hoặc chờ Live.")
+
+            # Bộ lọc chất lượng đầu vào (chặn kèo BET ở giải đầu mùa <3T, biên nhà cái quá cao >7.5%, hoặc thiếu kèo Live)
+            qp = c.get("quant_precalc") or {}
+            q_flags = qp.get("data_quality_flags") or []
+            matched_q_flags = []
+            if "EARLY_SEASON(<3T)" in q_flags:
+                matched_q_flags.append("EARLY_SEASON(<3T)")
+            if "MISSING_LIVE_ODDS" in q_flags:
+                matched_q_flags.append("MISSING_LIVE_ODDS")
+            if is_ou_pick and "HIGH_VIG_OU(>7.5%)" in q_flags:
+                matched_q_flags.append("HIGH_VIG_OU(>7.5%)")
+            if is_ah_pick and "HIGH_VIG_AH(>7.5%)" in q_flags:
+                matched_q_flags.append("HIGH_VIG_AH(>7.5%)")
+            if matched_q_flags and str(p.get("action") or "").upper() == "BET":
+                cur_sc = round(min(cur_sc, 7.8), 1)
+                p["diem_tin_cay"] = cur_sc
+                p["action"] = "WATCH_LIVE"
+                warns.append(f"[LỌC ĐẦU VÀO: {', '.join(matched_q_flags)}] — chuyển THEO DÕI LIVE (tránh trận biên cao / đầu mùa thiếu mẫu / thiếu kèo Live).")
 
         # Cắt vùng nhiễu theo cấu hình TG O/U & TG AH/1X2 (mặc định O/U < 8.0, AH < 8.5)
         b_cfg = load_bot_config() or {}
@@ -1745,11 +1909,27 @@ def _apply_rlm_guardrails(picks, candidates):
             p["action"] = "WATCH_LIVE"
             warns.append(f"[CẮT NHIỄU <{noise_floor:.1f}] Điểm {cur_sc}/10 dưới ngưỡng {noise_floor:.1f} — chuyển THEO DÕI LIVE.")
 
-        # Siết Handicap đơn theo cấu hình TG AH/1X2 (mặc định >= 8.5 + Two-Way Alignment)
+        # Siết Handicap đơn theo cấu hình TG AH/1X2 (mặc định >= 8.5 + Two-Way Alignment; riêng Nhóm 1 & 2 nâng lên >= 8.8)
         if is_ah_pick and str(p.get("action") or "").upper() == "BET":
-            if cur_sc < ah_cfg_min:
+            group_id = None
+            if c and isinstance(c.get("league_dna"), dict) and c["league_dna"].get("group_id") is not None:
+                try:
+                    group_id = int(c["league_dna"]["group_id"])
+                except Exception:
+                    group_id = None
+            if group_id is None:
+                m_grp = re.match(r"^(?:Nhóm|Group)?\s*([0-6])\b", str(p.get("nhom_dna") or "").strip(), re.I)
+                if m_grp:
+                    group_id = int(m_grp.group(1))
+                else:
+                    group_id = classify_league_dna(p.get("giai_dau") or "").get("group_id")
+            eff_ah_min = max(ah_cfg_min, 8.8) if group_id in (1, 2) else ah_cfg_min
+            if cur_sc < eff_ah_min:
                 p["action"] = "WATCH_LIVE"
-                warns.append(f"[SIẾT AH] Handicap đơn {cur_sc}/10 < {ah_cfg_min:.1f} — chuyển THEO DÕI LIVE.")
+                if group_id in (1, 2) and eff_ah_min > ah_cfg_min:
+                    warns.append(f"[SIẾT AH NHÓM {group_id} <{eff_ah_min:.1f}] Handicap Nhóm {group_id} ({cur_sc}/10 < {eff_ah_min:.1f}) — ưu tiên O/U hoặc chờ Live.")
+                else:
+                    warns.append(f"[SIẾT AH] Handicap đơn {cur_sc}/10 < {eff_ah_min:.1f} — chuyển THEO DÕI LIVE.")
             elif "rlm" in existing_warn.lower() or "ngược" in existing_warn.lower():
                 p["action"] = "WATCH_LIVE"
                 warns.append("[SIẾT AH] Handicap đơn dính cảnh báo RLM — không đạt Two-Way Alignment, chuyển THEO DÕI LIVE.")
@@ -1857,7 +2037,9 @@ def _deterministic_fallback_predict(candidates, kelly_scale):
             keo = "Theo dõi In-Play (chưa thuộc 4 nhóm sở trường chính)"
             inplay = "Chờ đội hình chính thức & nhịp 15' đầu mới vào lệnh."
 
-        action = "BET" if score >= 7.2 else "WATCH_LIVE"
+        # Khóa Fallback tĩnh ở WATCH_LIVE để không phát kèo BET giả
+        action = "WATCH_LIVE"
+        warn_parts = [p for p in (c["rest_under_72h_alert"] or "Kiểm tra đội hình ra sân 45' trước trận.", "Chế độ Fallback tĩnh — chỉ theo dõi (không chốt BET).") if p]
         picks.append({
             "tran_dau": c["tran_dau"],
             "giai_dau": c["giai_dau"],
@@ -1866,13 +2048,15 @@ def _deterministic_fallback_predict(candidates, kelly_scale):
             "keo_chinh": keo,
             "ty_le_odds": c["keo_chau_a"] or c["keo_tai_xiu"] or c["ty_le_1x2"] or "Theo kèo Live",
             "ty_le_odds_num": 1.90,
-            "value_edge_pct": 4.5 if action == "BET" else 2.0,
-            "diem_tin_cay": round(min(9.0, score), 1),
+            "value_edge_pct": 2.0,
+            "diem_tin_cay": round(min(7.8, score), 1),
+            "von_kelly_pct": "0% (WATCH_LIVE)",
             "action": action,
+            "thinking_level": "Tĩnh",
             "adn_hai_doi": f"Nhà: {c['home_dna_text'][:120]} | Khách: {c['away_dna_text'][:120]}",
             "ly_do_chot": f"Đúng sở trường {c['league_dna']['group']}. {c['league_dna']['rule']}",
             "keo_vang_inplay": inplay,
-            "canh_bao_bay": c["rest_under_72h_alert"] or "Kiểm tra đội hình ra sân 45' trước trận.",
+            "canh_bao_bay": " | ".join(warn_parts),
         })
     picks.sort(key=lambda x: float(x.get("diem_tin_cay") or 0), reverse=True)
     picks = _apply_simultaneous_kelly(picks, kelly_scale=kelly_scale)
@@ -1882,6 +2066,7 @@ def _deterministic_fallback_predict(candidates, kelly_scale):
         "skipped": skipped[:8],
         "engine": "Quantitative Fallback (League-DNA + Team-DNA)",
         "model_used": "Fallback tĩnh",
+        "thinking_level": "Tĩnh",
     }
 
 
@@ -1960,12 +2145,12 @@ def _build_prediction_attempts(
     manual_trigger=False,
     night_override=False,
     lite_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
-    analysis_free_models=("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"),
+    analysis_free_models=("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
 ):
     """Xác định thứ tự (api_key, is_free, model_name) và cờ night_auto_downgrade.
 
     - Paid Key CHỈ dùng cho gemini-helium ở luồng chốt kèo 45p (không dùng Paid flash-lite).
-    - Hết trần Helium / 00h-06h auto / Helium lỗi tạm thời -> ưu tiên gemini-3.8-flash (hoặc fallback_model người dùng chọn) trên Free Key.
+    - Hết trần Helium / 00h-06h auto / Helium lỗi tạm thời -> ưu tiên gemini-3.5-flash (hoặc fallback_model người dùng chọn) trên Free Key.
     - Xem trước (non-45m) -> dùng flash-lite Free Key để giữ trọn quota analysis model cho chốt kèo.
     """
     is_final_45m = (str(source or "").strip().lower() in ("prematch_45m_final", "selected_manual"))
@@ -1975,8 +2160,8 @@ def _build_prediction_attempts(
     night_auto_downgrade = False
     attempts = []
     lite_list = tuple(lite_models or ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
-    base_analysis = list(analysis_free_models or ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"))
-    allowed_fb_non_auto = ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen")
+    base_analysis = list(analysis_free_models or ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
+    allowed_fb_non_auto = ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     if fb != "auto" and fb in allowed_fb_non_auto:
         analysis_list = tuple([fb] + [m for m in base_analysis if m != fb])
     else:
@@ -2030,8 +2215,8 @@ def _call_gemini_prediction(candidates, golden_rules, kelly_scale, drawdown_note
 NGUYÊN TẮC BẮT BUỘC:
 1. Chỉ dùng dữ liệu thô, tỷ lệ kèo (Opening/Live), Fair Odds và Hồ Sơ ADN 2 đội được cung cấp bên dưới. KHÔNG bịa số liệu, KHÔNG dùng dự đoán của website tipster.
 2. Áp dụng triệt để 4 Nhóm Sở Trường League-DNA:
-   - Nhóm 1 (J-League, K-League, La Liga 2, Ligue 2, Argentina, League Two): Ưu tiên Cửa Dưới (+0.25/+0.5/+0.75) & Xỉu 2.25/2.5; chỉ chọn cửa trên khi có Siêu Kèo Lạ (Hòa >= 3.90).
-   - Nhóm 2 (Premier League, Championship, Serie A, La Liga, Eredivisie, Primeira Liga, Süper Lig, Brazil Serie A, Pro League): Ưu tiên Chủ nhà / Cửa trên uy tín -0.5/-0.75.
+   - Nhóm 1 (J-League, K-League, La Liga 2, Ligue 2, Argentina, League Two): Ưu tiên Xỉu 2.25/2.5 (O/U); kèo Chấp (AH) ở Nhóm 1 có tỷ lệ thắng thấp nên CHỈ chốt BET khi điểm >= 8.8/10 + ADN dày (>= 2T) + đồng thuận 2 chiều rõ ràng (còn lại chuyển WATCH_LIVE).
+   - Nhóm 2 (Premier League, Championship, Serie A, La Liga, Eredivisie, Primeira Liga, Süper Lig, Brazil Serie A, Pro League): Thị trường châu Á rất sắc -> ưu tiên đánh giá Tài/Xỉu (O/U) trước; kèo Chấp (AH) ở Nhóm 2 CHỈ chốt BET khi đạt >= 8.8/10 + ADN ổn định + dòng tiền thuận chiều (dưới 8.8 chuyển WATCH_LIVE chờ nhịp 15' đầu).
    - Nhóm 3 (V.League 1, Serie B Ý/Brazil, Hy Lạp, Romania, Ba Lan): Chỉ chọn Chủ -0.5 hoặc Xỉu 2.25, loại bỏ chấp sâu -1.0+.
    - Nhóm 4 (A-League, MLS, Bundesliga 1/2, Eerste Divisie, Thụy Sĩ, Áo, Đan Mạch, Na Uy, Thụy Điển): Ưu tiên Tài 2.5/2.75 & Tài In-Play 60'-90'.
 3. HIỂU ĐÚNG NHÓM THỐNG KÊ 1 BÊN ĐỘI BÓNG TRONG BẢNG XU HƯỚNG 10T AISCORE ("Trên/Dưới 2.5 bàn", "Dưới 4.5 thẻ", "Dưới 10.5 phạt góc" có nhãn [riêng từng đội, KHÔNG phải tổng 2 đội], và trường goc_the_10t_rieng_1doi):
@@ -2049,7 +2234,7 @@ NGUYÊN TẮC BẮT BUỘC:
    - Nếu odds < 1.80, biên lợi nhuận mỏng → siết chặt Value Edge (không thổi phồng Edge > +5%) và ưu tiên giảm vốn hoặc chờ In-Play.
    - KHÔNG khuyên "nhồi Xỉu ở phút 30' nếu vẫn 0-0" khi mốc dễ sập xuống 1.5/1.75 (dễ gãy cả 2 nhịp nếu nổ 2 bàn hiệp 2). Ưu tiên kịch bản bất đối xứng (VD: Tài góc Hawkes khi cửa dưới dẫn bàn hoặc đội mạnh bị ép).
 9. ƯU TIÊN TÀI/XỈU (O/U) TRƯỚC HANDICAP (AH):
-   - Dữ liệu thực tế cho thấy O/U (WR 56.9%, +7.07u) vượt trội Handicap (WR 51.1%, -3.10u). Khi cùng một trận có cả kèo Chấp lẫn kèo O/U đạt Edge hợp lệ, PHẢI ưu tiên chốt O/U thay vì cố chọn Handicap. Chỉ chọn Handicap khi có Two-Way Alignment rõ ràng & điểm >= 8.5/10.
+   - Dữ liệu thực tế cho thấy O/U (WR 56.9%, +7.07u) vượt trội Handicap (WR 51.1%, -3.10u). Khi cùng một trận có cả kèo Chấp lẫn kèo O/U đạt Edge hợp lệ, PHẢI ưu tiên chốt O/U thay vì cố chọn Handicap. Chỉ chọn Handicap khi có Two-Way Alignment rõ ràng & điểm >= 8.5/10 (riêng Nhóm 1 & Nhóm 2 yêu cầu AH >= 8.8/10).
 10. PHÁT HIỆN NGHỊCH LÝ 1X2 NGƯỢC CHIỀU AH (BẪY CHẤP SÂU):
    - Nếu kèo chấp (AH) ép sâu hơn (VD: 0 -> -0/0.5 hoặc -0.5/1 -> -1/1.5) nhưng odds 1X2 của cùng cửa đó lại TĂNG ngược (VD: 1.57 -> 1.62 hoặc 1.97 -> 2.20): đây là bẫy dòng tiền. TUYỆT ĐỐI KHÔNG tự tin vào kèo chấp pre-match — phải hạ xuống WATCH_LIVE hoặc chuyển sang đánh giá O/U.
 11. PHONG ĐỘ HIỆN TẠI & ODDS THỜI GIAN THỰC CAO HƠN ADN CŨ:
@@ -2057,6 +2242,9 @@ NGUYÊN TẮC BẮT BUỘC:
 12. TRỌNG SỐ THEO ĐỘ ỔN ĐỊNH ADN (CHỐNG BẪY MẪU MỎNG):
    - Nếu đội bóng gắn nhãn "MẪU MỎNG, CHỈ THAM KHẢO" (< 55/100 hoặc 1T): KHÔNG dùng ADN 1 trận để cãi kèo thị trường/dòng tiền hay đẩy điểm lên >= 8.0; bám chủ yếu vào Shin Fair %, biến động odds và phong độ 10T AiScore.
    - Chỉ đặt trọng số cao cho ADN Kèo Chấp / Bàn / Góc / Kim Chỉ Nam khi hồ sơ đạt "Ổn định" (>= 55/100, >= 2T) hoặc "Rất ổn định" (>= 75/100, >= 3T).
+13. TẬN DỤNG CHỈ SỐ TÍNH SẴN (quant_precalc) & ĐỘI HÌNH (doi_hinh):
+   - Trường `quant_precalc` đã tính sẵn bằng Python độ dịch chuyển kèo (`ou_delta`, `ah_delta`), biên nhà cái (`ou_vig_pct`, `ah_vig_pct`), tổng bàn trung bình & tỷ lệ vượt mốc O/U Live từ 6T gần nhất (`recent_avg_total_goals`, `recent_over_at_live_ou`) và cờ chất lượng (`data_quality_flags`).
+   - Ưu tiên bám số liệu đã tính sẵn này (không tự nhẩm sai) kết hợp `doi_hinh` (nếu có); nếu gặp cờ `EARLY_SEASON(<3T)`, `HIGH_VIG(>7.5%)` hoặc `MISSING_LIVE_ODDS` thì hạ sang `WATCH_LIVE`.
 
 MỘT SỐ QUY TẮC VÀNG ĐÚC KẾT TỪ KHO LỊCH SỬ:
 {json.dumps(rules_brief, ensure_ascii=False, separators=(",", ":"))}
@@ -2108,7 +2296,7 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
     today_vn = getattr(ldp, "today_vn_date_str", lambda: datetime.now().strftime("%Y-%m-%d"))()
     night_override = (str(cfg.get("night_helium_override_date") or "").strip() == today_vn)
     lite_models = getattr(ldp, "GEMINI_PREVIEW_MODELS", ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
-    analysis_free_models = getattr(ldp, "GEMINI_ANALYSIS_FREE_MODELS", ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"))
+    analysis_free_models = getattr(ldp, "GEMINI_ANALYSIS_FREE_MODELS", ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
     attempts, night_auto_downgrade = _build_prediction_attempts(
         paid_key=paid_key,
         free_key=free_key,
@@ -2136,6 +2324,7 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
     resp = None
     used_model = ""
     used_free = False
+    used_thinking_level = ""
     last_err = None
     for use_key, is_free, cand_model in active_attempts:
         try:
@@ -2147,12 +2336,22 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
                 "system_instruction": sys_instruction,
                 "response_mime_type": "application/json",
                 "temperature": 0.0,
-                "max_output_tokens": getattr(ldp, "GEMINI_PREDICT_MAX_OUTPUT_TOKENS", 6144),
+                "max_output_tokens": getattr(ldp, "GEMINI_PREDICT_MAX_OUTPUT_TOKENS", 65536),
             }
+            cand_tl_label = "Tắt (Lite)"
             if "lite" not in cand_model.lower():
-                cfg_kwargs["thinking_config"] = types.ThinkingConfig(
-                    thinking_level=getattr(ldp, "GEMINI_THINKING_LEVEL", "LOW")
+                t_level = (
+                    getattr(ldp, "GEMINI_HELIUM_THINKING_LEVEL", "")
+                    if "helium" in cand_model.lower()
+                    else getattr(ldp, "GEMINI_THINKING_LEVEL", "")
                 )
+                if t_level:
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+                        thinking_level=t_level
+                    )
+                    cand_tl_label = str(t_level).strip().upper()
+                else:
+                    cand_tl_label = "Dynamic"
             resp = client.models.generate_content(
                 model=cand_model,
                 contents=prompt,
@@ -2160,6 +2359,7 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
             )
             used_model = cand_model
             used_free = is_free
+            used_thinking_level = cand_tl_label
             if hasattr(ldp, "record_gemini_usage"):
                 ldp.record_gemini_usage(
                     used_model,
@@ -2192,14 +2392,27 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
     picks = parsed.get("picks") or []
     picks = _apply_rlm_guardrails(picks, candidates)
     picks = _dedupe_picks_one_per_match(picks)
+    if "3.1-flash-lite" in str(used_model or "").lower():
+        for pk in picks:
+            if not isinstance(pk, dict):
+                continue
+            pk["action"] = "WATCH_LIVE"
+            if float(pk.get("diem_tin_cay") or 0) >= 8.0:
+                pk["diem_tin_cay"] = 7.8
+            note_31 = "Fallback 3.1-flash-lite — khóa ở WATCH_LIVE (không phát kèo BET)."
+            old_warn = str(pk.get("canh_bao_bay") or "").strip()
+            if note_31 not in old_warn:
+                pk["canh_bao_bay"] = f"{old_warn} | {note_31}" if old_warn else note_31
     picks = _apply_simultaneous_kelly(picks, kelly_scale=kelly_scale)
     model_label = f"{used_model} • Free" if used_free else f"{used_model} • Paid"
     for pk in picks:
         if isinstance(pk, dict):
             pk["model_used"] = model_label
+            pk["thinking_level"] = used_thinking_level
     parsed["picks"] = picks
     parsed["skipped"] = parsed.get("skipped") or []
     parsed["model_used"] = model_label
+    parsed["thinking_level"] = used_thinking_level
     parsed["engine"] = (
         f"Gemini Quant ({used_model} • Free 00h-06h) + League-DNA Tracker"
         if (used_free and night_auto_downgrade)
@@ -2377,6 +2590,7 @@ def run_football_prediction(
         summaries = []
         engines = []
         models = []
+        thinking_levels = []
         for idx, chunk in enumerate(chunks, 1):
             try:
                 cres = _call_gemini_prediction(
@@ -2398,6 +2612,8 @@ def run_football_prediction(
                 engines.append(str(cres["engine"]))
             if cres.get("model_used") and cres["model_used"] not in models:
                 models.append(str(cres["model_used"]))
+            if cres.get("thinking_level") and cres["thinking_level"] not in thinking_levels:
+                thinking_levels.append(str(cres["thinking_level"]))
         merged_picks = _dedupe_picks_one_per_match(merged_picks)
         merged_picks = _apply_simultaneous_kelly(merged_picks, kelly_scale=kelly_scale)
         merged_picks.sort(key=lambda x: float(x.get("diem_tin_cay") or 0), reverse=True)
@@ -2407,6 +2623,7 @@ def run_football_prediction(
             "skipped": merged_skipped,
             "engine": " + ".join(engines) if engines else "",
             "model_used": ", ".join(models) if models else "",
+            "thinking_level": ", ".join(thinking_levels) if thinking_levels else "",
         }
 
     report_text, tg_html = format_report_and_telegram(res, stats, dd_note)
@@ -2496,7 +2713,7 @@ def run_football_prediction(
     save_bot_state(state)
     # Lưu bền vững mọi lựa chọn của Bot vào SQLite `bot_predictions` để tự chấm điểm & tích lũy ADN sau trận
     try:
-        record_bot_predictions(state.get("picks") or [], source=source, model_used=res.get("model_used", ""))
+        record_bot_predictions(state.get("picks") or [], source=source, model_used=res.get("model_used", ""), thinking_level=res.get("thinking_level", ""))
     except Exception:
         pass
     return state
@@ -2565,12 +2782,15 @@ def init_dna_db():
                     dna_extracted TEXT DEFAULT '',
                     graded_at TEXT DEFAULT '',
                     source_verified TEXT DEFAULT '',
-                    model_used TEXT DEFAULT ''
+                    model_used TEXT DEFAULT '',
+                    thinking_level TEXT DEFAULT ''
                 );
             """)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(bot_predictions)").fetchall()}
             if "model_used" not in cols:
                 conn.execute("ALTER TABLE bot_predictions ADD COLUMN model_used TEXT DEFAULT ''")
+            if "thinking_level" not in cols:
+                conn.execute("ALTER TABLE bot_predictions ADD COLUMN thinking_level TEXT DEFAULT ''")
             conn.commit()
         finally:
             conn.close()
@@ -2945,7 +3165,50 @@ def _parse_stake_units(von_str):
     return 1.0
 
 
-def record_bot_predictions(picks, source="", model_used=""):
+def _resolve_row_model_label(r):
+    mu = str(r.get("model_used") or "").strip()
+    if mu:
+        mu_clean = re.sub(r"\s*\(cũ\)\s*$", "", mu, flags=re.I).strip()
+        if mu_clean.lower() == "gemini-helium":
+            return "gemini-helium • Paid"
+        if mu_clean.lower() == "gemini-3.5-flash / flash-lite":
+            return "gemini-3.5-flash / flash-lite • Free"
+        return mu_clean
+    keo_l = str(r.get("keo_chinh") or "").strip().lower()
+    if keo_l.startswith("ưu tiên chủ nhà"):
+        return "Fallback tĩnh"
+    ca = str(r.get("created_at") or "").strip()
+    if ca >= "2026-12-24 20:25:12":
+        return "gemini-3.8-flash • Free"
+    if ca >= "2026-12-24 14:51:00":
+        return "gemini-helium • Paid"
+    return "gemini-3.5-flash / flash-lite • Free"
+
+
+def _resolve_row_thinking_level(r):
+    tl = str(r.get("thinking_level") or "").strip()
+    if tl:
+        return tl
+    m_low = _resolve_row_model_label(r).lower()
+    ca = str(r.get("created_at") or "").strip()
+    if "fallback" in m_low or "tĩnh" in m_low:
+        return "Tĩnh"
+    if "lite" in m_low and "3.5-flash /" not in m_low:
+        return "Tắt (Lite)"
+    if "helium" in m_low:
+        if ca >= "2026-12-27 09:19:10":
+            return "Dynamic"
+        if ca >= "2026-12-27 09:00:24":
+            return "MEDIUM"
+        return "LOW"
+    if ca >= "2026-12-27 09:07:39":
+        return "Dynamic"
+    if ca >= "2026-12-24 15:54:00":
+        return "LOW"
+    return "Mặc định"
+
+
+def record_bot_predictions(picks, source="", model_used="", thinking_level=""):
     """Lưu vĩnh viễn các kèo Bot đã dự đoán vào SQLite (chống trùng theo ngày + cặp đấu + kèo)."""
     if not picks:
         return 0
@@ -3026,27 +3289,29 @@ def record_bot_predictions(picks, source="", model_used=""):
                     if can_update:
                         new_src = "telegram_sent_locked" if is_tg_lock else ("prematch_45m_final" if is_final_45m else str(source or ""))
                         m_used = str(p.get("model_used") or model_used or "").strip()
+                        tl_used = str(p.get("thinking_level") or thinking_level or "").strip()
                         conn.execute(
                             """UPDATE bot_predictions
-                               SET keo_chinh=?, ty_le_odds=?, value_edge_pct=?, diem_tin_cay=?, von_kelly_pct=?, stake_units=?, action=?, status=?, source=?, created_at=?, model_used=?
+                               SET keo_chinh=?, ty_le_odds=?, value_edge_pct=?, diem_tin_cay=?, von_kelly_pct=?, stake_units=?, action=?, status=?, source=?, created_at=?, model_used=?, thinking_level=?
                                WHERE pred_id=?""",
-                            (keo, odds_val, edge_val, score_val, von_str, stake_u, act, row_status, new_src, now_str, m_used, matched_ex["pred_id"]),
+                            (keo, odds_val, edge_val, score_val, von_str, stake_u, act, row_status, new_src, now_str, m_used, tl_used, matched_ex["pred_id"]),
                         )
                     continue
                 dedup = f"{today}|{nh}|{na}|{keo.lower()[:80]}"
                 m_used = str(p.get("model_used") or model_used or "").strip()
+                tl_used = str(p.get("thinking_level") or thinking_level or "").strip()
                 cur = conn.execute(
                     """INSERT OR IGNORE INTO bot_predictions
                        (dedup_key, created_at, match_date, source, tran_dau, home_team, away_team, giai_dau,
-                        nhom_dna, keo_chinh, ty_le_odds, value_edge_pct, diem_tin_cay, von_kelly_pct, stake_units, action, status, model_used)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        nhom_dna, keo_chinh, ty_le_odds, value_edge_pct, diem_tin_cay, von_kelly_pct, stake_units, action, status, model_used, thinking_level)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         dedup, now_str, today,
                         ("prematch_45m_final" if is_final_45m else source),
                         td_canon, home, away, lg_canon,
                         str(p.get("nhom_dna") or "").strip(),
                         keo, odds_val, edge_val, score_val, von_str, stake_u,
-                        act, row_status, m_used,
+                        act, row_status, m_used, tl_used,
                     ),
                 )
                 if cur.rowcount > 0:
@@ -3454,33 +3719,91 @@ def parse_aiscore_web_finished_text(raw_text):
             "date": datetime.now().strftime("%Y%m%d"),
         })
 
+    def _collapse_score_triplets(toks):
+        """Gộp bộ 3 token ['0', '-', '0'] thành ['0-0'] để không rớt tỷ số/HT/góc khi tách cột."""
+        out = []
+        idx = 0
+        n = len(toks)
+        while idx < n:
+            if (
+                idx + 2 < n
+                and re.match(r"^\d{1,2}$", toks[idx])
+                and toks[idx + 1] in ("-", ":")
+                and re.match(r"^\d{1,2}$", toks[idx + 2])
+            ):
+                out.append(f"{toks[idx]}-{toks[idx + 2]}")
+                idx += 3
+            else:
+                m_pair = re.match(r"^(\d{1,2})\s*[-:]\s*(\d{1,2})$", toks[idx])
+                if m_pair:
+                    out.append(f"{m_pair.group(1)}-{m_pair.group(2)}")
+                else:
+                    out.append(toks[idx])
+                idx += 1
+        return out
+
+    def _extract_ht_and_corners(tail_str):
+        ht_v = ""
+        co_v = ""
+        m_ht = re.search(r"HT\s*(?:\|\s*)?(\d{1,2})\s*(?:\|\s*)?[-:]\s*(?:\|\s*)?(\d{1,2})", tail_str, re.I)
+        if m_ht:
+            h1, h2 = int(m_ht.group(1)), int(m_ht.group(2))
+            if 0 <= h1 <= 25 and 0 <= h2 <= 25:
+                ht_v = f"{h1}-{h2}"
+        after_ht = tail_str[m_ht.end():] if m_ht else tail_str
+        for m_co in re.finditer(r"(?<![\d.,/])(\d{1,2})\s*(?:\|\s*)?-\s*(?:\|\s*)?(\d{1,2})(?![\d.,/])", after_ht):
+            c1, c2 = int(m_co.group(1)), int(m_co.group(2))
+            if 0 <= c1 <= 25 and 0 <= c2 <= 25:
+                co_v = f"{c1}-{c2}"
+                break
+        return ht_v, co_v
+
+    _TEAM_CHAR = r"A-Za-zÀ-ỹ\u0100-\u024F0-9\.\'\’\&\/\,\(\)\-\s"
+    _AWAY_CONT_RE = re.compile(
+        r"^(?:FC|SC|CF|AC|AFC|F\.C\.|S\.C\.|U\s*-?\s*(?:1[6-9]|2[0-3])|W|Women|II|III|B|C|City|United|Utd|Town|Club|Reserves)$",
+        re.I,
+    )
+
     # Dạng 1: Từng dòng gọn có dấu "|" (hoặc tab từ Chrome/Edge) hoặc "vs" kèm tỷ số
     for ln in lines:
+        # Chặn dòng đang đá (LIVE / số phút / HT đầu dòng / nghỉ giữa hiệp) nếu KHÔNG có nhãn kết thúc rõ ràng
+        if not re.search(r"\b(?:FT|AET|AP|HẾT GIỜ|HET GIO|KẾT THÚC|KET THUC)\b", ln, re.I):
+            if re.match(
+                r"^(?:\d{1,2}:\d{2}\s*(?:AM|PM)?\s+)?(?:LIVE|ĐANG DIỄN RA|DANG DIEN RA|NGHỈ GIỮA HIỆP|NGHI GIUA HIEP|HT\b|\d{1,3}(?:\+\d+)?'\s)",
+                ln,
+                re.I,
+            ) or re.match(r"^\d{1,2}:\d{2}\s+\d{1,3}(?:\+\d+)?\s+", ln):
+                continue
         if "|" in ln:
-            parts = [p.strip() for p in ln.split("|") if p.strip()]
-            m_sc_idx = next((i for i, p in enumerate(parts) if re.match(r"^\d{1,2}\s*[-:]\s*\d{1,2}$", p)), None)
+            parts = _collapse_score_triplets([p.strip() for p in ln.split("|") if p.strip()])
+            # Bỏ thẻ đỏ đứng riêng (1..4) không phải tỷ số
+            parts_clean = [p for p in parts if not re.match(r"^[1-4]$", p)]
+            m_sc_idx = next((i for i, p in enumerate(parts_clean) if re.match(r"^\d{1,2}\s*[-:]\s*\d{1,2}$", p)), None)
             if m_sc_idx is not None:
-                sc_ft = parts[m_sc_idx].replace(":", "-").replace(" ", "")
+                sc_ft = re.sub(r"\s+", "", parts_clean[m_sc_idx]).replace(":", "-")
                 hg, ag = map(int, sc_ft.split("-"))
-                if m_sc_idx >= 1 and " vs " in parts[m_sc_idx - 1].lower():
-                    h, a = _split_home_away(parts[m_sc_idx - 1])
-                    ht = parts[m_sc_idx + 1] if len(parts) > m_sc_idx + 1 and re.match(r"^\d{1,2}-\d{1,2}$", parts[m_sc_idx + 1]) else ""
-                    co = parts[m_sc_idx + 2] if len(parts) > m_sc_idx + 2 and re.match(r"^\d{1,2}-\d{1,2}$", parts[m_sc_idx + 2]) else ""
+                if m_sc_idx >= 1 and " vs " in parts_clean[m_sc_idx - 1].lower():
+                    h, a = _split_home_away(parts_clean[m_sc_idx - 1])
+                    tail_join = " | ".join(parts_clean[m_sc_idx + 1:])
+                    ht, co = _extract_ht_and_corners(tail_join)
+                    if not ht and len(parts_clean) > m_sc_idx + 1 and re.match(r"^\d{1,2}\s*-\s*\d{1,2}$", parts_clean[m_sc_idx + 1]):
+                        ht = re.sub(r"\s+", "", parts_clean[m_sc_idx + 1])
+                    if not co and len(parts_clean) > m_sc_idx + 2 and re.match(r"^\d{1,2}\s*-\s*\d{1,2}$", parts_clean[m_sc_idx + 2]):
+                        co = re.sub(r"\s+", "", parts_clean[m_sc_idx + 2])
                     _add(h, a, hg, ag, ht, co)
                     continue
-                if m_sc_idx >= 1 and m_sc_idx + 1 < len(parts):
-                    h_cand = parts[m_sc_idx - 1]
-                    a_cand = parts[m_sc_idx + 1]
+                if m_sc_idx >= 1 and m_sc_idx + 1 < len(parts_clean):
+                    h_cand = parts_clean[m_sc_idx - 1]
+                    a_cand = parts_clean[m_sc_idx + 1]
                     if _is_valid_team_name(h_cand) and _is_valid_team_name(a_cand):
-                        tail_join = " ".join(parts[m_sc_idx + 2:])
-                        m_ht = re.search(r"HT\s*(\d{1,2}\s*-\s*\d{1,2})", tail_join, re.I)
-                        ht = m_ht.group(1).replace(" ", "") if m_ht else ""
-                        after_ht = tail_join[m_ht.end():] if m_ht else tail_join
-                        m_co = re.search(r"\b(\d{1,2}-\d{1,2})\b", after_ht)
-                        _add(h_cand, a_cand, hg, ag, ht, m_co.group(1) if m_co else "")
+                        tail_join = " | ".join(parts_clean[m_sc_idx + 2:])
+                        ht, co = _extract_ht_and_corners(tail_join)
+                        _add(h_cand, a_cand, hg, ag, ht, co)
                         continue
-                    if m_sc_idx == 1 and len(parts) >= 5 and re.match(r"^\d{1,2}-\d{1,2}$", parts[2]):
-                        _add(parts[0], parts[4], hg, ag, parts[2], parts[3] if re.match(r"^\d{1,2}-\d{1,2}$", parts[3]) else "")
+                    if m_sc_idx == 1 and len(parts_clean) >= 5 and re.match(r"^\d{1,2}\s*-\s*\d{1,2}$", parts_clean[2]):
+                        ht_v = re.sub(r"\s+", "", parts_clean[2])
+                        co_v = re.sub(r"\s+", "", parts_clean[3]) if re.match(r"^\d{1,2}\s*-\s*\d{1,2}$", parts_clean[3]) else ""
+                        _add(parts_clean[0], parts_clean[4], hg, ag, ht_v, co_v)
                         continue
 
         # Bỏ tiền tố giờ & FT ở dòng đơn trước khi match
@@ -3490,49 +3813,128 @@ def parse_aiscore_web_finished_text(raw_text):
         m_vs = re.match(r"^(.+?)\s+(?:vs\.?|v\.?)\s+(.+?)\s+(\d{1,2})\s*[-:]\s*(\d{1,2})(.*)$", ln_clean, re.I)
         if m_vs:
             tail = m_vs.group(5) or ""
-            m_ht = re.search(r"HT\s*(\d{1,2}\s*[-:]\s*\d{1,2})", tail, re.I)
-            ht = m_ht.group(1).replace(" ", "").replace(":", "-") if m_ht else ""
-            m_co = re.search(r"(?:Góc|Corner[s]?)\s*(\d{1,2}\s*[-:]\s*\d{1,2})", tail, re.I)
-            co = m_co.group(1).replace(" ", "").replace(":", "-") if m_co else ""
+            ht, co = _extract_ht_and_corners(tail)
+            if not co:
+                m_co = re.search(r"(?:Góc|Corner[s]?)\s*(\d{1,2}\s*[-:]\s*\d{1,2})", tail, re.I)
+                co = re.sub(r"\s+", "", m_co.group(1)).replace(":", "-") if m_co else ""
             _add(m_vs.group(1), m_vs.group(2), int(m_vs.group(3)), int(m_vs.group(4)), ht, co)
             continue
 
-        # Dạng 1b: "Bengaluru U21 3-1 FC Madras U21 HT 2-1 3-2 [odds: 2.5/3 1.83 1.98 -0.5/1]"
+        # Dạng 1b: "Bengaluru U21 3-1 FC Madras U21 HT 2-1 3-2" hoặc "Fulham 1 - 2 Brighton & Hove Albion HT 0-1 4 - 6"
         m_mid = re.match(
-            r"^([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,55}?)\s+(\d{1,2})\s*[-:]\s*(\d{1,2})\s+([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,55}?)(?:\s+HT\s*(\d{1,2}-\d{1,2}))?(?:\s+(?:Góc|Corner[s]?)?\s*(\d{1,2}-\d{1,2}))?(?:\s+[+-]?\d+(?:[.,/]\d+)*)*\s*$",
+            rf"^([{_TEAM_CHAR}]{{3,65}}?)\s+(\d{{1,2}})\s*[-:]\s*(\d{{1,2}})\s+([{_TEAM_CHAR}]{{3,65}}?)(?:\s+[1-4])?(?:\s+HT\s*(\d{{1,2}}\s*-\s*\d{{1,2}}))?(?:\s+(?:Góc|Corner[s]?)?\s*(\d{{1,2}}\s*-\s*\d{{1,2}}))?(?:\s+[+-]?\d+(?:[.,/]\d+)*)*\s*$",
             ln_clean, re.I,
         )
         if m_mid:
-            _add(m_mid.group(1), m_mid.group(4), int(m_mid.group(2)), int(m_mid.group(3)), m_mid.group(5) or "", m_mid.group(6) or "")
+            ht_v = re.sub(r"\s+", "", m_mid.group(5) or "")
+            co_v = re.sub(r"\s+", "", m_mid.group(6) or "")
+            _add(m_mid.group(1), m_mid.group(4), int(m_mid.group(2)), int(m_mid.group(3)), ht_v, co_v)
 
     # Dạng 2: Raw copy-paste nhiều dòng từ giao diện tab Finished của aiscore.com
-    # Hỗ trợ cả dòng thẻ đỏ đứng riêng ("1".."4" không kề dấu "-"), tên đội dài ngắt 2 dòng và "HT\n1-0"
+    # Hỗ trợ mốc "FT" riêng dòng hoặc "3:30 PM | FT | ...", tên đội xuống 2 dòng, tỷ số/góc tách 3 ô "0 | - | 0"
+    _ft_hdr_re = re.compile(r"^(?:\d{1,2}:\d{2}\s*(?:AM|PM)?\s*(?:\|\s*)?)?(?:FT|AET|AP|HẾT GIỜ|KẾT THÚC)(?:\s*\|\s*(.*))?$", re.I)
+    _next_match_re = re.compile(r"^(?:\d{1,2}:\d{2}\s*(?:AM|PM)?(?:\s*\|.*)?$|(?:FT|AET|AP|HẾT GIỜ|KẾT THÚC)(?:\s*\|.*)?$)", re.I)
+    _league_hdr_re = re.compile(r"^[A-Za-z][A-Za-z\s\.\-]{2,28}:\s+.+")
+
     for i, ln in enumerate(lines):
-        if ln.upper() not in ("FT", "AET", "AP", "HẾT GIỜ", "KẾT THÚC"):
+        m_hdr = _ft_hdr_re.match(ln.strip())
+        if not m_hdr:
             continue
-        win_slice = lines[i + 1: min(len(lines), i + 16)]
-        raw_win = []
-        for j, w in enumerate(win_slice):
-            ws = w.strip()
-            if re.match(r"^[1-4]$", ws):
-                prev_s = win_slice[j - 1].strip() if j > 0 else ""
-                next_s = win_slice[j + 1].strip() if j + 1 < len(win_slice) else ""
-                if prev_s != "-" and next_s != "-":
+        seed = (m_hdr.group(1) or "").strip()
+        win_slice = [seed] if seed else []
+        for nxt in lines[i + 1: min(len(lines), i + 21)]:
+            ns = nxt.strip()
+            if win_slice and (_next_match_re.match(ns) or _league_hdr_re.match(ns)):
+                break
+            win_slice.append(ns)
+        if not win_slice:
+            continue
+        raw_toks = []
+        for w in win_slice:
+            for p in w.split("|"):
+                ps = p.strip()
+                if ps:
+                    raw_toks.append(ps)
+        toks = _collapse_score_triplets(raw_toks)
+        toks = [t for t in toks if not re.match(r"^[1-4]$", t)]
+        # Tìm vị trí tỷ số đầu tiên (không đứng ngay sau HT)
+        sc_idx = None
+        for k, t in enumerate(toks):
+            if re.match(r"^\d{1,2}-\d{1,2}$", t):
+                prev_t = toks[k - 1].upper() if k > 0 else ""
+                if prev_t == "HT":
                     continue
-            raw_win.append(w)
-        joined = " | ".join(raw_win)
-        # Ưu tiên dạng "Home | 3 | - | 1 | Away" trước để tránh dính nhầm "HT | 2-0 | 6-4"
-        m_sc = re.search(r"([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50}?)\s*\|\s*(\d{1,2})\s*\|\s*-\s*\|\s*(\d{1,2})\s*\|\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50})", joined)
-        if not m_sc:
-            m_sc = re.search(r"([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50}?)\s*\|\s*(\d{1,2})\s*-\s*(\d{1,2})\s*\|\s*([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\.\'\(\)\-\s]{2,50})", joined)
-        if m_sc:
-            m_ht = re.search(r"HT(?:\s*\|\s*|\s+)(\d{1,2}\s*-\s*\d{1,2})", joined, re.I)
-            ht = m_ht.group(1).replace(" ", "") if m_ht else ""
-            after_ht = joined[m_ht.end():] if m_ht else ""
-            m_co = re.search(r"\b(\d{1,2}-\d{1,2})\b", after_ht) if after_ht else None
-            _add(m_sc.group(1), m_sc.group(4), int(m_sc.group(2)), int(m_sc.group(3)), ht, m_co.group(1) if m_co else "")
+                if k >= 1:
+                    sc_idx = k
+                    break
+        if sc_idx is None:
+            continue
+        hg, ag = map(int, toks[sc_idx].split("-"))
+        home_toks = []
+        for ht_tok in toks[:sc_idx]:
+            if re.match(r"^(?:\d{1,2}:\d{2}\s*(?:AM|PM)?|FT|AET|AP|HẾT GIỜ|KẾT THÚC)$", ht_tok, re.I):
+                continue
+            home_toks.append(ht_tok)
+        home_cand = " ".join(home_toks).strip()
+
+        away_toks = []
+        tail_start = sc_idx + 1
+        for k in range(sc_idx + 1, len(toks)):
+            tk = toks[k]
+            if re.match(r"^HT\b", tk, re.I) or re.match(r"^\d{1,2}-\d{1,2}$", tk) or re.match(r"^[+-]?\d+(?:[.,/]\d+)*$", tk):
+                tail_start = k
+                break
+            if not away_toks:
+                if _is_valid_team_name(tk):
+                    away_toks.append(tk)
+                    tail_start = k + 1
+                else:
+                    tail_start = k
+                    break
+            elif len(away_toks) < 3 and (_AWAY_CONT_RE.match(tk) or (len(" ".join(away_toks)) <= 12 and _is_valid_team_name(tk))):
+                away_toks.append(tk)
+                tail_start = k + 1
+            else:
+                tail_start = k
+                break
+        away_cand = " ".join(away_toks).strip()
+        if home_cand and away_cand:
+            tail_joined = " | ".join(toks[tail_start:])
+            ht_v, co_v = _extract_ht_and_corners(tail_joined)
+            _add(home_cand, away_cand, hg, ag, ht_v, co_v)
 
     return results
+
+
+def _is_finished_match_status(status_str):
+    """Chỉ chấp nhận nhãn trạng thái đã kết thúc rõ ràng; chặn mọi trận LIVE (số phút, HT, nghỉ giữa hiệp) hoặc chưa đá."""
+    s = str(status_str or "").strip()
+    if not s:
+        return False
+    # Chặn số phút đang đá ("16", "26", "45+1", "78'") hoặc giờ đá ("15:30")
+    if re.match(r"^\d{1,3}(?:\+\d+)?'?$", s) or re.match(r"^\d{1,2}:\d{2}$", s):
+        return False
+    s_norm = re.sub(r"\s+", " ", s.upper()).strip(" .:-|,;")
+    # Chặn từ khóa không phải kết thúc (ưu tiên chặn trước; "AET" được phép, chỉ "ET" đơn lẻ bị chặn)
+    bad_tokens = (
+        "HT", "HALF", "NGHỈ", "NGHI", "H1", "H2", "LIVE",
+        "ĐANG", "DANG", "CHƯA", "CHUA", "HOÃN", "HOAN",
+        "HỦY", "HUY", "POSTP", "CANC", "ABAN", "SUSP",
+        "DELAY", "INT",
+    )
+    if s_norm == "ET" or any(tok in s_norm for tok in bad_tokens):
+        return False
+    exact_ft = {
+        "FT", "AET", "AP", "PEN",
+        "HẾT GIỜ", "HET GIO", "KẾT THÚC", "KET THUC",
+        "SAU HIỆP PHỤ", "SAU HIEP PHU",
+        "ENDED", "FINISHED", "FULL TIME", "FULL-TIME",
+        "AFTER ET", "AFTER PEN",
+    }
+    if s_norm in exact_ft:
+        return True
+    prefix_ft = ("FT ", "FT/", "AET ", "AP ", "HẾT GIỜ", "HET GIO", "KẾT THÚC", "KET THUC", "SAU HIỆP PHỤ", "SAU HIEP PHU")
+    return s_norm.startswith(prefix_ft)
 
 
 def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", api_key=""):
@@ -3579,13 +3981,20 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
         return {"ok": False, "error": f"Không mở được ảnh: {ex}"}
 
     prompt = (
-        "Bạn là bộ trích xuất dữ liệu bóng đá chính xác từ ảnh chụp tab Finished của trang web aiscore.com.\n"
-        "Hãy liệt kê TẤT CẢ các trận bóng đá đã kết thúc (FT / AET / AP) nhìn thấy trong ảnh.\n"
+        "Bạn là bộ trích xuất dữ liệu bóng đá chính xác từ ảnh chụp AiScore (tab Finished trên web HOẶC tab THÍCH / Tất cả trận trên app điện thoại).\n"
+        "CHỈ liệt kê các trận bóng đá ĐÃ KẾT THÚC thực sự (FT / AET / AP / Hết giờ) nhìn thấy trong ảnh.\n"
         "Trả về DUY NHẤT 1 JSON array, mỗi phần tử có đúng cấu trúc:\n"
-        "{\"home\":\"Tên đội nhà\",\"away\":\"Tên đội khách\",\"hg\":3,\"ag\":1,\"ht\":\"1-1\",\"corners\":\"11-4\"}\n"
-        "Quy tắc BẮT BUỘC:\n"
+        "{\"home\":\"Tên đội nhà\",\"away\":\"Tên đội khách\",\"hg\":0,\"ag\":1,\"ht\":\"\",\"corners\":\"\",\"status\":\"Hết giờ\"}\n"
+        "QUY TẮC LỌC NGHIÊM NGẶT (BẮT BUỘC):\n"
+        "- 'status': ghi đúng nhãn trạng thái ở cột trái của trận đó (ví dụ 'Hết giờ', 'FT', 'AET', 'AP', 'Sau hiệp phụ', 'Pen', 'Kết thúc').\n"
+        "- CHỈ lấy trận có chữ trạng thái ĐÃ KẾT THÚC rõ ràng ở cột trái ('Hết giờ', 'FT', 'AET', 'AP', 'Sau hiệp phụ', 'Pen', 'Kết thúc') VÀ tỷ số hiển thị màu đen/trắng/xám (KHÔNG phải màu đỏ).\n"
+        "- TUYỆT ĐỐI BỎ QUA mọi trận ĐANG DIỄN RA (Live) hoặc CHƯA ĐÁ:\n"
+        "  * Cột trái hiện số phút màu đỏ (vd '16', '26', '45+1', \"78'\"), hoặc 'HT', 'Nghỉ giữa hiệp', 'Live', 'Đang diễn ra', 'Hoãn', 'Hủy', 'Postp', 'Canc'.\n"
+        "  * Tỷ số hiển thị màu ĐỎ hoặc có biểu tượng nút Play / Video trực tiếp màu xanh dương bên cạnh tỷ số.\n"
+        "  * Trận chưa đá (chỉ hiện giờ đá như '15:30', '19:00' mà KHÔNG có chữ 'Hết giờ'/'FT', hoặc tỷ số '-').\n"
+        "- Nếu ảnh không có trận nào đã kết thúc thực sự, trả về [].\n"
         "- Chỉ lấy số bàn thắng FT (tỷ số chính to, đậm), KHÔNG lấy odds hay số lượt xem.\n"
-        "- Bỏ số thẻ đỏ nhỏ dính cạnh tên đội (ví dụ '[1] Al-Adalah' -> 'Al-Adalah', '[1] Tre Phu Dong U19' -> 'Tre Phu Dong U19').\n"
+        "- Bỏ số thứ hạng trong ngoặc vuông [10], [2], [3], [11] hoặc số thẻ đỏ nhỏ dính cạnh tên đội (ví dụ 'Malut United[10]' -> 'Malut United', '[1] Al-Adalah' -> 'Al-Adalah').\n"
         "- Giữ nguyên ký hiệu đội trẻ/nữ/dự bị (U19, U21, U22, U23, Women, W, B, II, C, Reserves).\n"
         "- 'ht': đọc từ mục 'HT x-y' (để '' nếu không thấy).\n"
         "- 'corners': đọc từ biểu tượng cờ phạt góc 'x-y' (để '' nếu không thấy hoặc hiển thị '-')."
@@ -3669,11 +4078,18 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
 
     matches = []
     lines_out = []
+    skipped_live = 0
     for it in items:
         if not isinstance(it, dict):
             continue
-        h = _clean_web_team_name(it.get("home") or "")
-        a = _clean_web_team_name(it.get("away") or "")
+        st_val = str(it.get("status") or "").strip()
+        if not _is_finished_match_status(st_val):
+            skipped_live += 1
+            continue
+        raw_h = re.sub(r"\s*\[\d+\]\s*", " ", str(it.get("home") or "")).strip()
+        raw_a = re.sub(r"\s*\[\d+\]\s*", " ", str(it.get("away") or "")).strip()
+        h = _clean_web_team_name(raw_h)
+        a = _clean_web_team_name(raw_a)
         if not _is_valid_team_name(h) or not _is_valid_team_name(a) or h.lower() == a.lower():
             continue
         try:
@@ -3697,7 +4113,7 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
             ln += f" {co_s}"
         lines_out.append(ln)
 
-    return {"ok": True, "model": used_model, "tier": "free" if used_free else "paid", "count": len(matches), "matches": matches, "lines": lines_out}
+    return {"ok": True, "model": used_model, "tier": "free" if used_free else "paid", "count": len(matches), "skipped_live": skipped_live, "matches": matches, "lines": lines_out}
 
 
 def list_open_predictions(limit=80):
@@ -3707,15 +4123,22 @@ def list_open_predictions(limit=80):
         conn = _get_db_conn()
         try:
             rows = conn.execute(
-                """SELECT pred_id, match_date, giai_dau, tran_dau, home_team, away_team,
-                          keo_chinh, ty_le_odds, diem_tin_cay, stake_units, action, status
+                """SELECT pred_id, match_date, created_at, giai_dau, tran_dau, home_team, away_team,
+                          keo_chinh, ty_le_odds, diem_tin_cay, stake_units, action, status,
+                          model_used, thinking_level
                    FROM bot_predictions
                    WHERE status IN ('PENDING', 'WATCH_LIVE')
                    ORDER BY CASE status WHEN 'PENDING' THEN 0 ELSE 1 END, match_date DESC, pred_id DESC
                    LIMIT ?""",
                 (int(limit),),
             ).fetchall()
-            return [dict(r) for r in rows]
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["model_used"] = _resolve_row_model_label(d)
+                d["thinking_level"] = _resolve_row_thinking_level(d)
+                out.append(d)
+            return out
         finally:
             conn.close()
 
@@ -3957,7 +4380,7 @@ def match_and_grade_aiscore_web_text(raw_text, apply_changes=False, push_to_shee
         "ok": True,
         "applied": bool(apply_changes),
         "parsed_count": len(parsed),
-        "parsed_sample": [f"{p['home']} {p['score_ft']} {p['away']}" for p in parsed[:8]],
+        "parsed_sample": [f"{p['home']} {p['score_ft']} {p['away']}" for p in parsed[:15]],
         "matched_count": len(matched),
         "matched": matched,
         "sheet_note": sheet_note,
@@ -3985,16 +4408,64 @@ def _team_tag(name):
     return (is_w, is_r, is_u, squad_tier)
 
 
+_MATCH_GENERIC_TOKENS = {
+    "city", "town", "united", "sport", "athletic", "wanderers", "rovers",
+    "warriors", "county", "albion", "university", "college", "police",
+    "team", "youth", "academy", "js", "real", "inter", "saint",
+}
+
+
+def _core_tokens(norm_s):
+    return {t for t in str(norm_s or "").split() if t and t not in _MATCH_GENERIC_TOKENS}
+
+
+def _parse_ymd_date(val):
+    s = str(val or "").strip()[:10].replace("-", "")
+    if re.match(r"^\d{8}$", s):
+        try:
+            return datetime.strptime(s, "%Y%m%d").date()
+        except Exception:
+            return None
+    return None
+
+
+def _dates_within_days(d1, d2, max_days=1):
+    dt1 = _parse_ymd_date(d1)
+    dt2 = _parse_ymd_date(d2)
+    if not dt1 or not dt2:
+        return True
+    return abs((dt1 - dt2).days) <= max_days
+
+
 def _norm_for_match(name):
     s = normalize_team_name(canonicalize_team_name(name))
     if not s:
         return ""
     s = s.replace("viet nam", "vietnam").replace("'", "").replace("’", "")
     s = re.sub(r"\b(doi du bi|khu bao ton|bao hiem|reserves|reserve|women|woman|nu|w|femenino|feminin|frauen|femminile|u\s*-?\s*(?:1[6-9]|2[0-3]))\b", " ", s)
+    # Chuẩn hóa từ dịch máy Việt <-> Anh phổ biến (thứ tự dài trước ngắn)
+    for pat, rep in (
+        (r"\bthanh pho\b", "city"),
+        (r"\bthi tran\b", "town"),
+        (r"\bbong da\b", " "),
+        (r"\btro treu\b", "ironi"),
+        (r"\bcong an\b", "police"),
+        (r"\bcao dang\b", "university"),
+        (r"\bdai hoc\b", "university"),
+        (r"\bthe thao tre\b", "js"),
+        (r"\bthe thao\b", "sport"),
+        (r"\bdoan ket\b", "united"),
+        (r"\bthong nhat\b", "united"),
+        (r"\butd\b", "united"),
+        (r"\bwand\b", "wanderers"),
+        (r"\bath\b", "athletic"),
+        (r"\bsporting\b", "sport"),
+    ):
+        s = re.sub(pat, rep, s)
     return " ".join(s.split()).strip()
 
 
-def _match_finished_result(home_team, away_team, finished_list):
+def _match_finished_result(home_team, away_team, finished_list, expected_date=""):
     nh = _norm_for_match(home_team)
     na = _norm_for_match(away_team)
     if not nh or not na:
@@ -4010,21 +4481,30 @@ def _match_finished_result(home_team, away_team, finished_list):
         ac, bc = a.replace(" ", ""), b.replace(" ", "")
         if ac == bc:
             return 0.98
+        base = 0.0
         if len(a) >= 4 and len(b) >= 4 and (a in b or b in a):
-            return 0.88
-        if len(ac) >= 4 and len(bc) >= 4 and (ac in bc or bc in ac):
-            return 0.86
-        tok_a, tok_b = set(a.split()), set(b.split())
-        jac = (len(tok_a & tok_b) / len(tok_a | tok_b)) if (tok_a and tok_b) else 0.0
-        seq = difflib.SequenceMatcher(None, ac, bc).ratio()
-        # Giữ an toàn: chỉ tin SequenceMatcher cao khi >= 0.78
-        if seq >= 0.78:
-            return max(jac, seq)
-        return jac
+            base = 0.88
+        elif len(ac) >= 4 and len(bc) >= 4 and (ac in bc or bc in ac):
+            base = 0.86
+        else:
+            tok_a, tok_b = set(a.split()), set(b.split())
+            jac = (len(tok_a & tok_b) / len(tok_a | tok_b)) if (tok_a and tok_b) else 0.0
+            seq = difflib.SequenceMatcher(None, ac, bc).ratio()
+            # Giữ an toàn: chỉ tin SequenceMatcher cao khi >= 0.78
+            base = max(jac, seq) if seq >= 0.78 else jac
+        core_a, core_b = _core_tokens(a), _core_tokens(b)
+        if core_a and core_b:
+            ca, cb = " ".join(sorted(core_a)), " ".join(sorted(core_b))
+            if core_a == core_b and len(ca) >= 4:
+                base = max(base, 0.90)
+            elif len(ca) >= 5 and len(cb) >= 5 and (core_a.issubset(core_b) or core_b.issubset(core_a)):
+                base = max(base, 0.80)
+        return base
 
     best = None
     best_sc = 0.0
     best_swapped = False
+    norm_items = []
     for item in finished_list:
         raw_h = item.get("home") or item.get("norm_home") or ""
         raw_a = item.get("away") or item.get("norm_away") or ""
@@ -4032,6 +4512,7 @@ def _match_finished_result(home_team, away_team, finished_list):
         ia = _norm_for_match(raw_a)
         ith = _team_tag(raw_h)
         ita = _team_tag(raw_a)
+        norm_items.append((item, ih, ia, ith, ita))
 
         # Khớp thuận chiều Home-Away
         if ith == th and ita == ta:
@@ -4054,6 +4535,42 @@ def _match_finished_result(home_team, away_team, finished_list):
                     best_sc = sc
                     best = item
                     best_swapped = True
+
+    # Single-Side Unique Anchor Fallback: chỉ chạy khi khớp 2 đội chưa ra kết quả
+    if not best:
+        date_items = [
+            row for row in norm_items
+            if (not expected_date or _dates_within_days(expected_date, row[0].get("date", ""), max_days=1))
+        ]
+        core_nh = " ".join(sorted(_core_tokens(nh)))
+        core_na = " ".join(sorted(_core_tokens(na)))
+        home_ok = len(core_nh) >= 6 or len(nh.split()) >= 2
+        away_ok = len(core_na) >= 6 or len(na.split()) >= 2
+
+        home_hits = []
+        away_hits = []
+        for item, ih, ia, ith, ita in date_items:
+            if ith == th and ita == ta:
+                if home_ok and _sim(nh, ih) >= 0.90:
+                    home_hits.append(item)
+                if away_ok and _sim(na, ia) >= 0.90:
+                    away_hits.append(item)
+
+        anchor_cands = []
+        if len(home_hits) == 1:
+            # Đảm bảo không có trận nào khác (cùng hạng đội nhà & khoảng ngày) trùng đội nhà
+            all_h_cnt = sum(1 for _, ih, _, ith, _ in date_items if ith == th and _sim(nh, ih) >= 0.90)
+            if all_h_cnt == 1:
+                anchor_cands.append(home_hits[0])
+        if len(away_hits) == 1:
+            all_a_cnt = sum(1 for _, _, ia, _, ita in date_items if ita == ta and _sim(na, ia) >= 0.90)
+            if all_a_cnt == 1:
+                cand_a = away_hits[0]
+                if not any(c is cand_a for c in anchor_cands):
+                    anchor_cands.append(cand_a)
+        if len(anchor_cands) == 1:
+            best = anchor_cands[0]
+            best_swapped = False
 
     if not best:
         return None
@@ -4342,25 +4859,6 @@ def get_bot_performance_breakdown():
             return True
         return False
 
-    def _resolve_row_model_label(r):
-        mu = str(r.get("model_used") or "").strip()
-        if mu:
-            mu_clean = re.sub(r"\s*\(cũ\)\s*$", "", mu, flags=re.I).strip()
-            if mu_clean.lower() == "gemini-helium":
-                return "gemini-helium • Paid"
-            if mu_clean.lower() == "gemini-3.5-flash / flash-lite":
-                return "gemini-3.5-flash / flash-lite • Free"
-            return mu_clean
-        keo_l = str(r.get("keo_chinh") or "").strip().lower()
-        if keo_l.startswith("ưu tiên chủ nhà"):
-            return "Fallback tĩnh"
-        ca = str(r.get("created_at") or "").strip()
-        if ca >= "2026-12-24 20:25:12":
-            return "gemini-3.8-flash • Free"
-        if ca >= "2026-12-24 14:51:00":
-            return "gemini-helium • Paid"
-        return "gemini-3.5-flash / flash-lite • Free"
-
     tg_rows = [r for r in graded_rows if _is_tg_sent_row(r)]
 
     # Winrate & PnL tổng quan CHỈ tính các kèo thực tế (action='BET' và diem_tin_cay >= 8.0);
@@ -4483,7 +4981,16 @@ def get_bot_performance_breakdown():
             sb = _score_band_label(r.get("diem_tin_cay"))
             date_buckets.setdefault(d_key, []).append(r)
             date_sc_buckets.setdefault((d_key, sb), []).append(r)
-            m_key = _resolve_row_model_label(r)
+            m_lbl = _resolve_row_model_label(r)
+            tl_lbl = _resolve_row_thinking_level(r)
+            if m_lbl == "Fallback tĩnh":
+                m_key = m_lbl
+            elif tl_lbl == "Tắt (Lite)":
+                m_key = f"{m_lbl} [Lite]"
+            elif tl_lbl:
+                m_key = f"{m_lbl} [{tl_lbl}]"
+            else:
+                m_key = m_lbl
             model_buckets.setdefault(m_key, []).append(r)
             model_sc_buckets.setdefault((m_key, sb), []).append(r)
 
@@ -4609,7 +5116,7 @@ def grade_finished_predictions_and_accumulate_dna(push_to_sheet=True, send_teleg
     sheet_journal_rows = []
 
     for pred in pending_rows:
-        res_obj = _match_finished_result(pred["home_team"], pred["away_team"], finished_list)
+        res_obj = _match_finished_result(pred["home_team"], pred["away_team"], finished_list, expected_date=pred.get("match_date", ""))
         if not res_obj:
             continue
         outcome, pnl_u = grade_pick_outcome(

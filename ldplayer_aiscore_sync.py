@@ -75,6 +75,7 @@ LDPLAYER_COLUMNS = [
     "Thanh_Tich_5T",
     "BXH_Mini",
     "Chan_Thuong_Treo_Gio",
+    "Doi_Hinh",
     "San_Thoi_Tiet",
     "Giai_Doan_Ghi_Ban",
     "Xu_Huong_10T_Tong_Hop",
@@ -1886,6 +1887,7 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
     t06b = get_texts("06b_doi_hinh_duoi")
     t07 = get_texts("07_h2h_xu_huong")
     t07b = get_texts("07b_h2h_xu_huong_duoi")
+    t07c = get_texts("07c_h2h_xu_huong_them")
     t08 = get_texts("08_h2h_lich_su_1x2")
     t09 = get_texts("09_h2h_lich_su_keo")
     t10 = get_texts("10_doi_nha_lich_ngay")
@@ -1969,13 +1971,21 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
         chan_thuong = "Không có thông tin chấn thương"
     lineup_summary = _parse_lineups_summary([t06, t06b])
 
-    # Giai đoạn ghi bàn
+    # Lọc bỏ đồng hồ đếm ngược (VD: 00:40:14) lẫn vào San_Thoi_Tiet
+    if san_thoi_tiet:
+        san_parts = [
+            sp.strip() for sp in str(san_thoi_tiet).split("|")
+            if sp.strip() and not re.match(r"^\d{2}:\d{2}:\d{2}$", sp.strip())
+        ]
+        san_thoi_tiet = " | ".join(san_parts)
+
+    # Giai đoạn ghi bàn (bỏ chuỗi placeholder vô nghĩa để không tốn token nhiễu cho AI)
     gd_slice = _slice_between(t07 or t07b, ["Giai đoạn ghi điểm"], ["Xu hướng"])
     season_str = next((x.strip("()") for x in gd_slice if re.search(r"20\d{2}", x)), "")
-    giai_doan_ghi_ban = f"Biểu đồ giai đoạn ghi bàn ({season_str})" if season_str else ("Đã chụp biểu đồ giai đoạn ghi bàn" if (t07 or t07b) else "")
+    giai_doan_ghi_ban = f"Biểu đồ giai đoạn ghi bàn ({season_str})" if season_str else ""
 
-    # Xu hướng 10 trận + Góc + Thẻ (lấy từ chặng có đầy đủ dữ liệu nhất: 07b/08/09/07)
-    xu_huong_10t, xu_huong_goc, xu_huong_the = _parse_trends_from_texts([t07b, t08, t09, t07])
+    # Xu hướng 10 trận + Góc + Thẻ (lấy từ chặng có đầy đủ dữ liệu nhất: 07c/07b/08/09/07)
+    xu_huong_10t, xu_huong_goc, xu_huong_the = _parse_trends_from_texts([t07c, t07b, t08, t09, t07])
 
     # H2H & Thắng/Thua kèo Châu Á + Tài Xỉu
     h2h_xml = xml_by_stage.get("09_h2h_lich_su_keo", "") or xml_by_stage.get("08_h2h_lich_su_1x2", "")
@@ -2031,6 +2041,7 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
         "Thanh_Tich_5T": thanh_tich_5t,
         "BXH_Mini": bxh_mini,
         "Chan_Thuong_Treo_Gio": chan_thuong,
+        "Doi_Hinh": lineup_summary,
         "San_Thoi_Tiet": san_thoi_tiet,
         "Giai_Doan_Ghi_Ban": giai_doan_ghi_ban,
         "Xu_Huong_10T_Tong_Hop": xu_huong_10t,
@@ -2067,19 +2078,21 @@ GEMINI_OCR_MODELS = (
     "gemini-3.5-flash-lite",
 )
 GEMINI_ANALYSIS_FREE_MODELS = (
+    "gemini-3.5-flash",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
+    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-4-hydrogen",
 )
 GEMINI_PREVIEW_MODELS = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 )
-GEMINI_THINKING_LEVEL = "LOW"
+GEMINI_THINKING_LEVEL = ""  # Rỗng = Dynamic Thinking tự động của Google cho các model Free non-lite
+GEMINI_HELIUM_THINKING_LEVEL = ""  # Rỗng = Dynamic Thinking tự động của Google cho gemini-helium
 GEMINI_FLASH_THINKING_BUDGET = 512
-GEMINI_PREDICT_MAX_OUTPUT_TOKENS = 6144
+GEMINI_PREDICT_MAX_OUTPUT_TOKENS = 65536
 GEMINI_DAILY_FLASH_CALL_CAP = 30
 # Trần lượt gemini-3.5-flash theo thứ trong tuần (UTC+7): T2=30, T3-T5=20, T6=30, T7-CN=50
 GEMINI_WEEKDAY_FLASH_CAPS = {
@@ -2349,7 +2362,7 @@ def record_gemini_usage(model_name, usage_metadata=None, task="predict", service
             in_rate, cache_rate, out_rate = 0.25, 0.025, 1.50
         elif "lite" in m:
             in_rate, cache_rate, out_rate = 0.30, 0.03, 2.50
-        elif "helium" in m or "3.8-flash" in m:
+        elif "helium" in m or "hydrogen" in m or "3.8-flash" in m:
             in_rate, cache_rate, out_rate = 1.50, 0.075, 7.50
         else:
             in_rate, cache_rate, out_rate = 1.50, 0.15, 9.00
@@ -2660,7 +2673,7 @@ def _collect_match_row_from_xml(xml_str, now_hhmm, include_live=True, include_up
         status_check = f"{ts} {ls}".lower()
         if any(k in status_check for k in ("hết giờ", "ft", "hủy", "hoãn", "kết thúc")):
             continue
-        if require_odds and not _has_valid_preview_odd(m):
+        if require_odds and (not is_live) and (not _has_valid_preview_odd(m)):
             continue
         mins = None if is_live else _minutes_until_kickoff(ts, now_hhmm)
         out.append({
@@ -2815,12 +2828,23 @@ class LDPlayerAiScoreCollector:
         time.sleep(0.08)
         return xml_str
 
-    def _swipe_down(self, ratio=0.52):
+    def _swipe_down(self, ratio=0.52, fast=False):
         cx = int(self.width * 0.5)
-        y1 = int(self.height * 0.78)
-        y2 = int(self.height * (0.78 - ratio))
-        self.d.swipe(cx, y1, cx, max(160, y2), duration=0.22)
-        time.sleep(0.35)
+        if fast:
+            y1 = int(self.height * 0.84)
+            y2 = max(160, int(self.height * 0.12))
+            dur_ms = 180
+            wait_s = 0.22
+        else:
+            y1 = int(self.height * 0.78)
+            y2 = max(160, int(self.height * (0.78 - ratio)))
+            dur_ms = 220
+            wait_s = 0.30
+        try:
+            self.d.shell(f"input swipe {cx} {y1} {cx} {y2} {dur_ms}")
+        except Exception:
+            self.d.swipe(cx, y1, cx, y2, duration=dur_ms / 1000.0)
+        time.sleep(wait_s)
 
     def _swipe_tabs_horizontal(self, direction="left"):
         """Vuốt chính xác dọc theo thanh tab trên cùng (dù header đang mở rộng hay thu gọn)."""
@@ -2919,43 +2943,67 @@ class LDPlayerAiScoreCollector:
 
     def _expand_upcoming_group_if_needed(self, cur_xml=None):
         """Tìm đúng nút 'Hiển thị các trận đấu sắp diễn ra' (lấy tọa độ mới nhất từ XML để tránh lệch khi header đang trượt).
-        CHỈ bấm mở rộng khi chưa có trận sắp diễn ra nào hiển thị phía dưới nút (tránh bấm nhầm làm THU GỌN danh sách!).
+        CHỈ bấm mở rộng khi chưa có trận sắp diễn ra hợp lệ nào hiển thị phía dưới nút (tránh bấm nhầm làm THU GỌN danh sách!).
         """
+        def _find_btn(xml_text):
+            for n in parse_xml_nodes(xml_text, include_system=False):
+                txt_low = n["val"].lower()
+                if ("hiển thị" in txt_low and ("sắp" in txt_low or "trận" in txt_low) and "đã kết thúc" not in txt_low) or ("show" in txt_low and "upcoming" in txt_low):
+                    return n
+            return None
+
+        def _has_open_upcoming_below(xml_text, y_lim):
+            vis_matches = _parse_list_matches_from_xml(xml_text, live_only=False)
+            for m in vis_matches:
+                if m.get("is_live") or int(m.get("tap_y") or 0) <= int(y_lim):
+                    continue
+                ts = str(m.get("time_status") or "").strip()
+                if "(" in ts or any(k in ts.lower() for k in ("hết giờ", "ft", "hoãn", "hủy", "kết thúc")):
+                    continue
+                if re.match(r"^\d{1,2}:\d{2}$", ts):
+                    return True
+            return False
+
         try:
             xml_s = self.d.dump_hierarchy(compressed=False)
         except Exception:
             xml_s = cur_xml or ""
-        nodes = parse_xml_nodes(xml_s, include_system=False)
-        btn_node = None
-        for n in nodes:
-            txt_low = n["val"].lower()
-            if ("hiển thị" in txt_low and ("sắp" in txt_low or "trận" in txt_low) and "đã kết thúc" not in txt_low) or ("show" in txt_low and "upcoming" in txt_low):
-                btn_node = n
-                break
+        btn_node = _find_btn(xml_s)
         if btn_node is None:
             return False
-        # Nếu bên dưới nút đã có ít nhất 1 trận sắp diễn ra -> danh sách ĐANG MỞ sẵn, TUYỆT ĐỐI không bấm (sẽ bị thu gọn!)
-        vis_matches = _parse_list_matches_from_xml(xml_s, live_only=False)
-        if any((not m.get("is_live")) and int(m.get("tap_y") or 0) > int(btn_node["cy"]) for m in vis_matches):
+        if int(btn_node["cy"]) > int(self.height * 0.85):
+            self._swipe_down(0.25)
+            try:
+                xml_s = self.d.dump_hierarchy(compressed=False)
+            except Exception:
+                return False
+            btn_node = _find_btn(xml_s)
+            if btn_node is None:
+                return False
+        # Nếu bên dưới nút đã có ít nhất 1 trận sắp diễn ra hợp lệ -> danh sách ĐANG MỞ sẵn, TUYỆT ĐỐI không bấm (sẽ bị thu gọn!)
+        if _has_open_upcoming_below(xml_s, btn_node["cy"]):
             return False
         try:
-            self.d.click(btn_node["cx"], btn_node["cy"])
-            time.sleep(0.85)
-            return True
+            self.d.shell(f"input tap {btn_node['cx']} {btn_node['cy']}")
         except Exception:
-            return False
+            try:
+                self.d.click(btn_node["cx"], btn_node["cy"])
+            except Exception:
+                return False
+        time.sleep(0.90)
+        return True
 
-    def list_current_matches(self, max_swipes=45, include_live=True, include_upcoming=True, reset_app=True, window_hours=12):
-        """Đọc danh sách trận Đang diễn ra + Sắp diễn ra trong khung window_hours giờ tới (mặc định 12h, giờ VN UTC+7)."""
+    def list_current_matches(self, max_swipes=25, include_live=True, include_upcoming=True, reset_app=True, window_hours=2, max_seconds=None):
+        """Đọc danh sách trận Đang diễn ra hoặc Sắp diễn ra trong khung window_hours giờ tới (tối ưu RAM & dừng sớm)."""
+        import gc
         self.connect()
         if reset_app:
-            # Restart nhanh app AiScore để đảm bảo vị trí cuộn LUÔN về 0 (thấy đủ Live + 09:00 + 13:00 + 15:00) & xả RAM
+            # Restart nhanh app AiScore để đảm bảo vị trí cuộn LUÔN về 0 & xả RAM trước khi tải danh sách mới
             self.restart_aiscore_app(wait_after=4.0)
             for _ in range(12):
                 try:
                     wxml = self.d.dump_hierarchy(compressed=False)
                     if "tv_match_list_group" in wxml or "home_name" in wxml:
-                        # Chờ thêm 1.5s để banner/thanh lọc môn ổn định tọa độ (tránh trượt nút cy=1100 -> 1601)
                         time.sleep(1.5)
                         break
                 except Exception:
@@ -2966,72 +3014,162 @@ class LDPlayerAiScoreCollector:
         seen = {}
         ordered = []
         now_vn_hhmm = _now_vn("%H:%M")
-        max_window_mins = max(60, int(float(window_hours) * 60)) if (window_hours and float(window_hours) > 0) else None
+        only_live = bool(include_live and not include_upcoming)
+        only_upcoming = bool(include_upcoming and not include_live)
+        max_window_mins = (
+            max(60, int(float(window_hours) * 60))
+            if (include_upcoming and window_hours and float(window_hours) > 0)
+            else None
+        )
+        t_start = time.time()
+        time_limit = float(max_seconds) if max_seconds else None
+        steps_done = 0
+        live_skip_steps = 0
+        upcoming_steps = 0
         expanded_once = False
+        expand_attempts = 0
         has_upcoming = False
         last_sig = None
         same_sig_count = 0
-        for step in range(max_swipes + 1):
+        def _is_clean_upcoming_ts(ts_val):
+            s = str(ts_val or "").strip()
+            if not s or "(" in s:
+                return False
+            low = s.lower()
+            if any(k in low for k in ("hết giờ", "ft", "hoãn", "hủy", "kết thúc")):
+                return False
+            return bool(re.match(r"^\d{1,2}:\d{2}$", s))
+
+        while True:
+            if only_upcoming and not has_upcoming:
+                if live_skip_steps >= 40:
+                    break
+            elif upcoming_steps > max_swipes:
+                break
+            if time_limit is not None and steps_done > 0 and (time.time() - t_start) >= time_limit:
+                self.log_cb(f"Đạt giới hạn thời gian ({int(time_limit)}s) — trả về {len(ordered)} trận đã đọc để tránh đơ giả lập.")
+                break
+            steps_done += 1
             cur_xml = self.d.dump_hierarchy(compressed=False)
+            raw_vis = _parse_list_matches_from_xml(cur_xml, live_only=False)
+            raw_sig = tuple(vm["tran_dau"].strip().lower() for vm in raw_vis)
+            last_t = raw_vis[-1].get("time_status", "") if raw_vis else ""
+
+            if only_upcoming and not has_upcoming:
+                saw_up_marker = (
+                    "sắp diễn ra" in cur_xml.lower()
+                    or any((not vm.get("is_live")) and _is_clean_upcoming_ts(vm.get("time_status")) for vm in raw_vis)
+                )
+                if not saw_up_marker:
+                    self.log_cb(f"Đang lướt qua nhóm trận Live để tới nhóm Sắp diễn ra (bước {live_skip_steps + 1})...")
+                    if raw_sig and raw_sig == last_sig:
+                        same_sig_count += 1
+                        if same_sig_count >= 2:
+                            cur_xml = None
+                            break
+                    else:
+                        same_sig_count = 0
+                    last_sig = raw_sig
+                    cur_xml = None
+                    if steps_done % 15 == 0:
+                        gc.collect()
+                    self._swipe_down(0.72, fast=True)
+                    live_skip_steps += 1
+                    continue
+
+            hit_upcoming_section = False
+            if only_live:
+                hit_upcoming_section = (
+                    "sắp diễn ra" in cur_xml.lower()
+                    or any(not vm.get("is_live") for vm in raw_vis)
+                )
             rows = _collect_match_row_from_xml(
                 cur_xml,
                 now_vn_hhmm,
                 include_live=include_live,
                 include_upcoming=include_upcoming,
             )
-            cur_sig = tuple(r["key"] for r in rows)
             for r in rows:
                 if not r.get("is_live") and r.get("mins_until_kickoff") is not None:
                     raw_m = int(r["mins_until_kickoff"])
-                    fwd = raw_m if raw_m >= -15 else (raw_m + 1440)
-                    r["mins_until_kickoff"] = fwd
-                    has_upcoming = True
-                    if max_window_mins is not None and fwd > max_window_mins:
+                    if raw_m < -15:
                         continue
-                elif not r.get("is_live"):
+                    r["mins_until_kickoff"] = raw_m
+                    has_upcoming = True
+                    if max_window_mins is not None and raw_m > max_window_mins:
+                        continue
+                elif (not r.get("is_live")) and _is_clean_upcoming_ts(r.get("time_status")):
                     has_upcoming = True
                 k = r["key"]
                 if k and k not in seen:
                     seen[k] = True
                     ordered.append(r)
 
-            # Kiểm tra toàn bộ trận sắp đá trên màn hình (kể cả không có odds) xem đã vượt quá khung window_hours chưa
-            if max_window_mins is not None:
-                raw_vis = _parse_list_matches_from_xml(cur_xml, live_only=False)
-                screen_up_fwds = []
-                for vm in raw_vis:
-                    if vm.get("is_live"):
-                        continue
-                    mm = _minutes_until_kickoff(vm.get("time_status"), now_vn_hhmm)
-                    if mm is not None:
-                        screen_up_fwds.append(mm if mm >= -15 else (mm + 1440))
-                if screen_up_fwds and (
-                    min(screen_up_fwds) > max_window_mins
-                    or sum(1 for x in screen_up_fwds if x > max_window_mins) >= 3
-                ):
+            if only_live:
+                self.log_cb(f"Đang đọc trận Live: {len(ordered)} trận (bước {upcoming_steps + 1}/{max_swipes + 1})...")
+                if hit_upcoming_section:
+                    cur_xml = None
                     break
+            else:
+                self.log_cb(f"Đã đọc {len(ordered)} trận (tới {last_t or '...'}, bước {upcoming_steps + 1}/{max_swipes + 1})...")
+                if max_window_mins is not None:
+                    screen_up_fwds = []
+                    for vm in raw_vis:
+                        if vm.get("is_live") or not _is_clean_upcoming_ts(vm.get("time_status")):
+                            continue
+                        mm = _minutes_until_kickoff(vm.get("time_status"), now_vn_hhmm)
+                        if mm is not None and mm >= -15:
+                            screen_up_fwds.append(mm)
+                    if screen_up_fwds and (
+                        min(screen_up_fwds) > max_window_mins
+                        or sum(1 for x in screen_up_fwds if x > max_window_mins) >= 3
+                    ):
+                        cur_xml = None
+                        break
 
-            if step < max_swipes:
-                if (not has_upcoming) and (not expanded_once or step <= 2) and self._expand_upcoming_group_if_needed(cur_xml):
+            cur_xml_low = cur_xml.lower()
+            need_expand = (
+                include_upcoming
+                and expand_attempts < 3
+                and ("hiển thị các trận đấu sắp diễn ra" in cur_xml_low or "show upcoming" in cur_xml_low)
+            )
+            did_expand = False
+            if upcoming_steps < max_swipes and need_expand:
+                did_expand = self._expand_upcoming_group_if_needed(cur_xml)
+                if did_expand:
+                    expand_attempts += 1
+            cur_xml = None
+            if steps_done % 15 == 0:
+                gc.collect()
+            if steps_done % 35 == 0:
+                time.sleep(0.35)
+
+            if upcoming_steps < max_swipes:
+                if did_expand:
                     expanded_once = True
                     last_sig = None
                     same_sig_count = 0
-                    self._swipe_down(0.65)
+                    self._swipe_down(0.72)
                     continue
-                if cur_sig and cur_sig == last_sig and has_upcoming:
+                if raw_sig and raw_sig == last_sig and (only_live or has_upcoming):
                     same_sig_count += 1
                     if same_sig_count >= 2:
                         break
                 else:
                     same_sig_count = 0
-                last_sig = cur_sig
-                self._swipe_down(0.65)
-        # Sắp xếp chuẩn: trận Live lên đầu, tiếp theo là các trận sắp đá gần nhất trước (09:00 -> 13:00 -> 15:00 -> ...)
+                last_sig = raw_sig
+                self._swipe_down(0.72)
+            upcoming_steps += 1
+
+        if steps_done >= 25:
+            try:
+                self.d.shell(f"am send-trim-memory {AISCORE_PKG} MODERATE")
+            except Exception:
+                pass
+        # Sắp xếp chuẩn: trận Live lên đầu, tiếp theo là các trận sắp đá gần nhất trước
         ordered.sort(key=lambda r: (
             0 if r.get("is_live") else 1,
-            99999 if (r.get("mins_until_kickoff") is None) else (
-                r["mins_until_kickoff"] if r["mins_until_kickoff"] >= -15 else r["mins_until_kickoff"] + 1440
-            ),
+            99999 if (r.get("mins_until_kickoff") is None) else int(r["mins_until_kickoff"]),
         ))
         return ordered, now_vn_hhmm
 
@@ -3095,7 +3233,7 @@ class LDPlayerAiScoreCollector:
         added, total_cached, _ = save_finished_cache(collected)
         return added, total_cached, collected
 
-    def _ensure_aiscore_favorites(self, source_mode="favorites"):
+    def _ensure_aiscore_favorites(self, source_mode="favorites", skip_live_first=False):
         cur = self.d.app_current() or {}
         pkg = cur.get("package", "")
         if "score" not in pkg.lower():
@@ -3142,17 +3280,45 @@ class LDPlayerAiScoreCollector:
 
         if source_mode in ("live", "prematch_45m", "live_reset", "selected"):
             self._reset_live_tab_to_top()
-            if source_mode == "prematch_45m":
-                # Cuộn xuống tìm mục "Hiển thị các trận đấu sắp diễn ra" (sắp sẵn theo giờ từ hiện tại)
-                for _ in range(8):
+            if source_mode == "prematch_45m" or (source_mode == "selected" and skip_live_first):
+                # Cuộn nhanh vượt qua toàn bộ nhóm Live (có thể 50-120 trận giờ cao điểm) để tới mục "Hiển thị các trận đấu sắp diễn ra"
+                prev_sig = None
+                same_sig = 0
+                lbl = "Trước 45p" if source_mode == "prematch_45m" else "Tích chọn"
+                for sk in range(45):
                     cur_xml = self.d.dump_hierarchy(compressed=False)
-                    up_m, passed_w, _ = parse_upcoming_window_matches_from_xml(cur_xml, window_minutes=60)
-                    if up_m or passed_w:
-                        break
+                    if source_mode == "prematch_45m":
+                        up_m, passed_w, _ = parse_upcoming_window_matches_from_xml(cur_xml, window_minutes=60)
+                        if up_m or passed_w:
+                            break
+                    else:
+                        vis_cur = _parse_list_matches_from_xml(cur_xml, live_only=False)
+                        has_clean_up = any(
+                            (not vm.get("is_live"))
+                            and "(" not in str(vm.get("time_status") or "")
+                            and bool(re.match(r"^\d{1,2}:\d{2}$", str(vm.get("time_status") or "").strip()))
+                            for vm in vis_cur
+                        )
+                        if has_clean_up:
+                            break
                     if self._expand_upcoming_group_if_needed(cur_xml):
-                        self._swipe_down(0.65)
+                        self._swipe_down(0.60)
+                        prev_sig = None
+                        same_sig = 0
+                        if source_mode == "selected":
+                            break
                         continue
-                    self._swipe_down(0.65)
+                    cur_raw = _parse_list_matches_from_xml(cur_xml, live_only=False)
+                    cur_sig = tuple(vm["tran_dau"].strip().lower() for vm in cur_raw)
+                    if cur_sig and cur_sig == prev_sig:
+                        same_sig += 1
+                        if same_sig >= 2:
+                            break
+                    else:
+                        same_sig = 0
+                    prev_sig = cur_sig
+                    self.log_cb(f"[{lbl}] Đang lướt qua nhóm Live tới nhóm Sắp diễn ra (bước {sk + 1})...")
+                    self._swipe_down(0.72, fast=True)
         else:
             self._tap_text(["Thích", "Theo dõi", "Yêu thích", "Favorites", "Following"], timeout=1.5, wait_after=0.5)
 
@@ -3169,6 +3335,8 @@ class LDPlayerAiScoreCollector:
         prematch_window_min=45,
         skip_keys=None,
         only_keys=None,
+        max_swipes_override=None,
+        skip_live_first=False,
     ):
         cleanup_old_captures(max_age_hours=2)
         purge_all_png_captures()
@@ -3177,6 +3345,9 @@ class LDPlayerAiScoreCollector:
             re.sub(r"\s+", " ", str(k).strip().lower())
             for k in (only_keys or [])
             if str(k).strip()
+        } or None
+        target_norm_keys = {
+            nk for k in (target_keys or ()) for nk in (_norm_match_skip_key(k),) if nk
         } or None
         if source_mode in ("selected", "prematch_45m"):
             # Restart nhanh app AiScore để LUÔN bắt đầu từ đầu danh sách (Live -> sắp diễn ra gần nhất)
@@ -3190,7 +3361,7 @@ class LDPlayerAiScoreCollector:
                 except Exception:
                     pass
                 time.sleep(0.8)
-        self._ensure_aiscore_favorites(source_mode=source_mode)
+        self._ensure_aiscore_favorites(source_mode=source_mode, skip_live_first=skip_live_first)
         self.live_details_by_match = {}
 
         if target_keys:
@@ -3215,9 +3386,14 @@ class LDPlayerAiScoreCollector:
         state_lock = threading.Lock()
         os.makedirs(CAPTURES_DIR, exist_ok=True)
         no_move_swipes = 0
-        max_swipes = 60 if (source_mode == "selected") else (18 if source_mode == "prematch_45m" else (20 if seen_keys else 10))
+        max_swipes = (
+            max(10, min(180, int(max_swipes_override)))
+            if max_swipes_override
+            else (160 if (source_mode == "selected") else (45 if source_mode == "prematch_45m" else (20 if seen_keys else 10)))
+        )
         total_swipes = 0
         last_screen_sig = None
+        last_raw_sig = None
         captured_count = 0
         has_gemini = False  # Chế độ thuần XML siêu nhẹ: chỉ lưu số liệu XML đọc được, không chụp/lưu ảnh PNG
         only_live = source_mode in ("live", "favorites_live")
@@ -3266,7 +3442,7 @@ class LDPlayerAiScoreCollector:
             return row
 
         futures = []
-        expanded_for_selected = False
+        expand_attempts = 0
         has_upcoming_seen = False
         reset_cycles = 0
         mismatch_retries = {}
@@ -3290,6 +3466,8 @@ class LDPlayerAiScoreCollector:
                     )
                 if any(not m.get("is_live") for m in visible_matches):
                     has_upcoming_seen = True
+                raw_vis_all = _parse_list_matches_from_xml(list_xml, live_only=False)
+                raw_screen_sig = tuple(m["tran_dau"].strip().lower() for m in raw_vis_all)
                 screen_sig = tuple(m["tran_dau"].strip().lower() for m in visible_matches)
                 progressed = False
                 retry_fresh_screen = False
@@ -3300,9 +3478,9 @@ class LDPlayerAiScoreCollector:
                         break
                     key = re.sub(r"\s+", " ", m["tran_dau"].strip().lower())
                     norm_key = _norm_match_skip_key(key)
-                    if target_keys is not None and key not in target_keys:
+                    if target_keys is not None and key not in target_keys and (not (norm_key and target_norm_keys and norm_key in target_norm_keys)):
                         continue
-                    if target_keys is None and not _has_valid_preview_odd(m):
+                    if target_keys is None and (not m.get("is_live")) and (not _has_valid_preview_odd(m)):
                         continue
                     if key in seen_keys or (norm_key and norm_key in seen_norm_keys):
                         skipped_here += 1
@@ -3376,22 +3554,26 @@ class LDPlayerAiScoreCollector:
                         self.restart_aiscore_app(wait_after=4.0)
                         purge_all_png_captures()
                         if captured_count < max_matches and not self.stop_check():
-                            self._ensure_aiscore_favorites(source_mode=source_mode)
+                            self._ensure_aiscore_favorites(source_mode=source_mode, skip_live_first=skip_live_first)
                             reset_cycles += 1
                             if reset_cycles <= 5:
                                 total_swipes = 0
-                            expanded_for_selected = False
+                            expand_attempts = 0
                             has_upcoming_seen = False
                             last_screen_sig = None
+                            last_raw_sig = None
                             no_move_swipes = 0
                             if is_prematch_45m or source_mode == "selected":
-                                self._expand_upcoming_group_if_needed()
+                                if self._expand_upcoming_group_if_needed():
+                                    expand_attempts += 1
+                                    self._swipe_down(0.60)
                     # Luôn đọc lại danh sách tươi với tọa độ mới nhất trước khi bấm trận kế tiếp
                     break
 
                 if progressed or retry_fresh_screen:
                     no_move_swipes = 0
                     last_screen_sig = screen_sig
+                    last_raw_sig = raw_screen_sig
                     continue
 
                 if source_mode == "live" and hit_upcoming_divider:
@@ -3404,20 +3586,36 @@ class LDPlayerAiScoreCollector:
 
                 if skipped_here > 0:
                     self.log_cb(f"Đã bỏ qua {skipped_here} trận cũ trên màn hình, đang cuộn xuống tìm trận mới...")
-                if screen_sig == last_screen_sig or not visible_matches:
-                    no_move_swipes += 1
+                if is_prematch_45m or source_mode == "selected":
+                    if (raw_screen_sig and raw_screen_sig == last_raw_sig) or (not raw_screen_sig and not visible_matches):
+                        no_move_swipes += 1
+                    else:
+                        no_move_swipes = 0
                 else:
-                    no_move_swipes = 0
+                    if screen_sig == last_screen_sig or not visible_matches:
+                        no_move_swipes += 1
+                    else:
+                        no_move_swipes = 0
                 last_screen_sig = screen_sig
+                last_raw_sig = raw_screen_sig
 
                 if captured_count < max_matches and not self.stop_check() and no_move_swipes < 4:
-                    if source_mode == "selected" and not expanded_for_selected and not has_upcoming_seen:
+                    list_xml_low = list_xml.lower()
+                    if source_mode in ("selected", "prematch_45m") and expand_attempts < 3 and (
+                        "hiển thị các trận đấu sắp diễn ra" in list_xml_low
+                        or "show upcoming" in list_xml_low
+                    ):
                         if self._expand_upcoming_group_if_needed(list_xml):
-                            expanded_for_selected = True
+                            expand_attempts += 1
                             last_screen_sig = None
+                            last_raw_sig = None
                             no_move_swipes = 0
+                            self._swipe_down(0.60)
                             continue
-                    self._swipe_down(0.65 if source_mode == "selected" else 0.60)
+                    if (is_prematch_45m or (source_mode == "selected" and skip_live_first)) and not has_upcoming_seen:
+                        self._swipe_down(0.72, fast=True)
+                    else:
+                        self._swipe_down(0.65 if source_mode == "selected" else 0.60)
                     total_swipes += 1
 
             for fut in futures:
@@ -3464,14 +3662,25 @@ class LDPlayerAiScoreCollector:
                             self._swipe_down(0.28)
                             self._capture(match_dir, "06c_thong_ke_h1", xml_map, img_paths)
 
+        def _capture_odds_with_retry(stage_key, parser_fn):
+            x_cap = self._capture(match_dir, stage_key, xml_map, img_paths)
+            try:
+                parsed_val = parser_fn(parse_xml_texts(x_cap), is_live=is_live)
+            except Exception:
+                parsed_val = ""
+            if "→" not in str(parsed_val or ""):
+                time.sleep(0.6)
+                x_cap = self._capture(match_dir, stage_key, xml_map, img_paths)
+            return x_cap
+
         # Chặng 1: Tỷ lệ cá cược (1X2 / Kèo châu Á / Tổng bàn thắng / Tổng kèo phạt góc)
         if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"]):
             self._tap_text(["1 X 2", "1X2"], timeout=0.6)
-            self._capture(match_dir, "01_ty_le_1x2", xml_map, img_paths)
+            _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
             if self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=0.8):
-                self._capture(match_dir, "02_keo_chau_a", xml_map, img_paths)
+                _capture_odds_with_retry("02_keo_chau_a", _parse_ah_from_texts)
             if self._tap_text(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], timeout=0.8):
-                self._capture(match_dir, "03_tong_ban_thang", xml_map, img_paths)
+                _capture_odds_with_retry("03_tong_ban_thang", _parse_ou_from_texts)
             if self._tap_text(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], timeout=0.8):
                 self._capture(match_dir, "03b_tong_keo_phat_goc", xml_map, img_paths)
 
@@ -3517,7 +3726,11 @@ class LDPlayerAiScoreCollector:
                 self._capture(match_dir, "07_h2h_xu_huong", xml_map, img_paths)
             # Vuốt vừa đủ để lộ trọn khối Xu hướng 10T (Trên 2.5, BTTS, Thẻ, Phạt góc)
             self._swipe_down(0.52)
-            self._capture(match_dir, "07b_h2h_xu_huong_duoi", xml_map, img_paths)
+            x_tr = self._capture(match_dir, "07b_h2h_xu_huong_duoi", xml_map, img_paths)
+            tr_low = str(x_tr or "").lower()
+            if "phạt góc" not in tr_low and "thẻ" not in tr_low and "dấu chấm hiển thị" not in tr_low:
+                self._swipe_down(0.20)
+                self._capture(match_dir, "07c_h2h_xu_huong_them", xml_map, img_paths)
             self._swipe_down(0.45)
             if not fast_mode:
                 x8 = self._capture(match_dir, "08_h2h_lich_su_1x2", xml_map, img_paths)
