@@ -2253,10 +2253,10 @@ def build_ui_html():
         <div class="table-box" style="max-height:290px;">
           <table>
             <thead>
-              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Giải đấu</th><th>Kèo</th><th>Mô hình / Suy nghĩ</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
+              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Giải đấu</th><th>Kèo</th><th>Điểm</th><th>Mô hình / Suy nghĩ</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
             </thead>
             <tbody id="openPredsBody">
-              <tr><td colspan="11" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
+              <tr><td colspan="12" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
             </tbody>
           </table>
         </div>
@@ -3335,7 +3335,7 @@ function _renderOpenPredictions(rows) {{
   if (!tb) return;
   tb.innerHTML = '';
   if (!rows || !rows.length) {{
-    tb.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#86efac;padding:10px;">✅ Không còn trận nào đang mở!</td></tr>';
+    tb.innerHTML = '<tr><td colspan="12" style="text-align:center;color:#86efac;padding:10px;">✅ Không còn trận nào đang mở!</td></tr>';
     return;
   }}
   const _esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -3351,6 +3351,15 @@ function _renderOpenPredictions(rows) {{
     const isPend = r.status === 'PENDING';
     const mdl = r.model_used || '—';
     const tl = r.thinking_level || '—';
+    const sc = Number(r.diem_tin_cay);
+    const scTxt = (Number.isFinite(sc) && sc > 0) ? `${{sc.toFixed(1)}}/10` : '—';
+    const scStyle = (Number.isFinite(sc) && sc >= 8.5)
+      ? 'color:#4ade80;border-color:rgba(74,222,128,.45);background:rgba(74,222,128,.12);'
+      : (Number.isFinite(sc) && sc >= 8.0)
+        ? 'color:#38bdf8;border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.12);'
+        : (Number.isFinite(sc) && sc >= 7.5)
+          ? 'color:#fbbf24;border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.12);'
+          : 'color:#94a3b8;border-color:rgba(148,163,184,.35);background:rgba(148,163,184,.10);';
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td style="font-weight:700;color:${{isPend ? '#fbbf24' : '#94a3b8'}};">#${{r.pred_id}}</td>
@@ -3358,6 +3367,7 @@ function _renderOpenPredictions(rows) {{
       <td style="font-size:12px;"><b>${{_esc(r.tran_dau)}}</b></td>
       <td style="font-size:11.5px;color:#cbd5e1;">${{_esc(r.giai_dau || '—')}}</td>
       <td style="font-size:11.5px;color:#93c5fd;">${{_esc(r.keo_chinh)}}</td>
+      <td style="white-space:nowrap;"><span style="display:inline-block;padding:2px 7px;border-radius:999px;border:1px solid;font-size:11px;font-weight:700;${{scStyle}}">${{scTxt}}</span></td>
       <td style="white-space:nowrap;line-height:1.35;">
         <div style="font-size:11px;color:#d8b4fe;font-weight:600;">${{_esc(mdl)}}</div>
         <span style="display:inline-block;margin-top:2px;padding:1px 6px;border-radius:999px;border:1px solid;font-size:10px;font-weight:700;${{_tlStyle(tl)}}">${{_esc(tl)}}</span>
