@@ -2078,16 +2078,16 @@ def build_ui_html():
   <div id="globalJobBanner" class="global-job"></div>
 
   <div class="card step-panel" id="stepPanel2">
-    <h2>Thu thập Trận Sắp Đá (45p), Đang Diễn Ra &amp; Yêu Thích từ {device_name} → {DEFAULT_LIVE_SHEET}</h2>
-    <p>Mở app AiScore trên {device_name} → chọn quét <b>Trận sắp đá trong 45 phút tới</b> (tự động lấy đội hình, kèo mở/live, H2H &amp; đẩy sang Bot dự đoán), <b>Trực tiếp (Đang diễn ra)</b> vào khối <code>AISCORE_LIVE</code>, hoặc <b>Yêu thích</b> vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
+    <h2>Thu thập Trận Sắp Đá (35p), Đang Diễn Ra &amp; Yêu Thích từ {device_name} → {DEFAULT_LIVE_SHEET}</h2>
+    <p>Mở app AiScore trên {device_name} → chọn quét <b>Trận sắp đá trong 35 phút tới</b> (tự động lấy đội hình, kèo mở/live, H2H &amp; đẩy sang Bot dự đoán), <b>Trực tiếp (Đang diễn ra)</b> vào khối <code>AISCORE_LIVE</code>, hoặc <b>Yêu thích</b> vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
     <div class="row" style="margin-bottom:10px;">
       <button id="ldCollectBtn" onclick="startLdplayerCollect(false)">📱 Thu thập từ đầu</button>
       <button class="blue" id="ldResumeBtn" onclick="startLdplayerCollect(true)" disabled>▶️ Tiếp tục quét</button>
       <button class="danger" id="ldStopBtn" onclick="stopLdplayerCollect()" disabled>⏹️ Dừng quét</button>
       <button class="sec" onclick="copyLdplayerPrompt()">📋 Copy Dữ Kiện Hỏi AI</button>
-      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#cbd5e1;cursor:pointer;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:#0f172a;" title="Bật: auto 45p sẽ bỏ qua ngay từ bước mở/quét XML trên App Android với các trận bạn đã quét tay &amp; Bot đã chốt (tiết kiệm ~70-100s/trận + token AI). Tắt: auto 45p sẽ quét lại XML các trận bạn từng quét sớm.">
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#cbd5e1;cursor:pointer;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:#0f172a;" title="Bật: auto 35p sẽ bỏ qua ngay từ bước mở/quét XML trên App Android với các trận bạn đã quét tay &amp; Bot đã chốt (tiết kiệm ~35-45s/trận + token AI). Tắt: auto 35p sẽ quét lại XML các trận bạn từng quét sớm.">
         <input type="checkbox" id="botSkipScannedPrematch" checked onchange="saveBotConfig(true)" style="width:15px;height:15px;accent-color:#22c55e;cursor:pointer;" />
-        ⏭️ Bỏ qua quét XML trận đã quét/chốt (auto 45p)
+        ⏭️ Bỏ qua quét XML trận đã quét/chốt (auto 35p)
       </label>
     </div>
     <div id="ldStatus" class="status">Đang kiểm tra trạng thái {device_name}...</div>
@@ -2130,9 +2130,9 @@ def build_ui_html():
 
   <div class="card step-panel" id="stepPanel3">
     <h2>🤖 Bot Dự Đoán Bóng Đá League-DNA &amp; Tích Lũy ADN Tự Động</h2>
-    <p>Lưu trữ bền vững <b>Kho ADN Đội Bóng</b> (SQLite cục bộ + Google Sheet <code>League-DNA Tracker</code>), tự động quét toàn bộ trận trước 45 phút trên AiScore, chấm kèo tối ưu gửi <b>Telegram riêng (@bongdalocal_bot) 24/7</b>, và tự đối soát kết quả trận đã kết thúc để <b>tích lũy ADN 4 chiều</b> sau mỗi trận.</p>
+    <p>Lưu trữ bền vững <b>Kho ADN Đội Bóng</b> (SQLite cục bộ + Google Sheet <code>League-DNA Tracker</code>), tự động quét toàn bộ trận trước 35 phút trên AiScore, chấm kèo tối ưu gửi <b>Telegram riêng (@bongdalocal_bot) 24/7</b>, và tự đối soát kết quả trận đã kết thúc để <b>tích lũy ADN 4 chiều</b> sau mỗi trận.</p>
     <div class="row" style="margin-bottom:10px;">
-      <button id="botPrematchBtn" onclick="runPrematch45mNow()">⏰ Quét Trận Trước 45p &amp; Chốt Kèo Ngay</button>
+      <button id="botPrematchBtn" onclick="runPrematch45mNow()">⏰ Quét Trận Trước 35p &amp; Chốt Kèo Ngay</button>
       <button class="blue" id="botAnalyzeCollectedBtn" onclick="analyzeCollectedMatches(false)" disabled>🤖 Chốt Kèo Trận Đã Thu Thập</button>
       <button class="warn" id="botTgBtn" onclick="sendBotTelegram()" disabled>✈️ Gửi Lại TG</button>
       <button class="sec" onclick="copyBotReport()">📋 Copy Báo Cáo</button>
@@ -3836,7 +3836,7 @@ async function runPrematch45mNow() {{
       body: JSON.stringify({{ window_minutes: 35, max_matches: 8 }})
     }});
     const d = await r.json();
-    if (!d.ok) alert(d.error || 'Không thể chạy quét trước 45 phút');
+    if (!d.ok) alert(d.error || 'Không thể chạy quét trước 35 phút');
     await pollLdplayerJob();
     await pollBotStatus();
   }} finally {{
