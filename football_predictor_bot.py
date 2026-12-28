@@ -34,7 +34,9 @@ DNA_DB_FILE = os.path.join(BASE_DIR, "football_dna.db")
 DNA_CACHE_FILE = os.path.join(BASE_DIR, "dna_warehouse_cache.json")
 BOT_STATE_FILE = os.path.join(BASE_DIR, "football_bot_state.json")
 BOT_CONFIG_FILE = os.path.join(BASE_DIR, "football_bot_config.json")
+MODEL_AB_HISTORY_FILE = os.path.join(BASE_DIR, "model_ab_history.jsonl")
 _DB_LOCK = threading.Lock()
+_AB_LOG_LOCK = threading.Lock()
 
 ESPN_LEAGUE_SLUGS = [
     "eng.1", "eng.2", "eng.3", "eng.4", "eng.5", "eng.fa", "eng.league_cup",
@@ -745,6 +747,57 @@ def load_bot_state():
 def save_bot_state(state):
     with open(BOT_STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
+
+
+def append_model_ab_snapshot(state, res=None):
+    """Ghi nối tiếp lịch sử dự đoán từng mô hình vào model_ab_history.jsonl (không bao giờ ghi đè)."""
+    try:
+        st = state or {}
+        rs = res or {}
+        picks_compact = [
+            {
+                "tran_dau": p.get("tran_dau", ""),
+                "giai_dau": p.get("giai_dau", ""),
+                "keo_chinh": p.get("keo_chinh", ""),
+                "ty_le_odds": p.get("ty_le_odds", ""),
+                "diem_tin_cay": p.get("diem_tin_cay", 0),
+                "value_edge_pct": p.get("value_edge_pct", 0),
+                "action": p.get("action", ""),
+                "model_used": p.get("model_used", ""),
+                "thinking_level": p.get("thinking_level", ""),
+                "canh_bao_bay": str(p.get("canh_bao_bay") or "")[:300],
+            }
+            for p in (st.get("picks") or [])
+        ]
+        skipped_compact = [
+            {
+                "tran_dau": s.get("tran_dau", ""),
+                "ly_do": str(s.get("ly_do") or "")[:400],
+            }
+            for s in (st.get("skipped") or [])
+        ]
+        rec = {
+            "ts_vn": st.get("updated_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "source": st.get("source") or "",
+            "engine": st.get("engine") or rs.get("engine") or "",
+            "model_used": rs.get("model_used") or (picks_compact[0]["model_used"] if picks_compact else ""),
+            "thinking_level": rs.get("thinking_level") or (picks_compact[0]["thinking_level"] if picks_compact else ""),
+            "candidates_count": int(st.get("candidates_count") or 0),
+            "summary": str(st.get("summary") or "")[:500],
+            "picks": picks_compact,
+            "skipped": skipped_compact,
+        }
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        with _AB_LOG_LOCK:
+            if os.path.exists(MODEL_AB_HISTORY_FILE) and os.path.getsize(MODEL_AB_HISTORY_FILE) > 5 * 1024 * 1024:
+                with open(MODEL_AB_HISTORY_FILE, "r", encoding="utf-8", errors="ignore") as rf:
+                    tail_lines = rf.readlines()[-1000:]
+                with open(MODEL_AB_HISTORY_FILE, "w", encoding="utf-8") as wf:
+                    wf.writelines(tail_lines)
+            with open(MODEL_AB_HISTORY_FILE, "a", encoding="utf-8") as af:
+                af.write(line)
+    except Exception:
+        pass
 
 
 def prune_finished_bot_picks(state, finished_after_kickoff_min=125, now_vn=None):
@@ -2776,6 +2829,7 @@ def run_football_prediction(
             state["last_telegram_status"] = f"Chưa có kèo đạt chuẩn Telegram ({tg_rule_lbl}, đã lưu DB theo dõi)"
 
     save_bot_state(state)
+    append_model_ab_snapshot(state, res)
     # Lưu bền vững mọi lựa chọn của Bot vào SQLite `bot_predictions` để tự chấm điểm & tích lũy ADN sau trận
     try:
         record_bot_predictions(state.get("picks") or [], source=source, model_used=res.get("model_used", ""), thinking_level=res.get("thinking_level", ""))
