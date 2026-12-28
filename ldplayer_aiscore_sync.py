@@ -1603,6 +1603,71 @@ def _format_injuries_tokens(tokens):
     return " | ".join(pairs[:16])
 
 
+def _parse_injuries_by_team_from_xml(xml_strings, home_name="", away_name=""):
+    """Tách chính xác danh sách chấn thương/treo giò theo cột trái (Đội nhà) và cột phải (Đội khách) dựa vào tọa độ XML."""
+    header_markers = {
+        "chấn thương & treo giò",
+        "chấn thương hoặc treo giò",
+        "injuries & suspensions",
+        "injuries and suspensions",
+        "injuries",
+        "suspensions",
+    }
+    stop_markers = {
+        "BT", "Phạt đền", "Thông tin trận đấu", "Match info", "Đá hỏng phạt đền",
+        "Bảng xếp hạng", "Dự bị", "Substitutes", "Huấn luyện viên", "HLV", "Coach",
+    }
+    home_list = []
+    away_list = []
+    seen_home = set()
+    seen_away = set()
+
+    for x_str in (xml_strings or []):
+        if not x_str:
+            continue
+        nodes = parse_xml_nodes(x_str, include_system=False)
+        if not nodes:
+            continue
+        max_x = max((n["x2"] for n in nodes), default=540)
+        mid_x = max_x / 2.0
+        hdr = next((n for n in nodes if n["val"].strip().lower() in header_markers), None)
+        if not hdr:
+            continue
+        y_start = hdr["y2"]
+        y_end = min(
+            (n["y1"] for n in nodes if n["cy"] > y_start and n["val"].strip() in stop_markers),
+            default=999999,
+        )
+        left_nodes = sorted(
+            [n for n in nodes if y_start <= n["cy"] < y_end and n["cx"] < mid_x and n["val"].strip()],
+            key=lambda n: (n["cy"], n["x1"]),
+        )
+        right_nodes = sorted(
+            [n for n in nodes if y_start <= n["cy"] < y_end and n["cx"] >= mid_x and n["val"].strip()],
+            key=lambda n: (n["cy"], n["x1"]),
+        )
+        for tgt_list, tgt_seen, col_nodes in (
+            (home_list, seen_home, left_nodes),
+            (away_list, seen_away, right_nodes),
+        ):
+            formatted = _format_injuries_tokens([n["val"].strip() for n in col_nodes])
+            if not formatted:
+                continue
+            for item in [s.strip() for s in formatted.split(" | ") if s.strip()]:
+                k = item.lower()
+                if k not in tgt_seen:
+                    tgt_seen.add(k)
+                    tgt_list.append(item)
+
+    if not home_list and not away_list:
+        return ""
+    h_lbl = (home_name or "").strip() or "Đội nhà"
+    a_lbl = (away_name or "").strip() or "Đội khách"
+    h_txt = ", ".join(home_list) if home_list else "Không"
+    a_txt = ", ".join(away_list) if away_list else "Không"
+    return f"{h_lbl} ({len(home_list)}): {h_txt} || {a_lbl} ({len(away_list)}): {a_txt}"
+
+
 def _parse_lineups_summary(texts_list):
     """Bóc tách đội hình ra sân, sơ đồ & điểm cầu thủ nổi bật từ tab Đội hình (06_doi_hinh + 06b_doi_hinh_duoi)."""
     skip_words = {
@@ -1964,7 +2029,14 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
 
     t05_merged = list(t05) + [x for x in t05b if x not in t05]
     thanh_tich_5t, bxh_mini, chan_thuong, san_thoi_tiet = _parse_overview_sections(t04, t05_merged)
-    if not chan_thuong and t06:
+    inj_by_team = _parse_injuries_by_team_from_xml(
+        [xml_by_stage.get(k, "") for k in ("05_tong_quan_chan_thuong", "05b_tong_quan_thoi_tiet", "06_doi_hinh", "06b_doi_hinh_duoi")],
+        home_name=match_meta.get("home", ""),
+        away_name=match_meta.get("away", ""),
+    )
+    if inj_by_team:
+        chan_thuong = inj_by_team
+    elif not chan_thuong and t06:
         inj_06 = _slice_between(t06, ["Chấn thương & treo giò", "Chấn thương hoặc treo giò"], ["BT", "Phạt đền", "Thông tin trận đấu"])
         chan_thuong = _format_injuries_tokens(inj_06)
     if not chan_thuong:
