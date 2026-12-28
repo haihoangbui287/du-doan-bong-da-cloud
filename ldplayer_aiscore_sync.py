@@ -2976,7 +2976,7 @@ class LDPlayerAiScoreCollector:
     def _swipe_tabs_left(self):
         self._swipe_tabs_horizontal("left")
 
-    def _tap_top_tab(self, labels, wait_after=0.30, cached_xml=None, max_swipes=1):
+    def _tap_top_tab(self, labels, wait_after=0.30, cached_xml=None, max_swipes=1, swipe_dir="left"):
         """Bấm chính xác vào tab trên thanh tv_tab_fixed_title (XML-first & fast-fail khi không có tab Đội hình)."""
         if isinstance(labels, str):
             labels = [labels]
@@ -2993,7 +2993,7 @@ class LDPlayerAiScoreCollector:
             except Exception:
                 pass
             if attempt < max_swipes:
-                self._swipe_tabs_horizontal("left")
+                self._swipe_tabs_horizontal(swipe_dir)
         return False
 
     def _tap_text_fast_xml(self, labels, xml_str=None, wait_after=0.28):
@@ -3786,20 +3786,24 @@ class LDPlayerAiScoreCollector:
             return x_cap
 
         # Chặng 1: Tỷ lệ cá cược (1X2 / Kèo châu Á / Tổng bàn thắng / Tổng kèo phạt góc)
+        x_last = entry_xml
         if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], wait_after=0.30, cached_xml=entry_xml):
             x01 = _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
             if not _parse_1x2_from_texts(parse_xml_texts(x01), is_live=is_live):
                 if self._tap_text_fast_xml(["1 X 2", "1X2"], xml_str=x01, wait_after=0.22) or self._tap_text(["1 X 2", "1X2"], timeout=0.4, wait_after=0.22):
                     x01 = _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
+            x_last = x01
             x02 = x01
             if self._tap_text_fast_xml(["Kèo châu Á", "Châu Á", "Asian Handicap"], xml_str=x01, wait_after=0.26) or self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=0.4, wait_after=0.26):
                 x02 = _capture_odds_with_retry("02_keo_chau_a", _parse_ah_from_texts)
+                x_last = x02
             x03 = x02
             if self._tap_text_fast_xml(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], xml_str=x02, wait_after=0.26) or self._tap_text(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], timeout=0.4, wait_after=0.26):
                 x03 = _capture_odds_with_retry("03_tong_ban_thang", _parse_ou_from_texts)
+                x_last = x03
             if is_live or not fast_mode:
                 if self._tap_text_fast_xml(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], xml_str=x03, wait_after=0.26) or self._tap_text(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], timeout=0.4, wait_after=0.26):
-                    self._capture(match_dir, "03b_tong_keo_phat_goc", xml_map, img_paths)
+                    x_last = self._capture(match_dir, "03b_tong_keo_phat_goc", xml_map, img_paths)
 
         # Nếu chọn Quét Live Nhanh (chỉ lấy diễn biến + thống kê + kèo để vào lệnh Góc v2.0 tức thì)
         if live_quick:
@@ -3813,8 +3817,7 @@ class LDPlayerAiScoreCollector:
             return xml_map, img_paths
 
         # Chặng 2: Tổng quan (lấy Thanh_Tich_5T + BXH_Mini + Chấn thương & treo giò; bỏ 3 vòng cuộn thừa tìm thời tiết °C)
-        x_last = entry_xml
-        if self._tap_top_tab(["Tổng quan", "Overview"], wait_after=0.28, cached_xml=entry_xml):
+        if self._tap_top_tab(["Tổng quan", "Overview"], wait_after=0.28, cached_xml=x_last, max_swipes=1, swipe_dir="right"):
             if not fast_mode and "04_tong_quan_top" not in xml_map:
                 self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
             self._swipe_down(0.58)
@@ -3831,12 +3834,17 @@ class LDPlayerAiScoreCollector:
         if (not fast_mode or force_lineups) and self._tap_top_tab(["Đội hình", "Lineups"], wait_after=0.28, cached_xml=x_last, max_swipes=1):
             x_last = self._capture(match_dir, "06_doi_hinh", xml_map, img_paths)
             self._swipe_down(0.58)
-            self._capture(match_dir, "06b_doi_hinh_duoi", xml_map, img_paths)
+            x_last = self._capture(match_dir, "06b_doi_hinh_duoi", xml_map, img_paths)
 
         # Chặng 4: H2H -> H2H (Xu hướng 10T + Góc/Thẻ + Lịch sử đối kháng kèo 1x2|%)
         if self._tap_top_tab(["H2H"], wait_after=0.30, cached_xml=x_last, max_swipes=1):
             # Chờ dữ liệu H2H tải xong bằng kiểm tra XML 2 bước (nhanh hơn exists(timeout=1.1))
             x_h2h_top = self._dump_xml()
+            if "Giá trị thị trường" in x_h2h_top or ("tv_tab_fixed_title" not in x_h2h_top and "Sự nghiệp" in x_h2h_top):
+                self.d.press("back")
+                time.sleep(0.45)
+                if self._tap_top_tab(["H2H"], wait_after=0.30, cached_xml=None, max_swipes=1):
+                    x_h2h_top = self._dump_xml()
             if "Xu hướng" not in str(x_h2h_top or ""):
                 time.sleep(0.25)
                 x_h2h_top = self._dump_xml()
@@ -3857,6 +3865,7 @@ class LDPlayerAiScoreCollector:
                 x_h2h_k = x8
             else:
                 x_h2h_k = self._capture(match_dir, "09_h2h_lich_su_keo", xml_map, img_paths)
+            x_last = x_h2h_k
 
             # Chặng 5: H2H -> Đội nhà (Mật độ ngày nghỉ + Kèo 1x2|% 6 trận + Sân nhà + Giải đấu này)
             if home and self._tap_h2h_subtab(home, wait_after=0.30, cached_xml=x_h2h_k):
