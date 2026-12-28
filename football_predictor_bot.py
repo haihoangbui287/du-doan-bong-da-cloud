@@ -2212,11 +2212,11 @@ def _build_prediction_attempts(
 ):
     """Xác định thứ tự (api_key, is_free, model_name) và cờ night_auto_downgrade.
 
-    - Paid Key CHỈ dùng cho gemini-helium ở luồng chốt kèo 45p (không dùng Paid flash-lite).
+    - Paid Key CHỈ dùng cho gemini-helium ở luồng chốt kèo 45p / quét chọn tay / nút Chốt Kèo Trận Đã Thu Thập (source='aiscore') / chạy thủ công (không dùng Paid flash-lite).
     - Hết trần Helium / 00h-06h auto / Helium lỗi tạm thời -> ưu tiên gemini-3.5-flash (hoặc fallback_model người dùng chọn) trên Free Key.
-    - Xem trước (non-45m) -> dùng flash-lite Free Key để giữ trọn quota analysis model cho chốt kèo.
+    - Xem trước tự động (non-45m, không phải chạy tay) -> dùng flash-lite Free Key để giữ trọn quota analysis model cho chốt kèo.
     """
-    is_final_45m = (str(source or "").strip().lower() in ("prematch_45m_final", "selected_manual"))
+    is_final_45m = (str(source or "").strip().lower() in ("prematch_45m_final", "selected_manual", "aiscore") or bool(manual_trigger))
     pref = str(pref_model or "gemini-helium").strip().lower()
     fb = str(fallback_model or "auto").strip().lower()
     helium_allowed_now = bool(in_helium_hours) or bool(manual_trigger) or bool(night_override)
