@@ -1927,7 +1927,7 @@ def build_ui_html():
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#0f172a" />
-  <title>AiScore Live &amp; Diễn biến Tài/Xỉu Góc → Google Sheet</title>
+  <title>AiScore Live &amp; Bot Dự Đoán League-DNA (VPS Local)</title>
   <style>
     :root {{ --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#22c55e; --blue:#38bdf8; --warn:#f59e0b; --danger:#ef4444; }}
     * {{ box-sizing:border-box; }}
@@ -2046,7 +2046,7 @@ def build_ui_html():
       </div>
       <div class="row" style="gap:8px;">
         {header_links_html}
-        <span class="badge b-gold" id="hdrSheetBadge">Sheet: {DEFAULT_LIVE_SHEET}</span>
+        <span class="badge b-gold" id="hdrSheetBadge">Lưu trữ: VPS Local (SQLite + XML)</span>
       </div>
     </div>
   </div>
@@ -2073,8 +2073,8 @@ def build_ui_html():
   <div id="globalJobBanner" class="global-job"></div>
 
   <div class="card step-panel" id="stepPanel2">
-    <h2>Thu thập Trận Sắp Đá (35p), Đang Diễn Ra &amp; Yêu Thích từ {device_name} → {DEFAULT_LIVE_SHEET}</h2>
-    <p>Mở app AiScore trên {device_name} → chọn quét <b>Trận sắp đá trong 35 phút tới</b> (tự động lấy đội hình, kèo mở/live, H2H &amp; đẩy sang Bot dự đoán), <b>Trực tiếp (Đang diễn ra)</b> vào khối <code>AISCORE_LIVE</code>, hoặc <b>Yêu thích</b> vào <code>{DEFAULT_LIVE_SHEET}</code>.</p>
+    <h2>Thu thập Trận Sắp Đá (35p), Đang Diễn Ra &amp; Yêu Thích từ {device_name}</h2>
+    <p>Mở app AiScore trên {device_name} → chọn quét <b>Trận sắp đá trong 35 phút tới</b> (tự động lấy đội hình, kèo mở/live, H2H, lưu cục bộ trên VPS (JSON + XML) &amp; đẩy thẳng sang Bot dự đoán), <b>Trực tiếp (Đang diễn ra)</b> hoặc <b>Yêu thích</b>.</p>
     <div class="row" style="margin-bottom:10px;">
       <button id="ldCollectBtn" onclick="startLdplayerCollect(false)">📱 Thu thập từ đầu</button>
       <button class="blue" id="ldResumeBtn" onclick="startLdplayerCollect(true)" disabled>▶️ Tiếp tục quét</button>
@@ -2125,7 +2125,7 @@ def build_ui_html():
 
   <div class="card step-panel" id="stepPanel3">
     <h2>🤖 Bot Dự Đoán Bóng Đá League-DNA &amp; Tích Lũy ADN Tự Động</h2>
-    <p>Lưu trữ bền vững <b>Kho ADN Đội Bóng</b> (SQLite cục bộ + Google Sheet <code>League-DNA Tracker</code>), tự động quét toàn bộ trận trước 35 phút trên AiScore, chấm kèo tối ưu gửi <b>Telegram riêng (@bongdalocal_bot) 24/7</b>, và tự đối soát kết quả trận đã kết thúc để <b>tích lũy ADN 4 chiều</b> sau mỗi trận.</p>
+    <p>Lưu trữ bền vững <b>Kho ADN Đội Bóng</b> (SQLite cục bộ trên VPS), tự động quét toàn bộ trận trước 35 phút trên AiScore, chấm kèo tối ưu gửi <b>Telegram riêng (@bongdalocal_bot) 24/7</b>, và tự đối soát kết quả trận đã kết thúc để <b>tích lũy ADN 4 chiều</b> sau mỗi trận.</p>
     <div class="row" style="margin-bottom:10px;">
       <button id="botPrematchBtn" onclick="runPrematch45mNow()">⏰ Quét Trận Trước 35p &amp; Chốt Kèo Ngay</button>
       <button class="blue" id="botAnalyzeCollectedBtn" onclick="analyzeCollectedMatches(false)" disabled>🤖 Chốt Kèo Trận Đã Thu Thập</button>
@@ -2417,14 +2417,12 @@ def build_ui_html():
 
   <div class="card step-panel" id="stepPanel5">
     <div class="row" style="justify-content:space-between;margin-bottom:6px;">
-      <h2 style="margin:0;">🧬 Kho Tổng Hợp ADN Đội Bóng (SQLite ↔ Google Sheet)</h2>
+      <h2 style="margin:0;">🧬 Kho Tổng Hợp ADN Đội Bóng (SQLite cục bộ VPS)</h2>
       <div class="row" style="gap:8px;">
-        <button class="blue" id="dnaPullBtn" onclick="syncBotDna()">🔄 Kéo ADN từ Google Sheet</button>
-        <button class="warn" id="dnaPushBtn" onclick="pushDnaSheet()">⬆️ Đẩy ADN lên Google Sheet</button>
         <button onclick="openDnaEditor(null)">➕ Thêm đội mới</button>
       </div>
     </div>
-    <p>Theo dõi trực quan toàn bộ hồ sơ ADN 4 chiều đang lưu trong SQLite trên VPS, <b>chỉnh sửa trực tiếp từng đội</b> và đồng bộ 2 chiều với tab <code>Ho_So_ADN_Tu_Dong</code> trên Google Sheet <code>League-DNA Tracker</code>.</p>
+    <p>Theo dõi trực quan toàn bộ hồ sơ ADN 4 chiều đang lưu <b>cục bộ trong SQLite trên VPS</b> (không còn đồng bộ Google Sheet) và <b>chỉnh sửa trực tiếp từng đội</b> ngay trên giao diện này.</p>
     <div class="kpi-grid">
       <div class="kpi"><div class="kl">Tổng bản ghi ADN</div><div class="kv" id="dnaCntAll">0</div></div>
       <div class="kpi"><div class="kl">Tuyển chọn (curated)</div><div class="kv" id="dnaCntCurated">0</div></div>
@@ -2460,7 +2458,6 @@ def build_ui_html():
       <div class="field" style="margin-top:8px;"><label>Ghi chú / Bằng chứng các trận đã kiểm chứng</label><textarea id="dnaEdEvidence" style="min-height:54px;"></textarea></div>
       <div class="row" style="margin-top:10px;">
         <button onclick="saveDnaRecord(false)">💾 Lưu vào SQLite</button>
-        <button class="warn" onclick="saveDnaRecord(true)">💾⬆️ Lưu &amp; Đẩy Google Sheet</button>
         <button class="sec" onclick="closeDnaEditor()">Hủy</button>
       </div>
     </div>
@@ -2675,8 +2672,8 @@ function renderBotUi(d) {{
   }} else {{
     st.className = dnaTotal ? 'status ok' : 'status';
     const dnaLine = dnaTotal
-      ? `🧬 Kho ADN: ${{dnaTotal}} đội (${{dbTotal > 0 ? dbCur : (stats.curated_teams || 0)}} tuyển chọn + ${{dbTotal > 0 ? dbAuto : (stats.auto_teams || 0)}} tự động + ${{dbBot}} Bot tích lũy) | ${{stats.golden_rules || 0}} Quy Tắc Vàng | Fair Odds: ${{stats.fair_odds_rows || 0}} trận (sync: ${{d.dna_updated_at || '-'}})`
-      : '🧬 Kho ADN chưa đồng bộ (bấm "Đồng bộ & Lưu Kho ADN" để nạp từ Google Sheet)';
+      ? `🧬 Kho ADN (SQLite VPS): ${{dnaTotal}} đội (${{dbTotal > 0 ? dbCur : (stats.curated_teams || 0)}} tuyển chọn + ${{dbTotal > 0 ? dbAuto : (stats.auto_teams || 0)}} tự động + ${{dbBot}} Bot tích lũy) | ${{perf.db_golden_rules || stats.golden_rules || 0}} Quy Tắc Vàng`
+      : '🧬 Kho ADN SQLite VPS chưa có dữ liệu';
     const tgLast = state.last_telegram_status ? ` | ✈️ ${{state.last_telegram_status}} (${{state.last_telegram_at || ''}})` : '';
     const skipTxt = cfg.skip_scanned_in_prematch !== false ? ' | ⏭️ Bỏ qua trận đã quét/chốt' : '';
     const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 35}}p mỗi ${{cfg.prematch_interval_min || 15}}p${{skipTxt}}` : '';
@@ -3398,7 +3395,7 @@ async function submitManualGrade(pid, dismiss) {{
   const r = await apiFetch('api/bot/manual-grade', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ pred_id: pid, score_ft: ft, score_ht: ht, corners_ft: co, dismiss: !!dismiss, push_to_sheet: true }}),
+    body: JSON.stringify({{ pred_id: pid, score_ft: ft, score_ht: ht, corners_ft: co, dismiss: !!dismiss, push_to_sheet: false }}),
   }});
   const d = await r.json();
   const box = document.getElementById('aiscoreWebStatus');
@@ -3459,7 +3456,7 @@ async function applyAiscoreWeb() {{
   const txt = (document.getElementById('aiscoreWebText') || {{}}).value || '';
   if (!txt.trim()) {{ alert('Hãy dán nội dung từ tab Finished trên aiscore.com trước.'); return; }}
   const r = await apiFetch('api/bot/aiscore-web-apply', {{
-    method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ text: txt, push_to_sheet: true }})
+    method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ text: txt, push_to_sheet: false }})
   }});
   const d = await r.json();
   _renderAiscoreWebMsg(d);
@@ -3716,7 +3713,7 @@ async function analyzeCollectedMatches(switchToBot) {{
     const r = await apiFetch('api/bot/predict', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ source: 'aiscore', sync_sheet_first: true, send_telegram: true, use_cfg_tg: true }})
+      body: JSON.stringify({{ source: 'aiscore', sync_sheet_first: false, send_telegram: true, use_cfg_tg: true }})
     }});
     const d = await r.json();
     if (!d.ok) {{
@@ -3736,7 +3733,7 @@ async function runBotPredict() {{
   const r = await apiFetch('api/bot/predict', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ source, sync_sheet_first: true, send_telegram: sendTg }})
+    body: JSON.stringify({{ source, sync_sheet_first: false, send_telegram: sendTg }})
   }});
   const d = await r.json();
   if (!d.ok) alert(d.error || 'Không thể chạy Bot Dự Đoán');
@@ -3846,7 +3843,7 @@ async function runBotGrade() {{
     const r = await apiFetch('api/bot/grade', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ push_to_sheet: true, send_telegram: false }})
+      body: JSON.stringify({{ push_to_sheet: false, send_telegram: false }})
     }});
     const d = await r.json();
     if (!d.ok) alert(d.error || 'Không thể chạy đối soát kết quả');
@@ -4063,7 +4060,7 @@ async function scanSelectedMatches() {{
     const r = await apiFetch('api/bot/scan-selected', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ selected_keys: keys, fast_mode: true, auto_push: true, max_swipes: scanMaxSwipes, skip_live_first: allUpcoming }})
+      body: JSON.stringify({{ selected_keys: keys, fast_mode: true, auto_push: false, max_swipes: scanMaxSwipes, skip_live_first: allUpcoming }})
     }});
     const d = await r.json();
     if (!d.ok) alert(d.error || 'Không thể bắt đầu quét các trận đã chọn');
@@ -4071,7 +4068,7 @@ async function scanSelectedMatches() {{
       const st = document.getElementById('mpStatus');
       if (st) {{
         st.className = 'status';
-        st.textContent = `🚀 Đang quét đúng ${{keys.length}} trận bạn đã tích (sẽ tự đẩy lên Fair_Odds_Python → AISCORE_LDPLAYER & chạy Bot chốt kèo)...`;
+        st.textContent = `🚀 Đang quét đúng ${{keys.length}} trận bạn đã tích (lưu cục bộ VPS & chuyển thẳng Bot chốt kèo)...`;
       }}
     }}
     await pollLdplayerJob();
@@ -4227,7 +4224,7 @@ function updateLdplayerUi(d) {{
     st.className = 'status ok';
     const devStr = (d.devices || []).join(', ') || 'Sẵn sàng';
     const cntStr = (d.rows && d.rows.length) ? ` | Đã gom ${{d.rows.length}} trận lúc ${{d.updated_at || ''}}` : '';
-    const pushStr = d.last_push ? ` | Sheet: ${{d.last_push}}` : '';
+    const pushStr = d.last_push ? ` | 💾 ${{d.last_push}}` : ' | 💾 Lưu cục bộ VPS';
     st.textContent = `✅ ${{devLabel}} ADB: ${{devStr}} | ${{gemText}}${{cntStr}}${{pushStr}}`;
   }}
 }}
@@ -4256,7 +4253,7 @@ async function startLdplayerCollect(resume = false, overrideSource = '') {{
   if (overrideSource && document.getElementById('ldSourceMode')) {{
     document.getElementById('ldSourceMode').value = overrideSource;
   }}
-  const autoPush = document.getElementById('ldAutoPush') ? document.getElementById('ldAutoPush').checked : true;
+  const autoPush = false; // Lưu cục bộ VPS, không đẩy Google Sheet
   const useGemini = false; // Mặc định thuần XML (không lưu PNG, reset app sau mỗi 4 trận)
   const r = await apiFetch('api/ldplayer/collect', {{
     method: 'POST',
@@ -4285,13 +4282,13 @@ async function analyzeLdplayerFolder() {{
   const r = await apiFetch('api/ldplayer/analyze-folder', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ folder_path: folder, match_name: matchName, sheet_name: sheet, auto_push: true }})
+    body: JSON.stringify({{ folder_path: folder, match_name: matchName, sheet_name: sheet, auto_push: false }})
   }});
   const d = await r.json();
   if (d.ok) {{
     renderLdRows(d.rows || []);
     st.className = 'status ok';
-    st.textContent = `✅ Đã đọc xong thư mục ảnh (${{(d.rows || []).length}} trận)!` + (d.response ? ` | Sheet: ${{d.response}}` : '');
+    st.textContent = `✅ Đã đọc xong thư mục ảnh (${{(d.rows || []).length}} trận)!` + (d.response ? ` | 💾 ${{d.response}}` : ' | 💾 Lưu cục bộ VPS');
   }} else {{
     st.className = 'status err';
     st.textContent = '⚠️ ' + (d.error || 'Không đọc được thư mục ảnh');
@@ -4513,7 +4510,7 @@ def _get_due_auto_grade_slot(now_vn, ran_slots):
     return "" if slot_key in set(ran_slots or []) else slot_key
 
 
-def _run_bot_grade_job(push_to_sheet=True, send_telegram=False, scan_aiscore_ft=False):
+def _run_bot_grade_job(push_to_sheet=False, send_telegram=False, scan_aiscore_ft=False):
     try:
         BOT_GRADE_JOB["error"] = ""
         aiscore_ft_note = ""
@@ -4540,10 +4537,10 @@ def _run_bot_grade_job(push_to_sheet=True, send_telegram=False, scan_aiscore_ft=
         BOT_GRADE_JOB["running"] = False
 
 
-def _run_bot_predict_job(source="combined", sync_sheet_first=True, send_telegram=True, min_score_telegram=0.0, dedup_telegram=False, manual_trigger=False, override_ldplayer_rows=None):
+def _run_bot_predict_job(source="combined", sync_sheet_first=False, send_telegram=True, min_score_telegram=0.0, dedup_telegram=False, manual_trigger=False, override_ldplayer_rows=None):
     try:
         BOT_JOB["error"] = ""
-        BOT_JOB["progress"] = "Đang đồng bộ Kho ADN League-DNA Tracker & chấm điểm định lượng..."
+        BOT_JOB["progress"] = "Đang nạp Kho ADN cục bộ (SQLite VPS) & chấm điểm định lượng..."
         ld_rows = override_ldplayer_rows if override_ldplayer_rows is not None else (LDPLAYER_STATE.get("rows") or [])
         fbot.run_football_prediction(
             source=source,
@@ -4590,7 +4587,7 @@ def _bot_scheduler_loop():
                     _run_ldplayer_collect_job(
                         max_matches=6,
                         sheet_name=DEFAULT_LIVE_SHEET,
-                        auto_push=True,
+                        auto_push=False,
                         fast_mode=True,
                         resume=False,
                         source_mode="prematch_45m",
@@ -4612,11 +4609,11 @@ def _bot_scheduler_loop():
                 BOT_GRADE_JOB["progress"] = f"[Auto {now_vn_dt.strftime('%H:%M')} VN] Đang tự động chấm điểm trận FT..."
                 threading.Thread(
                     target=_run_bot_grade_job,
-                    kwargs={"push_to_sheet": True, "send_telegram": False, "scan_aiscore_ft": False},
+                    kwargs={"push_to_sheet": False, "send_telegram": False, "scan_aiscore_ft": False},
                     daemon=True,
                 ).start()
 
-            # 3) Tùy chọn: tự chạy Bot định kỳ tổng hợp từ Fair_Odds_Python
+            # 3) Tùy chọn: tự chạy Bot định kỳ tổng hợp từ dữ liệu cục bộ VPS
             if cfg.get("auto_enabled") and not BOT_JOB.get("running"):
                 interval_sec = max(15, int(cfg.get("interval_min") or 60)) * 60
                 if (now - last_sheet_run_ts) >= interval_sec:
@@ -4626,7 +4623,7 @@ def _bot_scheduler_loop():
                     BOT_JOB["progress"] = "Đang tự chạy Bot Dự Đoán định kỳ..."
                     _run_bot_predict_job(
                         source=cfg.get("default_source") or "combined",
-                        sync_sheet_first=True,
+                        sync_sheet_first=False,
                         send_telegram=bool(cfg.get("auto_send_telegram", True)),
                         min_score_telegram=float(cfg.get("min_score_telegram") or 7.2),
                         dedup_telegram=True,
@@ -4779,11 +4776,7 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                 LDPLAYER_STATE["rows"] = out_rows
                 LDPLAYER_STATE["sheet_name"] = target_sheet
                 LDPLAYER_STATE["updated_at"] = _now_vn("%Y-%m-%d %H:%M:%S")
-                if auto_push and url and out_rows:
-                    try:
-                        LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, out_rows)
-                    except Exception as push_ex:
-                        LDPLAYER_JOB["progress"] = f"Đã gom {len(out_rows)} trận (lỗi đẩy Sheet: {push_ex})"
+                LDPLAYER_STATE["last_push"] = f"Lưu cục bộ VPS ({len(out_rows)} trận)"
                 ldp.save_ldplayer_cache(LDPLAYER_STATE)
 
             ld_det = collector.live_details_by_match.get(row.get("Tran_Dau"))
@@ -4795,11 +4788,10 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                         LATEST_STATE["rows"] = live_batch_rows
                         LATEST_STATE["sheet_name"] = target_sheet
                         LATEST_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        if auto_push and url and live_batch_rows:
-                            LATEST_STATE["last_push"] = push_to_google_sheet(url, target_sheet, "replace_section", live_batch_rows)
+                        LATEST_STATE["last_push"] = f"Lưu cục bộ VPS ({len(live_batch_rows)} trận Live)"
                         _save_live_cache(LATEST_STATE)
                 except Exception as live_ex:
-                    LDPLAYER_JOB["progress"] = f"Đã gom trận Live {row.get('Tran_Dau')} (lỗi đẩy AISCORE_LIVE: {live_ex})"
+                    LDPLAYER_JOB["progress"] = f"Đã gom trận Live {row.get('Tran_Dau')} (lỗi lưu cache Live: {live_ex})"
 
     _set_windows_keep_awake(True)
     try:
@@ -4877,27 +4869,25 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                 LDPLAYER_STATE["rows"] = final_rows
                 LDPLAYER_STATE["sheet_name"] = target_sheet
                 LDPLAYER_STATE["updated_at"] = _now_vn("%Y-%m-%d %H:%M:%S")
-                if auto_push and url and (added_count > 0 or not resume):
-                    LDPLAYER_JOB["progress"] = f"Đang chốt đẩy {len(final_rows)} trận vào {target_sheet}..."
-                    LDPLAYER_STATE["last_push"] = ldp.push_ldplayer_rows_to_sheet(url, target_sheet, final_rows)
+                LDPLAYER_STATE["last_push"] = f"Lưu cục bộ VPS ({len(final_rows)} trận)"
                 ldp.save_ldplayer_cache(LDPLAYER_STATE)
         if is_prematch_45m:
-            LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận sắp đá trước {prematch_window_min}p (đã lấy đội hình & đồng bộ {target_sheet}) → đang chuyển sang Bot chốt kèo..."
+            LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận sắp đá trước {prematch_window_min}p (đã lấy đội hình & lưu cục bộ VPS) → đang chuyển sang Bot chốt kèo..."
         elif is_selected and only_keys:
             got_keys = {re.sub(r"\s+", " ", str(r.get("Tran_Dau") or "").strip().lower()) for r in rows}
             miss_keys = [k for k in only_keys if re.sub(r"\s+", " ", str(k).strip().lower()) not in got_keys]
             if miss_keys:
                 LDPLAYER_JOB["progress"] = f"Đã gom {len(rows)}/{len(only_keys)} trận đã tích (thiếu: {', '.join(miss_keys[:3])}) → đang chạy Bot theo model chính..."
             else:
-                LDPLAYER_JOB["progress"] = f"Hoàn tất đủ {len(rows)}/{len(only_keys)} trận đã tích (đã đồng bộ {target_sheet}) → đang chạy Bot theo model chính..."
+                LDPLAYER_JOB["progress"] = f"Hoàn tất đủ {len(rows)}/{len(only_keys)} trận đã tích (đã lưu cục bộ VPS) → đang chạy Bot theo model chính..."
         elif is_live_tab:
-            LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận Đang diễn ra → Đã đồng bộ Bảng Live & {target_sheet} (AISCORE_LIVE)."
+            LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận Đang diễn ra → Đã lưu cục bộ Bảng Live trên VPS."
         elif resume and added_count == 0:
             LDPLAYER_JOB["progress"] = f"Không có trận mới nào thêm — giữ nguyên {len(rows)} trận đã gom trước đó."
         elif resume:
-            LDPLAYER_JOB["progress"] = f"Tiếp tục hoàn tất: +{added_count} trận mới (tổng {len(rows)} trận, đã đồng bộ {target_sheet})."
+            LDPLAYER_JOB["progress"] = f"Tiếp tục hoàn tất: +{added_count} trận mới (tổng {len(rows)} trận, đã lưu cục bộ VPS)."
         else:
-            LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận (đã đồng bộ {target_sheet})."
+            LDPLAYER_JOB["progress"] = f"Hoàn tất {len(rows)} trận (đã lưu cục bộ VPS)."
         # Tự động kích hoạt Bot Dự Đoán & gửi Telegram sau khi thu thập App AiScore xong (luôn chạy với prematch_45m hoặc khi auto_after_scan bật)
         try:
             bcfg = fbot.load_bot_config()
@@ -4909,7 +4899,7 @@ def _run_ldplayer_collect_job(max_matches, sheet_name, auto_push, fast_mode=True
                     target=_run_bot_predict_job,
                     kwargs={
                         "source": "prematch_45m_final" if is_prematch_45m else ("selected_manual" if is_selected else ("live" if is_live_tab else "favorites")),
-                        "sync_sheet_first": True,
+                        "sync_sheet_first": False,
                         "send_telegram": bool(bcfg.get("auto_send_telegram", True)),
                         "min_score_telegram": float(bcfg.get("min_score_telegram") or 8.0),
                         "dedup_telegram": bool(dedup_prematch),
@@ -5189,7 +5179,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": "Không tìm thấy trận đang diễn ra hợp lệ."})
                     return
                 sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
-                auto_push = bool(data.get("auto_push", True))
+                auto_push = False
                 merged, pushed, resp_text = self._merge_and_save(kind, rows, sheet_name, auto_push=auto_push)
                 self._send_json(200, {
                     "ok": True,
@@ -5289,7 +5279,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 max_m = max(1, min(50, int(data.get("max_matches") or 8)))
                 sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
-                auto_push = bool(data.get("auto_push", True))
+                auto_push = False
                 fast_mode = bool(data.get("fast_mode", True))
                 resume = bool(data.get("resume", False))
                 source_mode = str(data.get("source_mode") or "favorites").strip()
@@ -5317,18 +5307,15 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 folder_path = str(data.get("folder_path") or "").strip()
                 match_name = str(data.get("match_name") or "").strip()
                 sheet_name = str(data.get("sheet_name") or DEFAULT_LIVE_SHEET).strip()
-                auto_push = bool(data.get("auto_push", True))
+                auto_push = False
                 row = ldp.analyze_screenshot_folder(folder_path, match_name=match_name)
                 rows = list(LDPLAYER_STATE.get("rows") or [])
                 rows = [r for r in rows if r.get("Tran_Dau") != row.get("Tran_Dau")] + [row]
                 LDPLAYER_STATE["rows"] = rows
                 LDPLAYER_STATE["sheet_name"] = sheet_name
                 LDPLAYER_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                resp_text = ""
-                url = resolve_webapp_url()
-                if auto_push and url:
-                    resp_text = ldp.push_ldplayer_rows_to_sheet(url, sheet_name, rows)
-                    LDPLAYER_STATE["last_push"] = resp_text
+                LDPLAYER_STATE["last_push"] = f"Lưu cục bộ VPS ({len(rows)} trận)"
+                resp_text = LDPLAYER_STATE["last_push"]
                 ldp.save_ldplayer_cache(LDPLAYER_STATE)
                 self._send_json(200, {"ok": True, "rows": rows, "response": resp_text})
                 return
@@ -5395,7 +5382,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     return
                 data = self._read_json()
                 src = str(data.get("source") or "combined").strip()
-                sync_first = bool(data.get("sync_sheet_first", True))
+                sync_first = False
                 send_tg = bool(data.get("send_telegram", True))
                 use_cfg_tg = bool(data.get("use_cfg_tg", False))
                 cur_ld = None
@@ -5512,7 +5499,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     score_ht=data.get("score_ht") or "",
                     corners_ft=data.get("corners_ft") or "",
                     dismiss=bool(data.get("dismiss", False)),
-                    push_to_sheet=bool(data.get("push_to_sheet", True)),
+                    push_to_sheet=False,
                 )
                 self._send_json(200, res)
                 return
@@ -5528,7 +5515,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 res = fbot.match_and_grade_aiscore_web_text(
                     data.get("text") or "",
                     apply_changes=True,
-                    push_to_sheet=bool(data.get("push_to_sheet", True)),
+                    push_to_sheet=False,
                 )
                 self._send_json(200, res)
                 return
@@ -5538,7 +5525,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": "Đang chạy đối soát kết quả trận đã kết thúc."})
                     return
                 data = self._read_json()
-                push_sh = bool(data.get("push_to_sheet", True))
+                push_sh = False
                 send_tg = bool(data.get("send_telegram", False))
                 scan_ft = bool(data.get("scan_aiscore_ft", False))
                 BOT_GRADE_JOB["running"] = True
@@ -5597,7 +5584,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": "Vui lòng tích chọn ít nhất 1 trận để quét."})
                     return
                 fast_mode = bool(data.get("fast_mode", True))
-                auto_push = bool(data.get("auto_push", True))
+                auto_push = False
                 scan_max_sw = max(10, min(180, int(data.get("max_swipes") or 60)))
                 skip_live_first = bool(data.get("skip_live_first", False))
                 LDPLAYER_JOB["running"] = True
@@ -5643,7 +5630,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     kwargs={
                         "max_matches": max_m,
                         "sheet_name": DEFAULT_LIVE_SHEET,
-                        "auto_push": True,
+                        "auto_push": False,
                         "fast_mode": True,
                         "resume": False,
                         "source_mode": "prematch_45m",

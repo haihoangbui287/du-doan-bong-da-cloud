@@ -977,6 +977,69 @@ def _compute_drawdown_kelly(recent_journal):
     return 0.50, "Chưa đủ chuỗi lũy kế gần đây → dùng chuẩn Kelly 0.50x (an toàn 0.25x-0.50x)", pending_matches
 
 
+def _load_db_golden_rules():
+    """Đọc toàn bộ Quy Tắc Vàng trực tiếp từ bảng SQLite `golden_rules` cục bộ trên VPS."""
+    if not os.path.exists(DNA_DB_FILE):
+        return []
+    init_dna_db()
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            rows = conn.execute(
+                "SELECT stt, topic, sample_match, phenomenon, root_cause FROM golden_rules ORDER BY CAST(stt AS INTEGER) ASC, stt ASC"
+            ).fetchall()
+            return [
+                {
+                    "STT": str(r["stt"] or "").strip(),
+                    "Chủ Đề Chiến Thuật": str(r["topic"] or "").strip(),
+                    "Trận Mẫu": str(r["sample_match"] or "").strip(),
+                    "Hiện Tượng": str(r["phenomenon"] or "").strip(),
+                    "Nguyên Nhân Cốt Lõi": str(r["root_cause"] or "").strip(),
+                }
+                for r in rows
+            ]
+        finally:
+            conn.close()
+
+
+def _compute_drawdown_kelly_from_db(fallback_journal=None):
+    """Tính Drawdown Scaling (0.50x -> 0.25x) trực tiếp từ lịch sử `bot_predictions` trong SQLite cục bộ."""
+    try:
+        if os.path.exists(DNA_DB_FILE):
+            init_dna_db()
+            with _DB_LOCK:
+                conn = _get_db_conn()
+                try:
+                    rows = conn.execute(
+                        """SELECT tran_dau, status, COALESCE(pnl_units, 0.0) AS pnl
+                           FROM bot_predictions
+                           WHERE UPPER(COALESCE(action, 'BET')) = 'BET'
+                             AND status IN ('WIN', 'HALF_WIN', 'LOSS', 'HALF_LOSS', 'PUSH')
+                           ORDER BY COALESCE(NULLIF(graded_at, ''), created_at) ASC, pred_id ASC"""
+                    ).fetchall()
+                    pend_rows = conn.execute(
+                        "SELECT tran_dau FROM bot_predictions WHERE status IN ('PENDING', 'WATCH_LIVE')"
+                    ).fetchall()
+                finally:
+                    conn.close()
+            if len(rows) >= 3:
+                cum = 0.0
+                cum_vals = []
+                for r in rows:
+                    cum += float(r["pnl"] or 0.0)
+                    cum_vals.append(cum)
+                pending_matches = {str(pr["tran_dau"] or "").strip().lower() for pr in pend_rows if pr["tran_dau"]}
+                peak = max(cum_vals)
+                latest = cum_vals[-1]
+                dd = peak - latest
+                if dd >= 5.0:
+                    return 0.25, f"Drawdown Scaling KÍCH HOẠT (-{dd:.2f}u từ đỉnh {peak:+.2f}u → hạ Kelly còn 0.25x) [SQLite]", pending_matches
+                return 0.50, f"Đường vốn ổn định (hiện tại {latest:+.2f}u, đỉnh gần nhất {peak:+.2f}u → Kelly 0.50x) [SQLite]", pending_matches
+    except Exception:
+        pass
+    return _compute_drawdown_kelly(fallback_journal or [])
+
+
 def sync_dna_warehouse(webapp_url=""):
     """Gọi Apps Script `mode=read_bundle` để lấy toàn bộ kho ADN đội bóng, 38 Quy Tắc Vàng & Fair_Odds_Python."""
     url = ldp.resolve_webapp_url(webapp_url)
@@ -2535,7 +2598,7 @@ def format_report_and_telegram(result, warehouse_stats, drawdown_note):
 
 def run_football_prediction(
     source="combined",
-    sync_sheet_first=True,
+    sync_sheet_first=False,
     send_telegram=False,
     max_matches=12,
     live_rows=None,
@@ -2544,17 +2607,19 @@ def run_football_prediction(
     dedup_telegram=False,
     manual_trigger=False,
 ):
-    """Chạy trọn quy trình dự đoán bóng đá: Sync ADN -> Lọc League-DNA -> Gemini/Quant -> Lưu state -> Gửi Telegram."""
+    """Chạy trọn quy trình dự đoán bóng đá: Nạp ADN cục bộ (SQLite) -> Lọc League-DNA -> Gemini/Quant -> Lưu state -> Gửi Telegram."""
     warehouse = load_dna_cache()
     sync_err = ""
-    if sync_sheet_first or not warehouse.get("updated_at"):
+    if sync_sheet_first:
         try:
             warehouse = sync_dna_warehouse()
         except Exception as ex:
             sync_err = str(ex)
 
+    golden_rules = _load_db_golden_rules() or (warehouse.get("golden_rules") or [])
+    warehouse.setdefault("stats", {})["golden_rules"] = len(golden_rules)
     stats = warehouse.get("stats") or {}
-    kelly_scale, dd_note, _ = _compute_drawdown_kelly(warehouse.get("recent_journal") or [])
+    kelly_scale, dd_note, _ = _compute_drawdown_kelly_from_db(warehouse.get("recent_journal") or [])
     effective_max = max(int(max_matches or 12), len(ldplayer_rows) if ldplayer_rows is not None else 0)
     candidates = collect_candidate_matches(
         source=source,
@@ -2565,7 +2630,7 @@ def run_football_prediction(
     )
     if not candidates:
         raise RuntimeError(
-            "Chưa có dữ liệu trận đấu nào để dự đoán (hãy quét App AiScore hoặc bấm Đồng bộ Kho ADN & Fair_Odds_Python trước)."
+            "Chưa có dữ liệu trận đấu nào để dự đoán (hãy quét App AiScore trước)."
             + (f" [Lỗi sync Sheet: {sync_err}]" if sync_err else "")
         )
 
@@ -2574,7 +2639,7 @@ def run_football_prediction(
         try:
             res = _call_gemini_prediction(
                 candidates=candidates,
-                golden_rules=warehouse.get("golden_rules") or [],
+                golden_rules=golden_rules,
                 kelly_scale=kelly_scale,
                 drawdown_note=dd_note,
                 source=source,
@@ -2595,7 +2660,7 @@ def run_football_prediction(
             try:
                 cres = _call_gemini_prediction(
                     candidates=chunk,
-                    golden_rules=warehouse.get("golden_rules") or [],
+                    golden_rules=golden_rules,
                     kelly_scale=kelly_scale,
                     drawdown_note=dd_note,
                     source=source,
@@ -4143,7 +4208,7 @@ def list_open_predictions(limit=80):
             conn.close()
 
 
-def manual_grade_or_dismiss_prediction(pred_id, score_ft="", score_ht="", corners_ft="", dismiss=False, push_to_sheet=True):
+def manual_grade_or_dismiss_prediction(pred_id, score_ft="", score_ht="", corners_ft="", dismiss=False, push_to_sheet=False):
     """Chấm điểm thủ công 1 trận đang mở (đủ FT/HT/Góc) hoặc bỏ qua (VOID) không tính Winrate/PnL/DNA."""
     init_dna_db()
     try:
@@ -4270,7 +4335,7 @@ def manual_grade_or_dismiss_prediction(pred_id, score_ft="", score_ht="", corner
     }
 
 
-def match_and_grade_aiscore_web_text(raw_text, apply_changes=False, push_to_sheet=True):
+def match_and_grade_aiscore_web_text(raw_text, apply_changes=False, push_to_sheet=False):
     """Đối chiếu danh sách copy từ tab Finished của aiscore.com với các kèo PENDING/WATCH_LIVE trong SQLite."""
     init_dna_db()
     parsed = parse_aiscore_web_finished_text(raw_text)
@@ -5095,7 +5160,7 @@ def get_bot_performance_summary(limit=25):
     }
 
 
-def grade_finished_predictions_and_accumulate_dna(push_to_sheet=True, send_telegram=True):
+def grade_finished_predictions_and_accumulate_dna(push_to_sheet=False, send_telegram=True):
     """Tự động đối soát kết quả thực tế các trận Bot đã dự đoán -> chấm WIN/LOSS/PnL -> tích lũy ADN -> cập nhật Google Sheet & Telegram."""
     init_dna_db()
     with _DB_LOCK:
