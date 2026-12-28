@@ -2019,6 +2019,12 @@ def build_ui_html():
     .pick-title {{ font-size:14.5px; font-weight:800; color:#f8fafc; }}
     .pick-meta {{ font-size:12px; color:var(--muted); }}
     .pick-line {{ font-size:13px; color:#cbd5e1; line-height:1.45; }}
+    #ldPreviewBox th {{ position:relative; user-select:none; padding-right:14px; }}
+    .col-resizer {{ position:absolute; top:0; right:0; width:7px; height:100%; cursor:col-resize; z-index:3; }}
+    .col-resizer:hover, .col-resizer.resizing {{ background:rgba(56,189,248,0.55); }}
+    #ldPreviewBox td.ld-cell {{ max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; vertical-align:top; transition:background .12s ease; }}
+    #ldPreviewBox td.ld-cell:hover {{ background:rgba(56,189,248,0.08); }}
+    #ldPreviewBox td.ld-cell.ld-expanded {{ white-space:normal !important; word-break:break-word; overflow:visible !important; text-overflow:clip !important; max-width:560px !important; min-width:260px; background:rgba(56,189,248,0.12); box-shadow:inset 0 0 0 1px rgba(56,189,248,0.45); }}
     @media (max-width:720px) {{
       body {{ padding:10px 10px 26px; }}
       .wrap {{ gap:10px; }}
@@ -2115,7 +2121,11 @@ def build_ui_html():
         </table>
       </div>
     </div>
-    <div id="ldPreviewBox" class="table-box" style="display:none;margin-top:10px;">
+    <div id="ldPreviewBar" class="row" style="display:none;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap;">
+      <div style="font-size:12px;color:var(--muted);">💡 Kích vào ô để mở/thu gọn · Kéo mép phải tên cột để giãn rộng (double-click mép để mở hết cột)</div>
+      <button type="button" class="sec" id="ldExpandAllBtn" style="padding:4px 9px;font-size:11.5px;" onclick="toggleExpandAllLdCells()">⤢ Mở rộng tất cả ô</button>
+    </div>
+    <div id="ldPreviewBox" class="table-box" style="display:none;margin-top:6px;">
       <table>
         <thead id="ldPreviewHead"></thead>
         <tbody id="ldPreviewBody"></tbody>
@@ -4122,8 +4132,60 @@ const LD_COLS = [
   'Tom_Tat_Nhan_Dinh_AI'
 ];
 
+const ldColWidths = {{}};
+let ldExpandAll = false;
+
+function _applyLdColWidth(colIdx, widthVal) {{
+  const th = document.querySelector(`#ldPreviewHead th[data-col="${{colIdx}}"]`);
+  const tds = document.querySelectorAll(`#ldPreviewBody td[data-col="${{colIdx}}"]`);
+  if (widthVal === 'auto-wide') {{
+    if (th) {{ th.style.minWidth = '320px'; th.style.width = ''; }}
+    tds.forEach(td => {{
+      td.style.minWidth = '320px';
+      td.style.maxWidth = '640px';
+      td.style.width = '';
+      td.style.whiteSpace = 'normal';
+      td.style.wordBreak = 'break-word';
+    }});
+    return;
+  }}
+  if (typeof widthVal === 'number' && widthVal > 0) {{
+    const px = `${{Math.round(widthVal)}}px`;
+    if (th) {{ th.style.width = px; th.style.minWidth = px; }}
+    tds.forEach(td => {{
+      td.style.width = px;
+      td.style.minWidth = px;
+      td.style.maxWidth = px;
+      if (widthVal >= 300) {{
+        td.style.whiteSpace = 'normal';
+        td.style.wordBreak = 'break-word';
+      }} else if (!td.classList.contains('ld-expanded')) {{
+        td.style.whiteSpace = '';
+      }}
+    }});
+    return;
+  }}
+  if (th) {{ th.style.minWidth = ''; th.style.width = ''; }}
+  tds.forEach(td => {{
+    td.style.minWidth = '';
+    td.style.maxWidth = '';
+    td.style.width = '';
+    if (!td.classList.contains('ld-expanded')) td.style.whiteSpace = '';
+  }});
+}}
+
+function toggleExpandAllLdCells() {{
+  ldExpandAll = !ldExpandAll;
+  const btn = document.getElementById('ldExpandAllBtn');
+  if (btn) btn.textContent = ldExpandAll ? '⤡ Thu gọn tất cả ô' : '⤢ Mở rộng tất cả ô';
+  document.querySelectorAll('#ldPreviewBody td.ld-cell').forEach(td => {{
+    td.classList.toggle('ld-expanded', ldExpandAll);
+  }});
+}}
+
 function renderLdRows(rows) {{
   ldRows = rows || [];
+  const bar = document.getElementById('ldPreviewBar');
   const box = document.getElementById('ldPreviewBox');
   const head = document.getElementById('ldPreviewHead');
   const body = document.getElementById('ldPreviewBody');
@@ -4131,30 +4193,75 @@ function renderLdRows(rows) {{
   head.innerHTML = '';
   body.innerHTML = '';
   if (!ldRows.length) {{
+    if (bar) bar.style.display = 'none';
     box.style.display = 'none';
     if (pushB) pushB.disabled = true;
     return;
   }}
   const htr = document.createElement('tr');
-  for (const c of LD_COLS) {{
+  LD_COLS.forEach((c, colIdx) => {{
     const th = document.createElement('th');
     th.textContent = c;
+    th.dataset.col = String(colIdx);
+    const resizer = document.createElement('span');
+    resizer.className = 'col-resizer';
+    resizer.title = 'Kéo để chỉnh độ rộng cột (double-click để mở hết)';
+    resizer.addEventListener('mousedown', (e) => {{
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = th.getBoundingClientRect().width;
+      resizer.classList.add('resizing');
+      const onMove = (ev) => {{
+        const newW = Math.max(90, Math.min(900, startW + (ev.clientX - startX)));
+        ldColWidths[c] = newW;
+        _applyLdColWidth(colIdx, newW);
+      }};
+      const onUp = () => {{
+        resizer.classList.remove('resizing');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      }};
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    }});
+    resizer.addEventListener('dblclick', (e) => {{
+      e.preventDefault();
+      e.stopPropagation();
+      if (ldColWidths[c] === 'auto-wide') {{
+        delete ldColWidths[c];
+        _applyLdColWidth(colIdx, null);
+      }} else {{
+        ldColWidths[c] = 'auto-wide';
+        _applyLdColWidth(colIdx, 'auto-wide');
+      }}
+    }});
+    th.appendChild(resizer);
     htr.appendChild(th);
-  }}
+  }});
   head.appendChild(htr);
   for (const row of ldRows) {{
     const tr = document.createElement('tr');
-    for (const k of LD_COLS) {{
+    LD_COLS.forEach((k, colIdx) => {{
       const td = document.createElement('td');
-      td.textContent = row[k] ?? '';
-      td.style.maxWidth = '320px';
-      td.style.overflow = 'hidden';
-      td.style.textOverflow = 'ellipsis';
-      td.title = String(row[k] ?? '');
+      td.className = ldExpandAll ? 'ld-cell ld-expanded' : 'ld-cell';
+      td.dataset.col = String(colIdx);
+      const val = String(row[k] ?? '');
+      td.textContent = val;
+      td.title = val ? `${{val}}\n(Kích để mở rộng / thu gọn ô)` : '';
+      td.addEventListener('click', () => {{
+        const sel = window.getSelection ? window.getSelection().toString() : '';
+        if (sel) return;
+        td.classList.toggle('ld-expanded');
+      }});
       tr.appendChild(td);
-    }}
+    }});
     body.appendChild(tr);
   }}
+  LD_COLS.forEach((c, colIdx) => {{
+    if (ldColWidths[c]) _applyLdColWidth(colIdx, ldColWidths[c]);
+  }});
+  if (bar) bar.style.display = 'flex';
   box.style.display = 'block';
   if (pushB) pushB.disabled = false;
 }}
