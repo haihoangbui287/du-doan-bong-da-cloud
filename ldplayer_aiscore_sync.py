@@ -68,7 +68,6 @@ LDPLAYER_COLUMNS = [
     "Ty_So_Live",
     "Dien_Bien_Live",
     "Keo_Goc_Live",
-    "Goi_Y_Goc_V2",
     "Ty_Le_1X2",
     "Keo_Chau_A",
     "Keo_Tai_Xiu",
@@ -93,9 +92,6 @@ LDPLAYER_COLUMNS = [
     "Thang_Thua_Tai_Xiu_Khach",
     "Du_Lieu_BXH",
     "Tom_Tat_Nhan_Dinh_AI",
-    "Nguon_Trich_Xuat",
-    "So_Anh_Da_Chup",
-    "Thu_Muc_Anh",
 ]
 
 
@@ -1977,7 +1973,6 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
     phut_live = ""
     ty_so_live = ""
     dien_bien_live = ""
-    goi_y_goc_v2 = ""
     if live_detail:
         phut_live = str(live_detail.get("status_text") or "")
         ty_so_live = str(live_detail.get("score") or "")
@@ -2018,14 +2013,6 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
         if live_detail.get("events"):
             parts_live.append("Sự kiện: " + "; ".join(live_detail["events"][:3]))
         dien_bien_live = " | ".join(parts_live)
-
-        try:
-            import local_aiscore_sync as las
-            u_row = las.parse_live_detail_item(live_detail, scan_time=now_vn)
-            if u_row:
-                goi_y_goc_v2 = u_row.get("Goi_Y_Tai_Xiu_Goc", "") or u_row.get("Khuyen_Nghi_Goc_V2", "")
-        except Exception:
-            pass
 
     t05_merged = list(t05) + [x for x in t05b if x not in t05]
     thanh_tich_5t, bxh_mini, chan_thuong, san_thoi_tiet = _parse_overview_sections(t04, t05_merged)
@@ -2106,7 +2093,6 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
         "Ty_So_Live": ty_so_live,
         "Dien_Bien_Live": dien_bien_live,
         "Keo_Goc_Live": keo_goc_live,
-        "Goi_Y_Goc_V2": goi_y_goc_v2,
         "Ty_Le_1X2": ty_le_1x2,
         "Keo_Chau_A": keo_chau_a,
         "Keo_Tai_Xiu": keo_tai_xiu,
@@ -2133,9 +2119,6 @@ def extract_from_xml_dumps(match_meta, xml_by_stage, screenshot_paths, texts_by_
         "Tom_Tat_Nhan_Dinh_AI": (
             f"Đội hình: {lineup_summary}" if lineup_summary else "Đã bóc tách chuẩn từ XML AiScore."
         ),
-        "Nguon_Trich_Xuat": "Android XML (AiScore Structured)",
-        "So_Anh_Da_Chup": len(screenshot_paths),
-        "Thu_Muc_Anh": os.path.dirname(screenshot_paths[0]) if screenshot_paths else "",
     })
     return row
 
@@ -4042,7 +4025,7 @@ def format_ldplayer_ai_prompt(rows):
         if r.get("Phut_Live") or r.get("Dien_Bien_Live"):
             live_line = (
                 f"- ĐANG DIỄN RA: {r.get('Phut_Live','')} | Tỷ số: {r.get('Ty_So_Live','')} | "
-                f"Kèo góc: {r.get('Keo_Goc_Live','')} | Gợi ý góc v2.0: {r.get('Goi_Y_Goc_V2','')}\n"
+                f"Kèo góc: {r.get('Keo_Goc_Live','')}\n"
                 f"- Diễn biến Live: {r.get('Dien_Bien_Live','')}\n"
             )
         xh_tagged = _tag_single_team_trend_text(r.get("Xu_Huong_10T_Tong_Hop") or "")
