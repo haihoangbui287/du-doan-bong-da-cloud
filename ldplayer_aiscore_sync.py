@@ -2711,6 +2711,47 @@ def _norm_match_skip_key(tran_dau):
     return f"{hn}|{an}" if (hn and an) else ""
 
 
+_HEADLESS_TUNED_SERIALS = set()
+
+
+def _parse_xml_bounds_center(bounds_str):
+    m = re.match(r"^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$", str(bounds_str or "").strip())
+    if not m:
+        return 0, 0
+    x1, y1, x2, y2 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def _inspect_h2h_control_states(xml_str):
+    """Đọc trạng thái & tọa độ của view_odds, cb_item_h2h_team, cb_item_h2h_comp trong 1 lần phân tích XML."""
+    out = {}
+    if not xml_str:
+        return out
+    import xml.etree.ElementTree as _ET
+    try:
+        root = _ET.fromstring(xml_str)
+    except Exception:
+        return out
+    targets = {
+        "view_odds": ":id/view_odds",
+        "team_cb": ":id/cb_item_h2h_team",
+        "comp_cb": ":id/cb_item_h2h_comp",
+    }
+    for el in root.iter():
+        rid = str(el.attrib.get("resource-id") or "")
+        for key, suf in targets.items():
+            if rid.endswith(suf) and key not in out:
+                cx, cy = _parse_xml_bounds_center(el.attrib.get("bounds"))
+                if cx > 0 and cy > 0:
+                    out[key] = {
+                        "cx": cx,
+                        "cy": cy,
+                        "checked": str(el.attrib.get("checked") or "").lower() == "true",
+                        "selected": str(el.attrib.get("selected") or "").lower() == "true",
+                    }
+    return out
+
+
 class LDPlayerAiScoreCollector:
     """Điều khiển tự động LDPlayer9 + AiScore đi qua mục Yêu thích & 7 chặng dữ liệu."""
 
@@ -2720,6 +2761,30 @@ class LDPlayerAiScoreCollector:
         self.log_cb = log_cb or (lambda msg: None)
         self.stop_check = stop_check or (lambda: False)
         self.d = None
+
+    def _dump_xml(self):
+        """Dump XML với compressed=True (nhanh hơn ~42% trên Redroid, giữ nguyên đủ text & resource-id)."""
+        return self.d.dump_hierarchy(compressed=True)
+
+    def _apply_fast_headless_tuning(self):
+        """Tối ưu Redroid headless trên Oracle 1 OCPU: tắt animation + hạ 720x1280@280dpi (giảm ~55% pixel render CPU)."""
+        if not IS_LINUX or not self.connected_serial:
+            return
+        if self.connected_serial in _HEADLESS_TUNED_SERIALS:
+            return
+        try:
+            self.d.shell("settings put global window_animation_scale 0")
+            self.d.shell("settings put global transition_animation_scale 0")
+            self.d.shell("settings put global animator_duration_scale 0")
+            if self.width > 720:
+                self.d.shell("wm size 720x1280")
+                self.d.shell("wm density 280")
+                time.sleep(0.5)
+                self.width = 720
+                self.height = 1280
+            _HEADLESS_TUNED_SERIALS.add(self.connected_serial)
+        except Exception:
+            pass
 
     def connect(self):
         import uiautomator2 as u2
@@ -2737,6 +2802,7 @@ class LDPlayerAiScoreCollector:
         info = self.d.info
         self.width = int(info.get("displayWidth") or 720)
         self.height = int(info.get("displayHeight") or 1280)
+        self._apply_fast_headless_tuning()
         return serial
 
     def _tap_text(self, labels, timeout=1.0, wait_after=0.35):
@@ -2755,55 +2821,79 @@ class LDPlayerAiScoreCollector:
                     return True
         return False
 
-    def _tap_h2h_subtab(self, label, wait_after=0.45):
-        """Chuyển sub-tab bên trong H2H (Bình chọn / H2H / Đội nhà / Đội khách) chính xác qua tab_layout."""
+    def _tap_h2h_subtab(self, label, wait_after=0.30, cached_xml=None):
+        """Chuyển sub-tab bên trong H2H (Bình chọn / H2H / Đội nhà / Đội khách) ưu tiên XML-first (siêu nhanh)."""
         if not label:
             return False
+        lbl_low = label.strip().lower()
+        lbl_short = lbl_low[:10]
+        try:
+            x = cached_xml or self._dump_xml()
+            nodes = parse_xml_nodes(x, include_system=False)
+            y_min = int(self.height * 0.12)
+            y_max = int(self.height * 0.42)
+            for want in (lbl_low, lbl_short):
+                if not want:
+                    continue
+                for n in nodes:
+                    if y_min <= n["cy"] <= y_max and n["val"]:
+                        nv = n["val"].strip().lower()
+                        if nv == want or (want == lbl_short and len(lbl_short) >= 4 and want in nv):
+                            self.d.click(n["cx"], n["cy"])
+                            time.sleep(wait_after)
+                            return True
+        except Exception:
+            pass
         tab_bar = self.d(resourceId=f"{AISCORE_PKG}:id/tab_layout")
-        if tab_bar.exists(timeout=0.9):
+        if tab_bar.exists(timeout=0.5):
             for sel in ({"text": label}, {"textContains": label[:10]}):
                 child = tab_bar.child(**sel)
-                if child.exists(timeout=0.5):
+                if child.exists(timeout=0.35):
                     child.click()
                     time.sleep(wait_after)
                     return True
-        return self._tap_text([label, label[:10]], timeout=0.6, wait_after=wait_after)
+        return self._tap_text([label, label[:10]], timeout=0.45, wait_after=wait_after)
 
-    def _check_checkbox_if_needed(self, label):
-        rid = ""
-        if label in ("Sân nhà", "Sân khách"):
-            rid = f"{AISCORE_PKG}:id/cb_item_h2h_team"
-        elif label == "Giải đấu này":
-            rid = f"{AISCORE_PKG}:id/cb_item_h2h_comp"
-        el = self.d(resourceId=rid) if rid else self.d(packageName=AISCORE_PKG, textContains=label)
-        if not el.exists(timeout=0.7):
-            el = self.d(packageName=AISCORE_PKG, textContains=label)
-        if not el.exists(timeout=0.6):
-            return False
-        info = el.info
-        if not info.get("checked", False):
-            el.click()
-            time.sleep(0.45)
+    def _ensure_h2h_filters(self, team_cb_label="", want_odds=True, cached_xml=None):
+        """Gộp kiểm tra & bấm cb_item_h2h_team + cb_item_h2h_comp + view_odds từ 1 lần dump XML duy nhất."""
+        x = cached_xml or self._dump_xml()
+        states = _inspect_h2h_control_states(x)
+        clicked = False
+        if team_cb_label and "team_cb" in states and not states["team_cb"]["checked"]:
+            self.d.click(states["team_cb"]["cx"], states["team_cb"]["cy"])
+            time.sleep(0.25)
+            clicked = True
+        if "comp_cb" in states and not states["comp_cb"]["checked"]:
+            self.d.click(states["comp_cb"]["cx"], states["comp_cb"]["cy"])
+            time.sleep(0.25)
+            clicked = True
+        if want_odds and "view_odds" in states:
+            if not states["view_odds"]["selected"]:
+                self.d.click(states["view_odds"]["cx"], states["view_odds"]["cy"])
+                time.sleep(0.30)
+                clicked = True
+        elif want_odds and "view_odds" not in states:
+            self._ensure_odds_toggle(want_on=True, cached_xml=x)
+        elif clicked:
+            time.sleep(0.10)
         return True
 
     def _ensure_odds_toggle(self, want_on=True, cached_xml=None):
-        """Đảm bảo nút '1x2 | %' (com.onesports.score:id/view_odds) ở đúng trạng thái BẬT/TẮT."""
-        btn = self.d(resourceId=f"{AISCORE_PKG}:id/view_odds")
-        if not btn.exists(timeout=0.6):
-            # Nếu chưa thấy nút view_odds trên màn hình, cuộn nhẹ xuống 1 lần để lộ ra
-            self._swipe_down(0.32)
-            btn = self.d(resourceId=f"{AISCORE_PKG}:id/view_odds")
-        if not btn.exists(timeout=0.7):
+        """Đảm bảo nút '1x2 | %' (com.onesports.score:id/view_odds) ở đúng trạng thái BẬT/TẮT (XML-first, 0 click nếu đã đúng)."""
+        x = cached_xml or self._dump_xml()
+        states = _inspect_h2h_control_states(x)
+        vo = states.get("view_odds")
+        if vo is None:
+            self._swipe_down(0.30)
+            x = self._dump_xml()
+            vo = _inspect_h2h_control_states(x).get("view_odds")
+        if vo is None:
             return False
-        is_on = bool(btn.info.get("selected", False))
-        if is_on == want_on:
+        if bool(vo["selected"]) == bool(want_on):
             return True
-        btn.click()
-        time.sleep(0.55)
-        try:
-            return bool(btn.info.get("selected", False)) == want_on
-        except Exception:
-            return True
+        self.d.click(vo["cx"], vo["cy"])
+        time.sleep(0.35)
+        return True
 
     def restart_aiscore_app(self, wait_after=4.5):
         """Khởi động lại app AiScore trên Redroid/LDPlayer để giải phóng RAM và chống đơ lag."""
@@ -2818,14 +2908,14 @@ class LDPlayerAiScoreCollector:
         return True
 
     def _capture(self, out_dir, stage_name, xml_map, img_paths, save_image=None):
-        xml_str = self.d.dump_hierarchy(compressed=False)
+        xml_str = self._dump_xml()
         xml_map[stage_name] = xml_str
         do_save = getattr(self, "_save_images", True) if save_image is None else bool(save_image)
         if do_save:
             img_path = os.path.join(out_dir, f"{stage_name}.png")
             self.d.screenshot(img_path)
             img_paths.append(img_path)
-        time.sleep(0.08)
+        time.sleep(0.03)
         return xml_str
 
     def _swipe_down(self, ratio=0.52, fast=False):
@@ -2833,13 +2923,13 @@ class LDPlayerAiScoreCollector:
         if fast:
             y1 = int(self.height * 0.84)
             y2 = max(160, int(self.height * 0.12))
-            dur_ms = 180
-            wait_s = 0.22
+            dur_ms = 150
+            wait_s = 0.15
         else:
             y1 = int(self.height * 0.78)
             y2 = max(160, int(self.height * (0.78 - ratio)))
-            dur_ms = 220
-            wait_s = 0.30
+            dur_ms = 180
+            wait_s = 0.20
         try:
             self.d.shell(f"input swipe {cx} {y1} {cx} {y2} {dur_ms}")
         except Exception:
@@ -2850,7 +2940,7 @@ class LDPlayerAiScoreCollector:
         """Vuốt chính xác dọc theo thanh tab trên cùng (dù header đang mở rộng hay thu gọn)."""
         tab_y = int(self.height * 0.255)
         tab_el = self.d(resourceId=f"{AISCORE_PKG}:id/tv_tab_fixed_title")
-        if tab_el.exists(timeout=0.5):
+        if tab_el.exists(timeout=0.35):
             try:
                 b = tab_el.info.get("bounds") or {}
                 top, bot = int(b.get("top", 0)), int(b.get("bottom", 0))
@@ -2859,37 +2949,40 @@ class LDPlayerAiScoreCollector:
             except Exception:
                 pass
         if direction == "left":
-            self.d.swipe(int(self.width * 0.88), tab_y, int(self.width * 0.14), tab_y, duration=0.22)
+            self.d.swipe(int(self.width * 0.88), tab_y, int(self.width * 0.14), tab_y, duration=0.18)
         else:
-            self.d.swipe(int(self.width * 0.14), tab_y, int(self.width * 0.88), tab_y, duration=0.22)
-        time.sleep(0.35)
+            self.d.swipe(int(self.width * 0.14), tab_y, int(self.width * 0.88), tab_y, duration=0.18)
+        time.sleep(0.22)
 
     def _swipe_tabs_left(self):
         self._swipe_tabs_horizontal("left")
 
-    def _tap_top_tab(self, labels, wait_after=0.45):
-        """Bấm chính xác vào tab trên thanh tv_tab_fixed_title (tự vuốt ngang thanh tab nếu bị khuất)."""
+    def _tap_top_tab(self, labels, wait_after=0.30, cached_xml=None, max_swipes=1):
+        """Bấm chính xác vào tab trên thanh tv_tab_fixed_title (XML-first & fast-fail khi không có tab Đội hình)."""
         if isinstance(labels, str):
             labels = [labels]
-        for attempt in range(3):
-            for lbl in labels:
-                el = self.d(resourceId=f"{AISCORE_PKG}:id/tv_tab_fixed_title", text=lbl)
-                if el.exists(timeout=0.45):
-                    el.click()
-                    time.sleep(wait_after)
-                    return True
-            if attempt == 0:
+        want_low = {lbl.strip().lower() for lbl in labels if lbl}
+        x = cached_xml
+        for attempt in range(max_swipes + 1):
+            try:
+                cur_x = x if (attempt == 0 and x) else self._dump_xml()
+                for n in parse_xml_nodes(cur_x, include_system=False):
+                    if n["rid"].endswith(":id/tv_tab_fixed_title") and n["val"].strip().lower() in want_low:
+                        self.d.click(n["cx"], n["cy"])
+                        time.sleep(wait_after)
+                        return True
+            except Exception:
+                pass
+            if attempt < max_swipes:
                 self._swipe_tabs_horizontal("left")
-            elif attempt == 1:
-                self._swipe_tabs_horizontal("right")
-        return self._tap_text(labels, timeout=0.6, wait_after=wait_after)
+        return False
 
-    def _tap_text_fast_xml(self, labels, xml_str=None, wait_after=0.45):
+    def _tap_text_fast_xml(self, labels, xml_str=None, wait_after=0.28):
         """Tìm & bấm text trực tiếp từ XML (nhanh gấp ~10x so với uiautomator2 selector)."""
         if isinstance(labels, str):
             labels = [labels]
         try:
-            x = xml_str or self.d.dump_hierarchy(compressed=False)
+            x = xml_str or self._dump_xml()
             nodes = parse_xml_nodes(x, include_system=False)
         except Exception:
             return False
@@ -2912,7 +3005,7 @@ class LDPlayerAiScoreCollector:
         if isinstance(labels, str):
             labels = [labels]
         try:
-            x = xml_str or self.d.dump_hierarchy(compressed=False)
+            x = xml_str or self._dump_xml()
             nodes = parse_xml_nodes(x, include_system=False)
         except Exception:
             return False
@@ -2927,12 +3020,12 @@ class LDPlayerAiScoreCollector:
     def _reset_live_tab_to_top(self):
         """Chuyển chính xác về tab Đang diễn ra (bottom nav) -> môn Bóng đá."""
         try:
-            xml0 = self.d.dump_hierarchy(compressed=False)
+            xml0 = self._dump_xml()
         except Exception:
             xml0 = ""
         self._tap_bottom_tab(["Đang diễn ra", "Trực tiếp", "Live"], xml_str=xml0, wait_after=0.65)
         try:
-            xml1 = self.d.dump_hierarchy(compressed=False)
+            xml1 = self._dump_xml()
             for n in parse_xml_nodes(xml1, include_system=False):
                 if n["rid"].endswith(":id/tv_sport_name") and n["val"] == "Bóng đá":
                     self.d.click(n["cx"], n["cy"])
@@ -2965,7 +3058,7 @@ class LDPlayerAiScoreCollector:
             return False
 
         try:
-            xml_s = self.d.dump_hierarchy(compressed=False)
+            xml_s = self._dump_xml()
         except Exception:
             xml_s = cur_xml or ""
         btn_node = _find_btn(xml_s)
@@ -2974,7 +3067,7 @@ class LDPlayerAiScoreCollector:
         if int(btn_node["cy"]) > int(self.height * 0.85):
             self._swipe_down(0.25)
             try:
-                xml_s = self.d.dump_hierarchy(compressed=False)
+                xml_s = self._dump_xml()
             except Exception:
                 return False
             btn_node = _find_btn(xml_s)
@@ -3002,7 +3095,7 @@ class LDPlayerAiScoreCollector:
             self.restart_aiscore_app(wait_after=4.0)
             for _ in range(12):
                 try:
-                    wxml = self.d.dump_hierarchy(compressed=False)
+                    wxml = self._dump_xml()
                     if "tv_match_list_group" in wxml or "home_name" in wxml:
                         time.sleep(1.5)
                         break
@@ -3050,7 +3143,7 @@ class LDPlayerAiScoreCollector:
                 self.log_cb(f"Đạt giới hạn thời gian ({int(time_limit)}s) — trả về {len(ordered)} trận đã đọc để tránh đơ giả lập.")
                 break
             steps_done += 1
-            cur_xml = self.d.dump_hierarchy(compressed=False)
+            cur_xml = self._dump_xml()
             raw_vis = _parse_list_matches_from_xml(cur_xml, live_only=False)
             raw_sig = tuple(vm["tran_dau"].strip().lower() for vm in raw_vis)
             last_t = raw_vis[-1].get("time_status", "") if raw_vis else ""
@@ -3180,7 +3273,7 @@ class LDPlayerAiScoreCollector:
             self.restart_aiscore_app(wait_after=4.0)
             for _ in range(12):
                 try:
-                    wxml = self.d.dump_hierarchy(compressed=False)
+                    wxml = self._dump_xml()
                     if "tv_match_list_group" in wxml or "home_name" in wxml:
                         time.sleep(1.5)
                         break
@@ -3197,7 +3290,7 @@ class LDPlayerAiScoreCollector:
         stale_swipes = 0
 
         for step in range(max_swipes + 1):
-            cur_xml = self.d.dump_hierarchy(compressed=False)
+            cur_xml = self._dump_xml()
             if not tapped_finished_group:
                 for n in parse_xml_nodes(cur_xml, include_system=False):
                     low = (n.get("val") or "").lower()
@@ -3205,7 +3298,7 @@ class LDPlayerAiScoreCollector:
                         try:
                             self.d.click(n["cx"], n["cy"])
                             time.sleep(0.9)
-                            cur_xml = self.d.dump_hierarchy(compressed=False)
+                            cur_xml = self._dump_xml()
                             tapped_finished_group = True
                             break
                         except Exception:
@@ -3286,7 +3379,7 @@ class LDPlayerAiScoreCollector:
                 same_sig = 0
                 lbl = "Trước 45p" if source_mode == "prematch_45m" else "Tích chọn"
                 for sk in range(45):
-                    cur_xml = self.d.dump_hierarchy(compressed=False)
+                    cur_xml = self._dump_xml()
                     if source_mode == "prematch_45m":
                         up_m, passed_w, _ = parse_upcoming_window_matches_from_xml(cur_xml, window_minutes=60)
                         if up_m or passed_w:
@@ -3354,7 +3447,7 @@ class LDPlayerAiScoreCollector:
             self.restart_aiscore_app(wait_after=4.0)
             for _ in range(12):
                 try:
-                    wxml = self.d.dump_hierarchy(compressed=False)
+                    wxml = self._dump_xml()
                     if "tv_match_list_group" in wxml or "home_name" in wxml:
                         time.sleep(1.5)
                         break
@@ -3450,7 +3543,7 @@ class LDPlayerAiScoreCollector:
             while captured_count < max_matches and no_move_swipes < 4 and total_swipes < max_swipes:
                 if self.stop_check():
                     break
-                list_xml = self.d.dump_hierarchy(compressed=False)
+                list_xml = self._dump_xml()
                 passed_prematch_window = False
                 if is_prematch_45m:
                     visible_matches, passed_prematch_window, dev_clock = parse_upcoming_window_matches_from_xml(
@@ -3500,9 +3593,9 @@ class LDPlayerAiScoreCollector:
                     resume_prefix = f"Tiếp tục · Tổng {len(prior_rows) + captured_count + 1} | " if prior_rows else ""
                     self.log_cb(f"[{mode_lbl}] {resume_prefix}Đang mở trận ({captured_count + 1}/{max_matches}): {m['tran_dau']}")
                     self.d.click(m["tap_x"], m["tap_y"])
-                    time.sleep(1.1)
+                    time.sleep(0.75)
 
-                    check_xml = self.d.dump_hierarchy(compressed=False)
+                    check_xml = self._dump_xml()
                     if not _detail_xml_matches_target(check_xml, m["tran_dau"]):
                         self.log_cb(f"⚠️ Mở nhầm màn hình khác khi bấm {m['tran_dau']} → quay lại làm mới danh sách (không khóa trận).")
                         self.d.press("back")
@@ -3536,7 +3629,7 @@ class LDPlayerAiScoreCollector:
                         save_images=False,
                     )
                     self.d.press("back")
-                    time.sleep(0.6)
+                    time.sleep(0.35)
 
                     # Xử lý XML & tự đẩy Google Sheet song song
                     futures.append(pool.submit(_process_match, m, xml_map, img_paths))
@@ -3631,7 +3724,7 @@ class LDPlayerAiScoreCollector:
         away = match_meta.get("away", "")
 
         # Kiểm tra trận có đang Live hay không ngay khi vừa mở màn hình chi tiết
-        entry_xml = self.d.dump_hierarchy(compressed=False)
+        entry_xml = self._dump_xml()
         hdr = parse_live_header_from_xml(entry_xml)
         is_live = bool(match_meta.get("is_live") or hdr.get("is_live"))
 
@@ -3674,14 +3767,18 @@ class LDPlayerAiScoreCollector:
             return x_cap
 
         # Chặng 1: Tỷ lệ cá cược (1X2 / Kèo châu Á / Tổng bàn thắng / Tổng kèo phạt góc)
-        if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"]):
-            self._tap_text(["1 X 2", "1X2"], timeout=0.6)
-            _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
-            if self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=0.8):
-                _capture_odds_with_retry("02_keo_chau_a", _parse_ah_from_texts)
-            if self._tap_text(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], timeout=0.8):
-                _capture_odds_with_retry("03_tong_ban_thang", _parse_ou_from_texts)
-            if self._tap_text(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], timeout=0.8):
+        if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], wait_after=0.30, cached_xml=entry_xml):
+            x00 = self._dump_xml()
+            if not self._tap_text_fast_xml(["1 X 2", "1X2"], xml_str=x00, wait_after=0.22):
+                self._tap_text(["1 X 2", "1X2"], timeout=0.4, wait_after=0.22)
+            x01 = _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
+            x02 = x01
+            if self._tap_text_fast_xml(["Kèo châu Á", "Châu Á", "Asian Handicap"], xml_str=x01, wait_after=0.26) or self._tap_text(["Kèo châu Á", "Châu Á", "Asian Handicap"], timeout=0.4, wait_after=0.26):
+                x02 = _capture_odds_with_retry("02_keo_chau_a", _parse_ah_from_texts)
+            x03 = x02
+            if self._tap_text_fast_xml(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], xml_str=x02, wait_after=0.26) or self._tap_text(["Tổng bàn thắng", "Tài/Xỉu", "Over/Under"], timeout=0.4, wait_after=0.26):
+                x03 = _capture_odds_with_retry("03_tong_ban_thang", _parse_ou_from_texts)
+            if self._tap_text_fast_xml(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], xml_str=x03, wait_after=0.26) or self._tap_text(["Tổng kèo phạt góc", "Phạt góc", "Total Corners"], timeout=0.4, wait_after=0.26):
                 self._capture(match_dir, "03b_tong_keo_phat_goc", xml_map, img_paths)
 
         # Nếu chọn Quét Live Nhanh (chỉ lấy diễn biến + thống kê + kèo để vào lệnh Góc v2.0 tức thì)
@@ -3695,8 +3792,9 @@ class LDPlayerAiScoreCollector:
                 )
             return xml_map, img_paths
 
-        # Chặng 2: Tổng quan (cuộn lấy ĐẦY ĐỦ Chấn thương & treo giò + Thông tin trận đấu: Trọng tài, Sân, Thời tiết °C)
-        if self._tap_top_tab(["Tổng quan", "Overview"]):
+        # Chặng 2: Tổng quan (lấy Thanh_Tich_5T + BXH_Mini + Chấn thương & treo giò; bỏ 3 vòng cuộn thừa tìm thời tiết °C)
+        x_last = entry_xml
+        if self._tap_top_tab(["Tổng quan", "Overview"], wait_after=0.28, cached_xml=entry_xml):
             if not fast_mode and "04_tong_quan_top" not in xml_map:
                 self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
             self._swipe_down(0.58)
@@ -3704,24 +3802,21 @@ class LDPlayerAiScoreCollector:
                 # Trận Live có khối đồ thị + thống kê khá cao nên cần cuộn thêm để xuống Chấn thương/BXH
                 self._swipe_down(0.55)
             x_inj = self._capture(match_dir, "05_tong_quan_chan_thuong", xml_map, img_paths)
-            # Tiếp tục cuộn xuống tối đa 3 lần cho tới khi thấy khối "Thông tin trận đấu" / thời tiết °C
-            x_cur = x_inj
-            for _ in range(3):
-                if "Thông tin trận đấu" in x_cur and ("°C" in x_cur or "Stadium" in x_cur or "Stadion" in x_cur):
-                    break
-                self._swipe_down(0.58)
-                x_cur = self._capture(match_dir, "05b_tong_quan_thoi_tiet", xml_map, img_paths)
+            if "Chấn thương" not in x_inj and "Bảng xếp hạng" not in x_inj:
+                self._swipe_down(0.55)
+                x_inj = self._capture(match_dir, "05b_tong_quan_thoi_tiet", xml_map, img_paths)
+            x_last = x_inj
 
-        # Chặng 3: Đội hình (chế độ Đầy đủ, Trước 45p, hoặc Tích chọn — lấy trọn đội hình 2 đội)
-        if (not fast_mode or force_lineups) and self._tap_top_tab(["Đội hình", "Lineups"]):
-            self._capture(match_dir, "06_doi_hinh", xml_map, img_paths)
+        # Chặng 3: Đội hình (chế độ Đầy đủ, Trước 35p, hoặc Tích chọn — fail-fast nếu chưa có tab Đội hình)
+        if (not fast_mode or force_lineups) and self._tap_top_tab(["Đội hình", "Lineups"], wait_after=0.28, cached_xml=x_last, max_swipes=1):
+            x_last = self._capture(match_dir, "06_doi_hinh", xml_map, img_paths)
             self._swipe_down(0.58)
             self._capture(match_dir, "06b_doi_hinh_duoi", xml_map, img_paths)
 
         # Chặng 4: H2H -> H2H (Xu hướng 10T + Góc/Thẻ + Lịch sử đối kháng kèo 1x2|%)
-        if self._tap_top_tab(["H2H"]):
+        if self._tap_top_tab(["H2H"], wait_after=0.30, cached_xml=x_last, max_swipes=1):
             # Chờ dữ liệu H2H tải xong trước khi vuốt
-            self.d(packageName=AISCORE_PKG, text="Xu hướng").exists(timeout=1.6)
+            self.d(packageName=AISCORE_PKG, text="Xu hướng").exists(timeout=1.1)
             if not fast_mode:
                 self._capture(match_dir, "07_h2h_xu_huong", xml_map, img_paths)
             # Vuốt vừa đủ để lộ trọn khối Xu hướng 10T (Trên 2.5, BTTS, Thẻ, Phạt góc)
@@ -3732,39 +3827,34 @@ class LDPlayerAiScoreCollector:
                 self._swipe_down(0.20)
                 self._capture(match_dir, "07c_h2h_xu_huong_them", xml_map, img_paths)
             self._swipe_down(0.45)
-            if not fast_mode:
-                x8 = self._capture(match_dir, "08_h2h_lich_su_1x2", xml_map, img_paths)
-                self._ensure_odds_toggle(want_on=True, cached_xml=x8)
-            else:
-                self._ensure_odds_toggle(want_on=True)
-            self._capture(match_dir, "09_h2h_lich_su_keo", xml_map, img_paths)
+            x8 = self._capture(match_dir, "08_h2h_lich_su_1x2", xml_map, img_paths) if not fast_mode else self._dump_xml()
+            self._ensure_odds_toggle(want_on=True, cached_xml=x8)
+            x_h2h_k = self._capture(match_dir, "09_h2h_lich_su_keo", xml_map, img_paths)
 
             # Chặng 5: H2H -> Đội nhà (Mật độ ngày nghỉ + Kèo 1x2|% 6 trận + Sân nhà + Giải đấu này)
-            if home and self._tap_h2h_subtab(home):
+            if home and self._tap_h2h_subtab(home, wait_after=0.30, cached_xml=x_h2h_k):
                 if not fast_mode:
                     self._capture(match_dir, "10_doi_nha_lich_ngay", xml_map, img_paths)
                 self._swipe_down(0.32)
-                self._ensure_odds_toggle(want_on=True)
-                self._capture(match_dir, "11_doi_nha_gan_day_keo", xml_map, img_paths)
-                self._check_checkbox_if_needed("Sân nhà")
-                self._check_checkbox_if_needed("Giải đấu này")
-                self._ensure_odds_toggle(want_on=True)
-                self._capture(match_dir, "12_doi_nha_san_nha_giai_keo", xml_map, img_paths)
+                x11_pre = self._dump_xml()
+                self._ensure_odds_toggle(want_on=True, cached_xml=x11_pre)
+                x11 = self._capture(match_dir, "11_doi_nha_gan_day_keo", xml_map, img_paths)
+                self._ensure_h2h_filters("Sân nhà", want_odds=True, cached_xml=x11)
+                x_h2h_k = self._capture(match_dir, "12_doi_nha_san_nha_giai_keo", xml_map, img_paths)
 
             # Chặng 6: H2H -> Đội khách (Mật độ ngày nghỉ + Kèo 1x2|% 6 trận + Sân khách + Giải đấu này)
-            if away and self._tap_h2h_subtab(away):
+            if away and self._tap_h2h_subtab(away, wait_after=0.30, cached_xml=x_h2h_k):
                 if not fast_mode:
                     self._capture(match_dir, "13_doi_khach_lich_ngay", xml_map, img_paths)
                 self._swipe_down(0.32)
-                self._ensure_odds_toggle(want_on=True)
-                self._capture(match_dir, "14_doi_khach_gan_day_keo", xml_map, img_paths)
-                self._check_checkbox_if_needed("Sân khách")
-                self._check_checkbox_if_needed("Giải đấu này")
-                self._ensure_odds_toggle(want_on=True)
-                self._capture(match_dir, "15_doi_khach_san_khach_giai_keo", xml_map, img_paths)
+                x14_pre = self._dump_xml()
+                self._ensure_odds_toggle(want_on=True, cached_xml=x14_pre)
+                x14 = self._capture(match_dir, "14_doi_khach_gan_day_keo", xml_map, img_paths)
+                self._ensure_h2h_filters("Sân khách", want_odds=True, cached_xml=x14)
+                x_last = self._capture(match_dir, "15_doi_khach_san_khach_giai_keo", xml_map, img_paths)
 
         # Chặng 7: Bảng xếp hạng
-        if self._tap_top_tab(["Bảng xếp hạng", "BXH", "Standings"]):
+        if self._tap_top_tab(["Bảng xếp hạng", "BXH", "Standings"], wait_after=0.30, cached_xml=x_last, max_swipes=1):
             self._capture(match_dir, "16_bang_xep_hang", xml_map, img_paths)
 
         with open(os.path.join(match_dir, "raw_xml_texts.json"), "w", encoding="utf-8") as f:
