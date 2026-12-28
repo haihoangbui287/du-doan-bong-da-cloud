@@ -720,6 +720,94 @@ def _has_valid_preview_odd(match_dict):
     return bool(re.search(r"\d+[.,]\d+", raw))
 
 
+def _strip_vn_accents_prio(s):
+    import unicodedata
+    txt = str(s or "").replace("đ", "d").replace("Đ", "D")
+    return "".join(ch for ch in unicodedata.normalize("NFKD", txt) if not unicodedata.combining(ch)).lower()
+
+
+def score_league_priority(league_name, tran_dau=""):
+    """Phan tang uu tien quet tran khung gio cao diem (1 = cao nhat Top5/Cup Chau Au -> 5 = Tre/Nu/Giao huu)."""
+    lg_raw = str(league_name or "").strip().lower()
+    td_raw = str(tran_dau or "").strip().lower()
+    lg = _strip_vn_accents_prio(lg_raw)
+    td = _strip_vn_accents_prio(td_raw)
+    both = f"{lg} {td}"
+
+    # Tier 5 CHECK FIRST: tranh nang nham U21 Premier League, Women's Super League, Giao huu...
+    t5_pats = (
+        r"\bu\s?(?:16|17|18|19|20|21|22|23)\b",
+        r"\b(?:youth|reserve|reserves|amateur|esports|e-soccer|simulated|ladies|women|femenil|femminile|frauen|feminine|friendly|friendlies)\b",
+        r"\b(?:tre|du bi|giao huu|nu)\b",
+    )
+    if any(re.search(pat, both, re.I) for pat in t5_pats):
+        return (5, "Tre/Nu/Giao huu")
+
+    # Tier 2 exceptions that contain Tier 1 substrings (vd: 2. Bundesliga, BRA-Serie A, La Liga 2, Austrian Bundesliga)
+    t2_override_kw = (
+        "la liga 2", "segunda", "2. bundesliga", "bundesliga 2", "hang nhi",
+        "bra-serie a", "brazil", "brasileirao", "ecu-serie a", "ecuador",
+        "aut-bundesliga", "austria", "ao-", "giai ao",
+        "championship", "hang nhat anh", "eng-championship",
+        "eredivisie", "ha lan", "ned-",
+        "primeira liga", "liga portugal", "bo dao nha", "por-",
+        "super lig", "tho nhi ky", "tur-",
+        "pro league", "jupiler", "bel-",
+        "premiership", "scotland", "sco-",
+        "serie b", "ligue 2",
+        "fa cup", "efl cup", "carabao", "dfb-pokal", "dfb pokal", "coppa italia", "copa del rey", "coupe de france",
+        "afc champions", "libertadores", "sudamericana",
+        "v.league", "v-league", "vdqg viet nam", "viet nam",
+        "j1", "j-league", "j.league", "jpn-",
+        "k-league", "k league", "kor-",
+        "a-league", "a league", "aus-",
+        "mls", "nha nghe my", "usa-",
+        "saudi", "a rap xe ut", "sau-",
+        "argentina", "liga profesional", "arg-",
+        "liga mx", "mexico", "mex-",
+        "super league", "thuy si", "sui-", "dan mach", "superliga", "den-",
+        "na uy", "eliteserien", "nor-", "allsvenskan", "thuy dien", "swe-",
+        "hy lap", "greece", "gre-", "ekstraklasa", "ba lan", "pol-",
+    )
+
+    # Tier 1: Top 5 Chau Au & Cup Chau Au / Giai quoc te lon
+    t1_kw = (
+        "champions league", "europa league", "conference league",
+        "cup c1", "cup c2", "cup c3", "uefa cl", "nations league",
+        "world cup", "euro ", "copa america", "asian cup", "afcon",
+        "premier league", "ngoai hang anh", "eng-premier", "epl",
+        "la liga", "laliga", "esp-la liga", "vdqg tay ban nha",
+        "ita-serie a", "vdqg y",
+        "ger-bundesliga", "vdqg duc",
+        "ligue 1", "fra-ligue 1", "vdqg phap",
+    )
+    is_t2_override = any(k in lg for k in t2_override_kw)
+    if not is_t2_override:
+        if any(k in lg for k in t1_kw):
+            return (1, "Top5/Cup Chau Au")
+        if re.search(r"\bserie a\b", lg) and not any(x in lg for x in ("bra", "ecu", "col", "chi", "mex")):
+            return (1, "Top5/Cup Chau Au")
+        if re.search(r"\bbundesliga\b", lg) and not any(x in lg for x in ("2.", "aut", "austria", "ao")):
+            return (1, "Top5/Cup Chau Au")
+
+    if is_t2_override:
+        return (2, "Giai chinh/Hang nhat")
+
+    # Tier 3: Chuyen nghiep hang 2 / khu vuc
+    t3_kw = (
+        "league one", "league two", "eng-league", "eerste divisie",
+        "j2", "j3", "k league 2", "thai league", "indonesia", "idn-",
+        "china", "chn-", "malaysia", "romania", "rou-", "czech", "cze-",
+        "croatia", "cro-", "serbia", "srb-", "ukraine", "ukr-", "russia", "rus-",
+        "chile", "chi-", "colombia", "col-", "uruguay", "uru-", "egypt", "egy-",
+        "morocco", "botola", "mar-", "liga 1", "liga i",
+    )
+    if any(k in lg for k in t3_kw):
+        return (3, "Hang 2/Khu vuc")
+
+    return (4, "Giai nho/Khac")
+
+
 def parse_upcoming_window_matches_from_xml(xml_str, window_minutes=45, device_hhmm="", require_odds=True):
     """Lọc các trận SẮP DIỄN RA trong khoảng 0..window_minutes phút tới từ màn hình AiScore (theo giờ VN UTC+7)."""
     # AiScore hiển thị tv_time theo giờ Việt Nam (UTC+7), nên luôn so với giờ VN thực tế (tránh lệch múi giờ UTC trên Redroid)
@@ -3333,9 +3421,14 @@ class LDPlayerAiScoreCollector:
                 self.d.shell(f"am send-trim-memory {AISCORE_PKG} MODERATE")
             except Exception:
                 pass
-        # Sắp xếp chuẩn: trận Live lên đầu, tiếp theo là các trận sắp đá gần nhất trước
+        # Sắp xếp 24/7 theo ưu tiên giải chính (T1->T5), sau đó mới tới giờ đá gần nhất
+        for r in ordered:
+            pt, pl = score_league_priority(r.get("league", ""), r.get("tran_dau", ""))
+            r["priority_tier"] = pt
+            r["priority_label"] = pl
         ordered.sort(key=lambda r: (
             0 if r.get("is_live") else 1,
+            int(r.get("priority_tier") or 4),
             99999 if (r.get("mins_until_kickoff") is None) else int(r["mins_until_kickoff"]),
         ))
         return ordered, now_vn_hhmm
@@ -3612,6 +3705,93 @@ class LDPlayerAiScoreCollector:
         expand_attempts = 0
         has_upcoming_seen = False
         reset_cycles = 0
+        # Pass 1: Quet nhanh XML (khong mo tran) de chon dung top giai chinh trong khung gio cao diem (T7/CN 18h, 22h)
+        recon_prioritized = False
+        if is_prematch_45m and target_keys is None:
+            discovered = {}
+            recon_swipes = 0
+            recon_no_move = 0
+            recon_last_sig = None
+            recon_idx = 0
+            self.log_cb(f"[Uu tien {prematch_window_min}p] Dang do nhanh danh sach XML de xep hang giai chinh truoc...")
+            while recon_swipes < 18 and recon_no_move < 3 and not self.stop_check():
+                rxml = self._dump_xml()
+                rxml_low = str(rxml or "").lower()
+                if (
+                    "tv_tab_main_name" not in rxml_low
+                    and "home_name" not in rxml_low
+                    and "tv_match_list_group" not in rxml_low
+                    and "hien thi cac tran dau sap dien ra" not in _strip_vn_accents_prio(rxml_low)
+                ):
+                    break
+                r_vis, r_passed, _ = parse_upcoming_window_matches_from_xml(
+                    rxml,
+                    window_minutes=prematch_window_min,
+                )
+                r_raw = _parse_list_matches_from_xml(rxml, live_only=False)
+                r_sig = tuple(m["tran_dau"].strip().lower() for m in r_raw)
+                for rm in r_vis:
+                    rk = re.sub(r"\s+", " ", rm["tran_dau"].strip().lower())
+                    rnk = _norm_match_skip_key(rk)
+                    if rk in seen_keys or (rnk and rnk in seen_norm_keys) or rk in discovered:
+                        continue
+                    prio_tier, prio_lbl = score_league_priority(rm.get("league", ""), rm.get("tran_dau", ""))
+                    discovered[rk] = {
+                        "key": rk,
+                        "norm_key": rnk,
+                        "tran_dau": rm["tran_dau"],
+                        "league": rm.get("league", ""),
+                        "mins": int(rm.get("mins_until_kickoff") or 0),
+                        "tier": prio_tier,
+                        "tier_lbl": prio_lbl,
+                        "idx": recon_idx,
+                    }
+                    recon_idx += 1
+                if r_passed:
+                    break
+                if r_sig and r_sig == recon_last_sig:
+                    recon_no_move += 1
+                else:
+                    recon_no_move = 0
+                    recon_last_sig = r_sig
+                if recon_swipes < 17 and recon_no_move < 3:
+                    self._swipe_down(ratio=0.68, fast=True)
+                    recon_swipes += 1
+                else:
+                    break
+
+            if not discovered:
+                self.log_cb(f"[Uu tien {prematch_window_min}p] Khong thay tran moi nao trong {prematch_window_min}p toi.")
+                return rows_out
+
+            ranked = sorted(discovered.values(), key=lambda x: (x["tier"], x["mins"], x["idx"]))
+            chosen = ranked[:max_matches]
+            t1_cnt = sum(1 for x in chosen if x["tier"] == 1)
+            t2_cnt = sum(1 for x in chosen if x["tier"] == 2)
+            preview = ", ".join(f"{x['tran_dau']} [T{x['tier']}]" for x in chosen[:4])
+            self.log_cb(
+                f"Uu tien giai chinh: thay {len(discovered)} tran trong {prematch_window_min}p "
+                f"-> chon top {len(chosen)} tran (T1:{t1_cnt}, T2:{t2_cnt}): {preview}"
+            )
+            target_keys = {x["key"] for x in chosen}
+            target_norm_keys = {x["norm_key"] for x in chosen if x["norm_key"]}
+            max_matches = len(chosen)
+            max_swipes = max(max_swipes, 65)
+            recon_prioritized = True
+
+            if recon_swipes > 0 and not self.stop_check():
+                self.restart_aiscore_app(wait_after=3.5)
+                for _ in range(10):
+                    try:
+                        wxml = self._dump_xml()
+                        if "tv_match_list_group" in wxml or "home_name" in wxml:
+                            time.sleep(1.0)
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(0.7)
+                self._ensure_aiscore_favorites(source_mode="prematch_45m", skip_live_first=False)
+
         escape_backs = 0
         mismatch_retries = {}
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -3670,7 +3850,9 @@ class LDPlayerAiScoreCollector:
                         continue
 
                     mode_lbl = (
-                        "Tích chọn"
+                        f"Ưu tiên {prematch_window_min}p"
+                        if recon_prioritized
+                        else "Tích chọn"
                         if target_keys is not None
                         else (
                             f"Trước {prematch_window_min}p"

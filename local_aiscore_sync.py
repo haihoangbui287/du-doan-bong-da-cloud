@@ -1976,6 +1976,16 @@ def build_ui_html():
       border-radius:7px; padding:7px 9px; font-size:13px;
     }}
     .badge {{ display:inline-block; padding:3px 8px; border-radius:999px; font-size:11.5px; font-weight:700; }}
+    .ai-chip {{ display:inline-flex; align-items:center; gap:2px; padding:1px 6px; border-radius:999px; font-size:11px; font-weight:700; font-family:ui-monospace,Consolas,monospace; white-space:nowrap; border:1px solid transparent; cursor:help; line-height:1.45; }}
+    .ai-chip sup {{ font-size:9px; line-height:1; opacity:0.95; margin-left:1px; }}
+    .ai-he {{ background:rgba(245,158,11,0.16); color:#fcd34d; border-color:rgba(245,158,11,0.45); }}
+    .ai-h4 {{ background:rgba(139,92,246,0.18); color:#c4b5fd; border-color:rgba(139,92,246,0.45); }}
+    .ai-38 {{ background:rgba(56,189,248,0.15); color:#38bdf8; border-color:rgba(56,189,248,0.42); }}
+    .ai-36 {{ background:rgba(34,211,238,0.14); color:#22d3ee; border-color:rgba(34,211,238,0.40); }}
+    .ai-35 {{ background:rgba(16,185,129,0.15); color:#34d399; border-color:rgba(16,185,129,0.42); }}
+    .ai-lite {{ background:rgba(148,163,184,0.14); color:#cbd5e1; border-color:rgba(148,163,184,0.35); }}
+    .ai-static {{ background:rgba(100,116,139,0.14); color:#94a3b8; border-color:rgba(100,116,139,0.32); }}
+    .ai-legend {{ display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; margin-top:6px; font-size:11px; color:#94a3b8; }}
     .b-over {{ background:#14532d; color:#86efac; }}
     .b-under {{ background:#78350f; color:#fcd34d; }}
     .b-nobet {{ background:#450a0a; color:#fca5a5; }}
@@ -2164,6 +2174,7 @@ def build_ui_html():
       </select>
       <select id="botFallbackModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Model Free dự phòng khi hết trần Helium, khung 00h-06h, hoặc model Free gặp lỗi">
         <option value="auto">🔄 Dự phòng Free: Tự động (3.5 → 3.8 → 3.6 → Hydrogen → Lite)</option>
+        <option value="free_then_helium">🛡️ Free chính hết → Helium Paid (3.5 → 3.8 → 3.6 → Hydrogen → ✦ He Paid)</option>
         <option value="gemini-3.5-flash">🔄 Ưu tiên Free: 3.5 Flash (lỗi → 3.8 / 3.6 / Hydrogen / Lite)</option>
         <option value="gemini-3.8-flash">🔄 Ưu tiên Free: 3.8 Flash (lỗi → 3.5 / 3.6 / Hydrogen / Lite)</option>
         <option value="gemini-3.6-flash">🔄 Ưu tiên Free: 3.6 Flash (lỗi → 3.5 / 3.8 / Hydrogen / Lite)</option>
@@ -2205,11 +2216,22 @@ def build_ui_html():
     <div id="botPicksGrid" class="pick-grid"></div>
     <details id="botHistoryDetails" style="display:none;margin-top:12px;" open>
       <summary style="cursor:pointer;color:var(--blue);font-size:13px;font-weight:700;">📊 Lịch sử kèo Bot đã chốt &amp; ADN tích lũy sau trận (SQLite)</summary>
-      <div class="table-box" style="margin-top:8px;">
+      <div class="ai-legend">
+        <span>Ký hiệu AI:</span>
+        <span class="ai-chip ai-he" title="gemini-helium · Paid">✦ He</span>
+        <span class="ai-chip ai-h4" title="gemini-4-hydrogen · Free">◈ H4</span>
+        <span class="ai-chip ai-38" title="gemini-3.8-flash · Free">⚡3.8</span>
+        <span class="ai-chip ai-36" title="gemini-3.6-flash · Free">⚡3.6</span>
+        <span class="ai-chip ai-35" title="gemini-3.5-flash · Free">⚡3.5</span>
+        <span class="ai-chip ai-lite" title="gemini-flash-lite · Free">◦ L</span>
+        <span class="ai-chip ai-static" title="Fallback tĩnh">⚙ Tĩnh</span>
+        <span>· <code>⁺</code> Dynamic (di chuột vào nhãn để xem chi tiết)</span>
+      </div>
+      <div class="table-box" style="margin-top:6px;">
         <table>
           <thead>
             <tr>
-              <th>Ngày/Giờ</th><th>Trận đấu</th><th>Kèo chính</th><th>Odds</th><th>Điểm</th><th>Tỷ số</th><th>Kết quả</th><th>PnL</th><th>ADN tích lũy sau trận</th>
+              <th>Ngày/Giờ</th><th>Trận đấu</th><th>Kèo chính</th><th>Odds</th><th>Điểm</th><th style="text-align:center;">AI</th><th>Tỷ số</th><th>Kết quả</th><th>PnL</th><th>ADN tích lũy sau trận</th>
             </tr>
           </thead>
           <tbody id="botPredBody"></tbody>
@@ -2263,7 +2285,7 @@ def build_ui_html():
         <div class="table-box" style="max-height:290px;">
           <table>
             <thead>
-              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Giải đấu</th><th>Kèo</th><th>Điểm</th><th>Mô hình / Suy nghĩ</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
+              <tr><th>ID</th><th>Ngày</th><th>Trận đấu</th><th>Giải đấu</th><th>Kèo</th><th>Điểm</th><th style="text-align:center;">AI</th><th>TT</th><th>FT</th><th>HT</th><th>Góc</th><th>Thao tác</th></tr>
             </thead>
             <tbody id="openPredsBody">
               <tr><td colspan="12" style="text-align:center;color:var(--muted);padding:10px;">Bấm "↻ Tải lại DS" để xem các trận chưa chấm.</td></tr>
@@ -2686,7 +2708,7 @@ function renderBotUi(d) {{
       : '🧬 Kho ADN SQLite VPS chưa có dữ liệu';
     const tgLast = state.last_telegram_status ? ` | ✈️ ${{state.last_telegram_status}} (${{state.last_telegram_at || ''}})` : '';
     const skipTxt = cfg.skip_scanned_in_prematch !== false ? ' | ⏭️ Bỏ qua trận đã quét/chốt' : '';
-    const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 35}}p mỗi ${{cfg.prematch_interval_min || 15}}p${{skipTxt}}` : '';
+    const pmTxt = cfg.auto_prematch_45m !== false ? ` | ⏰ Auto quét trước ${{cfg.prematch_window_min || 35}}p mỗi ${{cfg.prematch_interval_min || 10}}p${{skipTxt}}` : '';
     st.textContent = `${{dnaLine}}\n✈️ ${{tgStr}}${{tgLast}}${{pmTxt}}`;
   }}
 
@@ -2707,6 +2729,7 @@ function renderBotUi(d) {{
     const isNightManualHelium = !isFlashOnly && !isHeliumUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date === gb.vn_today);
     const capHit = !isHeliumUnlimited && (Number(gb.today_flash_calls || 0) >= Number(gb.daily_flash_cap || 20));
     const fbMap = {{
+      'free_then_helium': 'Free chính → ✦ He Paid',
       'gemini-3.5-flash': '3.5 Flash Free',
       'gemini-3.8-flash': '3.8 Flash Free',
       'gemini-3.6-flash': '3.6 Flash Free',
@@ -2835,12 +2858,34 @@ function renderBotUi(d) {{
         const pnlNum = Number(rp.pnl_units || 0);
         const pnlTxt = stCode === 'PENDING' ? '—' : `${{pnlNum >= 0 ? '+' : ''}}${{pnlNum.toFixed(2)}}u`;
         const scoreTxt = rp.score_ft ? `${{rp.score_ft}}${{rp.score_ht ? ' (' + rp.score_ht + ')' : ''}}` : 'Chờ KQ';
+        const _escAi = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+        const _aiBadgeHtml = (mRaw, tRaw) => {{
+          const m = String(mRaw || '').trim();
+          const tl = String(tRaw || '').trim();
+          const ml = m.toLowerCase();
+          const isDyn = tl.toLowerCase().includes('dynamic');
+          let cls = 'ai-static', lbl = '—';
+          if (ml.includes('helium')) {{ cls = 'ai-he'; lbl = '✦ He'; }}
+          else if (ml.includes('hydrogen') || ml.includes('4-h')) {{ cls = 'ai-h4'; lbl = '◈ H4'; }}
+          else if (ml.includes('3.8')) {{ cls = 'ai-38'; lbl = '⚡3.8'; }}
+          else if (ml.includes('3.6')) {{ cls = 'ai-36'; lbl = '⚡3.6'; }}
+          else if (ml.includes('3.5') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.5'; }}
+          else if (ml.includes('3.1') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.1'; }}
+          else if (ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L'; }}
+          else if (ml.includes('3.5')) {{ cls = 'ai-35'; lbl = '⚡3.5'; }}
+          else if (ml.includes('fallback') || ml.includes('tĩnh')) {{ cls = 'ai-static'; lbl = '⚙ Tĩnh'; }}
+          else if (m) {{ cls = 'ai-lite'; lbl = _escAi(m.slice(0, 8)); }}
+          const dynSup = isDyn ? '<sup>⁺</sup>' : '';
+          const tip = m ? `${{m}}${{tl ? ' · Suy nghĩ: ' + tl : ''}}` : (tl || 'Không rõ model');
+          return `<span class="ai-chip ${{cls}}" title="${{_escAi(tip)}}">${{lbl}}${{dynSup}}</span>`;
+        }};
         const cells = [
           (rp.created_at || '').slice(5, 16),
           rp.tran_dau || '',
           rp.keo_chinh || '',
           rp.ty_le_odds ?? '',
           `${{rp.diem_tin_cay ?? '-'}}/10`,
+          '__AI_BADGE__',
           scoreTxt,
           stCode,
           pnlTxt,
@@ -2848,9 +2893,14 @@ function renderBotUi(d) {{
         ];
         cells.forEach((val, idx) => {{
           const td = document.createElement('td');
-          td.textContent = String(val);
-          if (idx === 6) {{ td.style.color = stColor; td.style.fontWeight = '700'; }}
-          if (idx === 8) {{ td.style.maxWidth = '340px'; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.title = String(val); }}
+          if (idx === 5) {{
+            td.innerHTML = _aiBadgeHtml(rp.model_used, rp.thinking_level);
+            td.style.textAlign = 'center';
+          }} else {{
+            td.textContent = String(val);
+            if (idx === 7) {{ td.style.color = stColor; td.style.fontWeight = '700'; }}
+            if (idx === 9) {{ td.style.maxWidth = '340px'; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.title = String(val); }}
+          }}
           tr.appendChild(td);
         }});
         predBody.appendChild(tr);
@@ -2867,6 +2917,27 @@ function renderBotUi(d) {{
     sumBox.style.display = 'none';
   }}
 
+  const _escCardAi = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const _cardAiSigHtml = (mRaw, tRaw) => {{
+    const m = String(mRaw || '').trim();
+    const tl = String(tRaw || '').trim();
+    const ml = m.toLowerCase();
+    const isDyn = tl.toLowerCase().includes('dynamic');
+    let cls = 'ai-static', lbl = '—';
+    if (ml.includes('helium')) {{ cls = 'ai-he'; lbl = '✦ He'; }}
+    else if (ml.includes('hydrogen') || ml.includes('4-h')) {{ cls = 'ai-h4'; lbl = '◈ H4'; }}
+    else if (ml.includes('3.8')) {{ cls = 'ai-38'; lbl = '⚡3.8'; }}
+    else if (ml.includes('3.6')) {{ cls = 'ai-36'; lbl = '⚡3.6'; }}
+    else if (ml.includes('3.5') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.5'; }}
+    else if (ml.includes('3.1') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.1'; }}
+    else if (ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L'; }}
+    else if (ml.includes('3.5')) {{ cls = 'ai-35'; lbl = '⚡3.5'; }}
+    else if (ml.includes('fallback') || ml.includes('tĩnh')) {{ cls = 'ai-static'; lbl = '⚙ Tĩnh'; }}
+    else if (m) {{ cls = 'ai-lite'; lbl = _escCardAi(m.slice(0, 8)); }}
+    const dynSup = isDyn ? '<sup>⁺</sup>' : '';
+    const tip = m ? `${{m}}${{tl && tl !== '—' ? ' · Suy nghĩ: ' + tl : ''}}` : (tl || 'Không rõ model');
+    return `<span class="ai-chip ${{cls}}" title="${{_escCardAi(tip)}}">${{lbl}}${{dynSup}}</span>`;
+  }};
   grid.innerHTML = '';
   for (const p of picks) {{
     const isBet = String(p.action || '').toUpperCase() === 'BET';
@@ -2877,9 +2948,12 @@ function renderBotUi(d) {{
     const bCls = tier === 'BET CHÍNH' ? 'b-over' : 'b-under';
     const bTxt = tier === 'BET CHÍNH' ? '🔥 BET CHÍNH' : (tier === 'CANH LIVE / VỐN NHỎ' ? '🟡 CANH LIVE / VỐN NHỎ' : '👀 THEO DÕI LIVE');
     card.innerHTML = `
-      <div class="row" style="justify-content:space-between;align-items:flex-start;">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
         <div class="pick-title"></div>
-        <span class="badge ${{bCls}}">${{bTxt}} • ${{p.diem_tin_cay ?? '-'}}/10</span>
+        <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="badge ${{bCls}}">${{bTxt}} • ${{p.diem_tin_cay ?? '-'}}/10</span>
+          <span data-k="model"></span>
+        </div>
       </div>
       <div class="pick-meta"></div>
       <div class="pick-line" data-k="pick"></div>
@@ -2887,7 +2961,6 @@ function renderBotUi(d) {{
       <div class="pick-line" data-k="reason"></div>
       <div class="pick-line" data-k="inplay"></div>
       <div class="pick-meta" data-k="warn"></div>
-      <div class="pick-meta" data-k="model" style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);color:#c084fc;font-weight:600;"></div>
     `;
     card.querySelector('.pick-title').textContent = p.tran_dau || '';
     card.querySelector('.pick-meta').textContent = `🏆 ${{p.giai_dau || ''}} | ⏰ ${{p.gio_da || ''}} | ${{p.nhom_dna || ''}}`;
@@ -2900,7 +2973,7 @@ function renderBotUi(d) {{
     const mUsed = String(p.model_used || state.engine || '').trim();
     if (mEl) {{
       if (mUsed) {{
-        mEl.textContent = `🤖 Mô hình AI: ${{mUsed}}`;
+        mEl.innerHTML = _cardAiSigHtml(mUsed, p.thinking_level || state.thinking_level || '');
       }} else {{
         mEl.style.display = 'none';
       }}
@@ -3357,6 +3430,26 @@ function _renderOpenPredictions(rows) {{
     if (k.includes('mặc định') || k.includes('default')) return 'color:#a5b4fc;border-color:rgba(165,180,252,.45);background:rgba(165,180,252,.12);';
     return 'color:#94a3b8;border-color:rgba(148,163,184,.35);background:rgba(148,163,184,.10);';
   }};
+  const _openAiBadge = (mRaw, tRaw) => {{
+    const m = String(mRaw || '').trim();
+    const tl = String(tRaw || '').trim();
+    const ml = m.toLowerCase();
+    const isDyn = tl.toLowerCase().includes('dynamic');
+    let cls = 'ai-static', lbl = '—';
+    if (ml.includes('helium')) {{ cls = 'ai-he'; lbl = '✦ He'; }}
+    else if (ml.includes('hydrogen') || ml.includes('4-h')) {{ cls = 'ai-h4'; lbl = '◈ H4'; }}
+    else if (ml.includes('3.8')) {{ cls = 'ai-38'; lbl = '⚡3.8'; }}
+    else if (ml.includes('3.6')) {{ cls = 'ai-36'; lbl = '⚡3.6'; }}
+    else if (ml.includes('3.5') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.5'; }}
+    else if (ml.includes('3.1') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.1'; }}
+    else if (ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L'; }}
+    else if (ml.includes('3.5')) {{ cls = 'ai-35'; lbl = '⚡3.5'; }}
+    else if (ml.includes('fallback') || ml.includes('tĩnh')) {{ cls = 'ai-static'; lbl = '⚙ Tĩnh'; }}
+    else if (m) {{ cls = 'ai-lite'; lbl = _esc(m.slice(0, 8)); }}
+    const dynSup = isDyn ? '<sup>⁺</sup>' : '';
+    const tip = m ? `${{m}}${{tl && tl !== '—' ? ' · Suy nghĩ: ' + tl : ''}}` : (tl || 'Không rõ model');
+    return `<span class="ai-chip ${{cls}}" title="${{_esc(tip)}}">${{lbl}}${{dynSup}}</span>`;
+  }};
   for (const r of rows) {{
     const isPend = r.status === 'PENDING';
     const mdl = r.model_used || '—';
@@ -3378,10 +3471,7 @@ function _renderOpenPredictions(rows) {{
       <td style="font-size:11.5px;color:#cbd5e1;">${{_esc(r.giai_dau || '—')}}</td>
       <td style="font-size:11.5px;color:#93c5fd;">${{_esc(r.keo_chinh)}}</td>
       <td style="white-space:nowrap;"><span style="display:inline-block;padding:2px 7px;border-radius:999px;border:1px solid;font-size:11px;font-weight:700;${{scStyle}}">${{scTxt}}</span></td>
-      <td style="white-space:nowrap;line-height:1.35;">
-        <div style="font-size:11px;color:#d8b4fe;font-weight:600;">${{_esc(mdl)}}</div>
-        <span style="display:inline-block;margin-top:2px;padding:1px 6px;border-radius:999px;border:1px solid;font-size:10px;font-weight:700;${{_tlStyle(tl)}}">${{_esc(tl)}}</span>
-      </td>
+      <td style="white-space:nowrap;text-align:center;">${{_openAiBadge(mdl, tl)}}</td>
       <td style="font-size:11px;font-weight:700;color:${{isPend ? '#fde68a' : '#64748b'}};">${{isPend ? 'PENDING' : 'WATCH'}}</td>
       <td><input id="mgFt_${{r.pred_id}}" type="text" placeholder="2-1" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
       <td><input id="mgHt_${{r.pred_id}}" type="text" placeholder="1-0" style="width:46px;padding:3px 5px;font-size:11.5px;" /></td>
@@ -4690,7 +4780,7 @@ def _bot_scheduler_loop():
 
             # 1) Tự động quét toàn bộ trận sắp đá trong <= 45 phút trên AiScore Android (mặc định mỗi 15 phút)
             if cfg.get("auto_prematch_45m", True) and not LDPLAYER_JOB.get("running") and not BOT_JOB.get("running"):
-                pm_interval_sec = max(5, int(cfg.get("prematch_interval_min") or 15)) * 60
+                pm_interval_sec = max(5, int(cfg.get("prematch_interval_min") or 10)) * 60
                 # Nếu lượt trước còn tồn trận chưa quét (ngày nhiều trận) → quét lượt kế tiếp sớm sau 30 giây
                 if PREMATCH_BACKLOG.get("pending"):
                     pm_interval_sec = min(pm_interval_sec, 30)
@@ -5580,7 +5670,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 else:
                     pm = "gemini-helium"
                 raw_fb = str(data.get("fallback_model") or "auto").strip().lower()
-                allowed_fb = ("auto", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+                allowed_fb = ("auto", "free_then_helium", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
                 fb = raw_fb if raw_fb in allowed_fb else "auto"
                 night_override_date = ldp.today_vn_date_str() if (pm == "gemini-helium" and not ldp.is_helium_active_hours_vn()) else ""
                 saved = fbot.save_bot_config({

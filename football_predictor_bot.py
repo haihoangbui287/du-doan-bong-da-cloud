@@ -914,7 +914,7 @@ def load_bot_config():
         "default_source": "combined",
         "auto_prematch_45m": True,
         "prematch_window_min": 35,
-        "prematch_interval_min": 15,
+        "prematch_interval_min": 10,
         "auto_grade_hours": 3,
         "primary_model": "gemini-helium",
         "fallback_model": "auto",
@@ -937,7 +937,7 @@ def load_bot_config():
     else:
         default["primary_model"] = "gemini-helium"
     fb = str(default.get("fallback_model") or "auto").strip().lower()
-    allowed_fb = ("auto", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    allowed_fb = ("auto", "free_then_helium", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     default["fallback_model"] = fb if fb in allowed_fb else "auto"
     default["skip_scanned_in_prematch"] = bool(default.get("skip_scanned_in_prematch", True))
     return default
@@ -1659,10 +1659,15 @@ def collect_candidate_matches(source="combined", warehouse=None, live_rows=None,
             "quant_precalc": quant_precalc,
         }
         merged.append(item)
-        if len(merged) >= max_matches:
-            break
 
-    return merged
+    if hasattr(ldp, "score_league_priority") and len(merged) > 1:
+        merged = [
+            it for _, it in sorted(
+                enumerate(merged),
+                key=lambda pair: (ldp.score_league_priority(pair[1].get("giai_dau", ""), pair[1].get("tran_dau", ""))[0], pair[0]),
+            )
+        ]
+    return merged[:max_matches]
 
 
 def _compact_recent_form(raw_str, team_name=""):
@@ -2284,20 +2289,34 @@ def _build_prediction_attempts(
         analysis_list = tuple(base_analysis)
 
     if is_final_45m:
+        helium_first = False
         if pref == "gemini-helium-unlimited" and paid_key:
             attempts.append((paid_key, False, "gemini-helium"))
+            helium_first = True
             if free_key:
                 for m in analysis_list:
                     attempts.append((free_key, True, m))
         elif pref == "gemini-helium" and helium_allowed_now and guard_mode == "normal" and not cap_reached and paid_key:
             attempts.append((paid_key, False, "gemini-helium"))
+            helium_first = True
             if free_key:
                 for m in analysis_list:
                     attempts.append((free_key, True, m))
         else:
             if pref == "gemini-helium" and not helium_allowed_now:
                 night_auto_downgrade = True
-            if free_key:
+            if fb == "free_then_helium":
+                main_free_only = [m for m in base_analysis if "lite" not in m.lower()]
+                lite_tail = [m for m in base_analysis if "lite" in m.lower()]
+                if free_key:
+                    for m in main_free_only:
+                        attempts.append((free_key, True, m))
+                if paid_key and guard_mode != "hard_stop":
+                    attempts.append((paid_key, False, "gemini-helium"))
+                if free_key:
+                    for m in lite_tail:
+                        attempts.append((free_key, True, m))
+            elif free_key:
                 for m in analysis_list:
                     attempts.append((free_key, True, m))
             elif paid_key and guard_mode != "hard_stop":
