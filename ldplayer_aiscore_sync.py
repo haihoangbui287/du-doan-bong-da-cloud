@@ -3557,12 +3557,28 @@ class LDPlayerAiScoreCollector:
         expand_attempts = 0
         has_upcoming_seen = False
         reset_cycles = 0
+        escape_backs = 0
         mismatch_retries = {}
         with ThreadPoolExecutor(max_workers=2) as pool:
             while captured_count < max_matches and no_move_swipes < 4 and total_swipes < max_swipes:
                 if self.stop_check():
                     break
                 list_xml = self._dump_xml()
+                list_xml_chk = str(list_xml or "")
+                list_xml_chk_low = list_xml_chk.lower()
+                if (
+                    "tv_tab_main_name" not in list_xml_chk
+                    and "home_name" not in list_xml_chk
+                    and "tv_match_list_group" not in list_xml_chk
+                    and "hiển thị các trận đấu sắp diễn ra" not in list_xml_chk_low
+                    and escape_backs < 3
+                ):
+                    escape_backs += 1
+                    self.log_cb(f"⚠️ Chưa về danh sách trận (còn kẹt màn hình con) → bấm Back lần {escape_backs}...")
+                    self.d.press("back")
+                    time.sleep(0.45)
+                    continue
+                escape_backs = 0
                 passed_prematch_window = False
                 if is_prematch_45m:
                     visible_matches, passed_prematch_window, dev_clock = parse_upcoming_window_matches_from_xml(
@@ -3727,7 +3743,7 @@ class LDPlayerAiScoreCollector:
                     if (is_prematch_45m or (source_mode == "selected" and skip_live_first)) and not has_upcoming_seen:
                         self._swipe_down(0.72, fast=True)
                     else:
-                        self._swipe_down(0.65 if source_mode == "selected" else 0.60)
+                        self._swipe_down(0.58)
                     total_swipes += 1
 
             for fut in futures:
