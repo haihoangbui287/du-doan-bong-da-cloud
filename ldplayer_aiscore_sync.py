@@ -2905,9 +2905,58 @@ class LDPlayerAiScoreCollector:
         self.stop_check = stop_check or (lambda: False)
         self.d = None
 
-    def _dump_xml(self):
-        """Dump XML với compressed=True (nhanh hơn ~42% trên Redroid, giữ nguyên đủ text & resource-id)."""
-        return self.d.dump_hierarchy(compressed=True)
+    def _dump_xml(self, timeout_sec=14.0):
+        """Dump XML với compressed=True + timeout & tự hồi phục UiAutomator nếu màn hình Live làm treo app_process."""
+        from concurrent.futures import TimeoutError as FuturesTimeout
+
+        def _do_dump():
+            return self.d.dump_hierarchy(compressed=True)
+
+        ex = ThreadPoolExecutor(max_workers=1)
+        fut = ex.submit(_do_dump)
+        try:
+            res = fut.result(timeout=timeout_sec)
+            ex.shutdown(wait=False)
+            return res
+        except (FuturesTimeout, Exception) as err:
+            ex.shutdown(wait=False)
+            self.log_cb(f"⚠️ UiAutomator phản hồi chậm/treo ({type(err).__name__}) → tự reset nhanh & thử lại...")
+            try:
+                self.d.reset_uiautomator()
+            except Exception:
+                try:
+                    self.d.shell("pkill -f app_process || true")
+                    time.sleep(0.8)
+                except Exception:
+                    pass
+            try:
+                self._configure_u2_fast()
+            except Exception:
+                pass
+            return self.d.dump_hierarchy(compressed=True)
+
+    def _configure_u2_fast(self):
+        """Tắt waitForIdleTimeout (mặc định 10s gây kẹt/treo trên màn hình Live có animation liên tục)."""
+        if not getattr(self, "d", None):
+            return
+        try:
+            self.d.wait_timeout = 8.0
+        except Exception:
+            pass
+        try:
+            self.d.settings["operation_delay"] = (0, 0)
+            self.d.settings["wait_timeout"] = 8.0
+        except Exception:
+            pass
+        try:
+            self.d.jsonrpc.setConfigurator({
+                "waitForIdleTimeout": 0,
+                "waitForSelectorTimeout": 1500,
+                "actionAcknowledgmentTimeout": 500,
+                "scrollAcknowledgmentTimeout": 200,
+            })
+        except Exception:
+            pass
 
     def _apply_fast_headless_tuning(self):
         """Tối ưu Redroid ultra-headless trên Oracle 1 OCPU: tắt animation + hạ 540x960@210dpi (giảm ~75% pixel render CPU) + tắt app nền."""
@@ -2950,6 +2999,7 @@ class LDPlayerAiScoreCollector:
         serial = self.device_serial or st["devices"][0]
         self.connected_serial = serial
         self.d = u2.connect(serial)
+        self._configure_u2_fast()
         try:
             self.d.screen_on()
         except Exception:
@@ -4001,31 +4051,42 @@ class LDPlayerAiScoreCollector:
         is_live = bool(match_meta.get("is_live") or hdr.get("is_live"))
 
         # Chặng Live chuyên sâu (nếu trận đang diễn ra): Tổng quan Live + Thống kê (Trận đấu & Hiệp 1)
+        x_last = entry_xml
         if is_live:
-            if self._tap_top_tab(["Tổng quan", "Overview"]):
-                # Chờ block Tấn công nguy hiểm tải xong (nếu trận mới mở)
-                self.d(packageName=AISCORE_PKG, text="Tấn công nguy hiểm").exists(timeout=1.2)
-                self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
+            if self._tap_top_tab(["Tổng quan", "Overview"], wait_after=0.30, cached_xml=x_last, max_swipes=1, swipe_dir="right"):
+                x_tq = self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
+                if "Tấn công nguy hiểm" not in x_tq:
+                    time.sleep(0.35)
+                    x_tq = self._capture(match_dir, "04_tong_quan_top", xml_map, img_paths)
+                x_last = x_tq
 
-            if self._tap_top_tab(["Thống kê", "Stats"]):
-                self.d(packageName=AISCORE_PKG, textContains="Tỷ lệ kiểm soát bóng").exists(timeout=1.2)
+            if self._tap_top_tab(["Thống kê", "Stats"], wait_after=0.30, cached_xml=x_last, max_swipes=1):
                 x_stat = self._capture(match_dir, "06b_thong_ke", xml_map, img_paths)
+                if "kiểm soát bóng" not in x_stat.lower() and "Phạt góc" not in x_stat:
+                    time.sleep(0.35)
+                    x_stat = self._capture(match_dir, "06b_thong_ke", xml_map, img_paths)
                 if "Phạt góc" not in x_stat:
                     self._swipe_down(0.28)
                     x_stat = self._capture(match_dir, "06b_thong_ke", xml_map, img_paths)
+                x_last = x_stat
                 # Nếu đang ở Hiệp 2 hoặc nghỉ HT, bấm thêm tab Hiệp 1 để lấy Góc H1 & Góc H2
                 st_str = hdr.get("status_text") or match_meta.get("live_status") or ""
                 m_min = re.search(r"(\d{1,3})", st_str)
                 cur_min = int(m_min.group(1)) if m_min else 0
                 if cur_min >= 45 or "HT" in st_str.upper():
-                    h1_btn = self.d(packageName=AISCORE_PKG, text="Hiệp 1")
-                    if h1_btn.exists(timeout=0.6):
-                        h1_btn.click()
-                        time.sleep(0.55)
+                    tapped_h1 = self._tap_text_fast_xml(["Hiệp 1"], xml_str=x_stat, wait_after=0.45)
+                    if not tapped_h1:
+                        h1_btn = self.d(packageName=AISCORE_PKG, text="Hiệp 1")
+                        if h1_btn.exists(timeout=0.5):
+                            h1_btn.click()
+                            time.sleep(0.45)
+                            tapped_h1 = True
+                    if tapped_h1:
                         x_h1 = self._capture(match_dir, "06c_thong_ke_h1", xml_map, img_paths)
                         if "Phạt góc" not in x_h1:
                             self._swipe_down(0.28)
-                            self._capture(match_dir, "06c_thong_ke_h1", xml_map, img_paths)
+                            x_h1 = self._capture(match_dir, "06c_thong_ke_h1", xml_map, img_paths)
+                        x_last = x_h1
 
         def _capture_odds_with_retry(stage_key, parser_fn):
             x_cap = self._capture(match_dir, stage_key, xml_map, img_paths)
@@ -4039,8 +4100,7 @@ class LDPlayerAiScoreCollector:
             return x_cap
 
         # Chặng 1: Tỷ lệ cá cược (1X2 / Kèo châu Á / Tổng bàn thắng / Tổng kèo phạt góc)
-        x_last = entry_xml
-        if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], wait_after=0.30, cached_xml=entry_xml):
+        if self._tap_top_tab(["Tỷ lệ cá cược", "Tỷ lệ", "Odds"], wait_after=0.30, cached_xml=x_last, max_swipes=1):
             x01 = _capture_odds_with_retry("01_ty_le_1x2", _parse_1x2_from_texts)
             if not _parse_1x2_from_texts(parse_xml_texts(x01), is_live=is_live):
                 if self._tap_text_fast_xml(["1 X 2", "1X2"], xml_str=x01, wait_after=0.22) or self._tap_text(["1 X 2", "1X2"], timeout=0.4, wait_after=0.22):
