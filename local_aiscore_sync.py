@@ -1910,16 +1910,12 @@ def build_ui_html():
     tab5_kicker = "App Android" if is_linux else "App LDPlayer9"
     tab5_title = "Thu thập App AiScore" if is_linux else "Thu thập LDPlayer9"
     trading_url = SERVER_CONFIG.get("trading_url") or ""
-    screen_url = SERVER_CONFIG.get("screen_url") or ""
     pin_active = bool(resolve_access_pin()) and not trust_proxy_auth_enabled()
 
     header_links = []
     if trading_url:
         safe_tu = trading_url.replace('"', "&quot;")
         header_links.append(f'<a class="nav-btn nav-trading" href="{safe_tu}">← Trading Desk</a>')
-    if screen_url:
-        safe_su = screen_url.replace('"', "&quot;")
-        header_links.append(f'<a class="nav-btn nav-screen" href="{safe_su}" target="_blank" rel="noopener">📱 Màn hình Android</a>')
     if pin_active:
         header_links.append('<button type="button" class="nav-btn nav-lock" onclick="logoutPin()">🔒 Khóa</button>')
     header_links_html = "\n        ".join(header_links)
@@ -1954,7 +1950,6 @@ def build_ui_html():
     }}
     .nav-btn.nav-trading {{ background:#0f172a; color:#e2e8f0; border:1px solid #475569; }}
     .nav-btn.nav-trading:hover {{ border-color:var(--blue); color:var(--blue); }}
-    .nav-btn.nav-screen {{ background:#0369a1; color:#e0f2fe; }}
     .nav-btn.nav-lock {{ background:#334155; color:#f8fafc; }}
     button.sec {{ background:#334155; color:var(--text); font-weight:600; }}
     button.blue, .bm-btn {{ background:var(--blue); color:#082f49; }}

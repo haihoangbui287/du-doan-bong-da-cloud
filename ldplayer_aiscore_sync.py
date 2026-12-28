@@ -2776,6 +2776,9 @@ class LDPlayerAiScoreCollector:
             self.d.shell("settings put global window_animation_scale 0")
             self.d.shell("settings put global transition_animation_scale 0")
             self.d.shell("settings put global animator_duration_scale 0")
+            self.d.shell("settings put global bluetooth_on 0")
+            self.d.shell("settings put global wifi_scan_always_enabled 0")
+            self.d.shell("settings put system screen_brightness 0")
             for bloat_pkg in (
                 "org.chromium.webview_shell",
                 "com.aurora.store",
