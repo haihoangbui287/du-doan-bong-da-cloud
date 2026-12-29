@@ -987,7 +987,9 @@ def load_bot_config():
     default["primary_key_tier"] = tier
     default["primary_model"] = pm
     fb = str(default.get("fallback_model") or "auto").strip().lower()
-    allowed_fb = ("auto", "free_then_helium", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    if fb == "free_then_helium":
+        fb = "free_then_paid"
+    allowed_fb = ("auto", "free_then_paid", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     default["fallback_model"] = fb if fb in allowed_fb else "auto"
     default["skip_scanned_in_prematch"] = bool(default.get("skip_scanned_in_prematch", True))
     return default
@@ -2323,7 +2325,7 @@ def _build_prediction_attempts(
 
     - Tier 'paid': chạy model người dùng chọn (3.5/3.6/3.8/4-hydrogen/helium) trên Paid Key ở luồng chốt kèo / quét tay / live_watch_rescan (tôn trọng khóa cứng $9.50, trần ngày, khung 06h-24h hoặc override đêm nay).
     - Tier 'paid_unlimited': chạy model người dùng chọn trên Paid Key 24/7, vượt khóa cứng $9.50 (vẫn ghi chi phí và bắn cảnh báo Telegram $10/$15/$20/$30).
-    - Tier 'free': chạy model người dùng chọn trước trên Free Key ($0), lỗi/hết quota mới rơi sang fallback_model / chuỗi Free còn lại (hoặc Helium Paid nếu chọn free_then_helium).
+    - Tier 'free': chạy model người dùng chọn trước trên Free Key ($0), lỗi/hết quota mới rơi sang fallback_model / chuỗi Free còn lại (hoặc Paid cùng model đang chọn nếu chọn free_then_paid).
     - Xem trước tự động (non-45m, không phải chạy tay) -> dùng flash-lite Free Key để giữ trọn quota model phân tích cho chốt kèo.
     """
     is_final_45m = (
@@ -2367,14 +2369,18 @@ def _build_prediction_attempts(
             else:
                 if not paid_hours_allowed:
                     night_auto_downgrade = True
-                if fb == "free_then_helium":
+                if fb in ("free_then_paid", "free_then_helium"):
                     main_free_only = [m for m in base_analysis if "lite" not in m.lower()]
                     lite_tail = [m for m in base_analysis if "lite" in m.lower()]
+                    if pref in main_free_only:
+                        main_ordered = [pref] + [m for m in main_free_only if m != pref]
+                    else:
+                        main_ordered = main_free_only
                     if free_key:
-                        for m in main_free_only:
+                        for m in main_ordered:
                             _add(free_key, True, m)
                     if paid_key and guard_mode != "hard_stop":
-                        _add(paid_key, False, "gemini-helium")
+                        _add(paid_key, False, pref)
                     if free_key:
                         for m in lite_tail:
                             _add(free_key, True, m)
@@ -2385,7 +2391,7 @@ def _build_prediction_attempts(
                     _add(paid_key, False, free_fallback_list[0])
         else:
             # tier == "free"
-            if fb == "free_then_helium":
+            if fb in ("free_then_paid", "free_then_helium"):
                 main_free_only = [m for m in base_analysis if "lite" not in m.lower()]
                 lite_tail = [m for m in base_analysis if "lite" in m.lower()]
                 if "lite" not in pref.lower():
@@ -2398,7 +2404,7 @@ def _build_prediction_attempts(
                     for m in main_ordered:
                         _add(free_key, True, m)
                 if paid_key and guard_mode != "hard_stop":
-                    _add(paid_key, False, "gemini-helium")
+                    _add(paid_key, False, pref)
                 if free_key:
                     for m in lite_ordered:
                         _add(free_key, True, m)

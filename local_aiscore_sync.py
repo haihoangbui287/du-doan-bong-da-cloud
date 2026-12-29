@@ -2194,7 +2194,7 @@ def build_ui_html():
       </select>
       <select id="botFallbackModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chuỗi model Free dự phòng khi Paid chạm trần / khung 00h-06h / lỗi tạm thời, hoặc khi model Free gặp lỗi">
         <option value="auto">🔄 Dự phòng Free: Tự động (3.5 → 3.8 → 3.6 → Hydrogen → Lite)</option>
-        <option value="free_then_helium">🛡️ Free chính hết → Helium Paid (3.5 → 3.8 → 3.6 → Hydrogen → ✦ He Paid)</option>
+        <option value="free_then_paid">🛡️ Free hết → Paid (chuyển sang Paid đúng model đang chọn)</option>
         <option value="gemini-3.5-flash">🔄 Ưu tiên Free: 3.5 Flash (lỗi → 3.8 / 3.6 / Hydrogen / Lite)</option>
         <option value="gemini-3.8-flash">🔄 Ưu tiên Free: 3.8 Flash (lỗi → 3.5 / 3.6 / Hydrogen / Lite)</option>
         <option value="gemini-3.6-flash">🔄 Ưu tiên Free: 3.6 Flash (lỗi → 3.5 / 3.8 / Hydrogen / Lite)</option>
@@ -2683,7 +2683,7 @@ function renderBotUi(d) {{
     if (elMod) populatePrimaryModelOptions(initTier, cfg.primary_model || 'gemini-helium');
     const elFb = document.getElementById('botFallbackModel');
     if (elFb) {{
-      elFb.value = cfg.fallback_model || 'auto';
+      elFb.value = (cfg.fallback_model === 'free_then_helium' ? 'free_then_paid' : (cfg.fallback_model || 'auto'));
     }}
     const elSkip = document.getElementById('botSkipScannedPrematch');
     if (elSkip) {{
@@ -2765,7 +2765,8 @@ function renderBotUi(d) {{
     }};
     const pmShort = modShortMap[cfgMod] || cfgMod;
     const fbMap = {{
-      'free_then_helium': 'Free chính → ✦ He Paid',
+      'free_then_paid': 'Free → Paid (cùng model)',
+      'free_then_helium': 'Free → Paid (cùng model)',
       'gemini-3.5-flash': '3.5 Flash Free',
       'gemini-3.8-flash': '3.8 Flash Free',
       'gemini-3.6-flash': '3.6 Flash Free',
@@ -6003,7 +6004,9 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 raw_pm = str(data.get("primary_model") or "").strip().lower()
                 key_tier, pm = fbot._normalize_model_selection(raw_tier, raw_pm)
                 raw_fb = str(data.get("fallback_model") or "auto").strip().lower()
-                allowed_fb = ("auto", "free_then_helium", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+                if raw_fb == "free_then_helium":
+                    raw_fb = "free_then_paid"
+                allowed_fb = ("auto", "free_then_paid", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
                 fb = raw_fb if raw_fb in allowed_fb else "auto"
                 night_override_date = ldp.today_vn_date_str() if (key_tier == "paid" and not ldp.is_helium_active_hours_vn()) else ""
                 saved = fbot.save_bot_config({
