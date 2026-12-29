@@ -2029,6 +2029,9 @@ def build_ui_html():
     .pick-title {{ font-size:14.5px; font-weight:800; color:#f8fafc; }}
     .pick-meta {{ font-size:12px; color:var(--muted); }}
     .pick-line {{ font-size:13px; color:#cbd5e1; line-height:1.45; }}
+    .pick-actions {{ margin-top:6px; padding-top:8px; border-top:1px dashed #1e293b; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }}
+    .pick-actions .watch-hint {{ font-size:11.5px; color:var(--muted); }}
+    .mobile-watch-action {{ display:none; }}
     #ldPreviewBox th {{ position:relative; user-select:none; padding-right:14px; }}
     .col-resizer {{ position:absolute; top:0; right:0; width:7px; height:100%; cursor:col-resize; z-index:3; }}
     .col-resizer:hover, .col-resizer.resizing {{ background:rgba(56,189,248,0.55); }}
@@ -2049,6 +2052,9 @@ def build_ui_html():
       button, .bm-btn, .nav-btn {{ min-height:40px; padding:9px 12px; font-size:13.5px; }}
       .ctrl-select {{ width:100%; }}
       .pick-grid {{ grid-template-columns:1fr; }}
+      .mobile-watch-action {{ display:block; margin-top:6px; }}
+      .pick-actions {{ flex-direction:column; align-items:stretch; }}
+      .pick-actions button {{ width:100%; }}
     }}
   </style>
 </head>
@@ -2167,12 +2173,26 @@ def build_ui_html():
         <option value="8.5" selected>🎯 TG AH / 1X2 ≥ 8.5</option>
         <option value="99.0">🎯 TG AH / 1X2: Tắt</option>
       </select>
-      <select id="botPrimaryModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chọn Gemini Helium có giới hạn (06h-24h, khóa cứng $9.50), Helium 24/7 không giới hạn (vượt cả $9.50), hoặc chỉ dùng Free ($0: 3.5 → 3.8 → 3.6 → Hydrogen → Lite)">
-        <option value="gemini-helium">🧠 Model: Gemini Helium (06h-24h; hết trần/00h-06h → 3.5 Flash Free)</option>
-        <option value="gemini-helium-unlimited">🚀 Model: Gemini Helium 24/7 (Không giới hạn — vượt cả $9.50)</option>
-        <option value="gemini-3.5-flash">⚡ Model: Gemini 3.5 Flash (Free - $0)</option>
+      <select id="botMinScoreLive" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Ngưỡng điểm gửi Telegram &amp; tính vốn khi bấm nút 🔍 Quét lại trận WATCH_LIVE">
+        <option value="7.0">🔴 TG Live ≥ 7.0</option>
+        <option value="7.6" selected>🔴 TG Live ≥ 7.6</option>
+        <option value="8.0">🔴 TG Live ≥ 8.0</option>
+        <option value="8.5">🔴 TG Live ≥ 8.5</option>
+        <option value="99.0">🔴 TG Live: Tắt</option>
       </select>
-      <select id="botFallbackModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Model Free dự phòng khi hết trần Helium, khung 00h-06h, hoặc model Free gặp lỗi">
+      <select id="botKeyTier" class="ctrl-select" style="width:auto;" onchange="onKeyTierChange(true)" title="Chọn dùng Key Free ($0) hoặc Key Paid (ổn định giờ cao điểm, có khóa cứng $9.50 hoặc 24/7 không giới hạn)">
+        <option value="free">🆓 Key: Free ($0)</option>
+        <option value="paid" selected>💳 Key: Paid (giới hạn $9.50)</option>
+        <option value="paid_unlimited">🚀 Key: Paid 24/7 (không giới hạn)</option>
+      </select>
+      <select id="botPrimaryModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chọn model Gemini từ 3.5 Flash trở lên (kèm ước tính chi phí theo loại Key đã chọn)">
+        <option value="gemini-3.5-flash">⚡ Gemini 3.5 Flash ($1.5/$9 · ~$0.04-0.11/lượt)</option>
+        <option value="gemini-3.6-flash">⚡ Gemini 3.6 Flash ($1.5/$7.5 · ~$0.03-0.09/lượt)</option>
+        <option value="gemini-3.8-flash">⚡ Gemini 3.8 Flash ($1.5/$7.5 · ~$0.03-0.09/lượt)</option>
+        <option value="gemini-4-hydrogen">◈ Gemini 4 Hydrogen ($1.5/$7.5 · ~$0.03-0.09/lượt)</option>
+        <option value="gemini-helium" selected>✦ Gemini Helium ($1.5/$7.5 · ~$0.04-0.10/lượt)</option>
+      </select>
+      <select id="botFallbackModel" class="ctrl-select" style="width:auto;" onchange="saveBotConfig(true)" title="Chuỗi model Free dự phòng khi Paid chạm trần / khung 00h-06h / lỗi tạm thời, hoặc khi model Free gặp lỗi">
         <option value="auto">🔄 Dự phòng Free: Tự động (3.5 → 3.8 → 3.6 → Hydrogen → Lite)</option>
         <option value="free_then_helium">🛡️ Free chính hết → Helium Paid (3.5 → 3.8 → 3.6 → Hydrogen → ✦ He Paid)</option>
         <option value="gemini-3.5-flash">🔄 Ưu tiên Free: 3.5 Flash (lỗi → 3.8 / 3.6 / Hydrogen / Lite)</option>
@@ -2213,9 +2233,10 @@ def build_ui_html():
       </div>
     </div>
     <div id="botSummaryBox" class="status ok" style="display:none;"></div>
+    <div id="liveWatchStatus" class="status" style="display:none;margin:8px 0;"></div>
     <div id="botPicksGrid" class="pick-grid"></div>
     <details id="botHistoryDetails" style="display:none;margin-top:12px;" open>
-      <summary style="cursor:pointer;color:var(--blue);font-size:13px;font-weight:700;">📊 Lịch sử kèo Bot đã chốt &amp; ADN tích lũy sau trận (SQLite)</summary>
+      <summary id="botHistorySummary" style="cursor:pointer;color:var(--blue);font-size:13px;font-weight:700;">📊 Lịch sử kèo Bot đã chốt &amp; ADN tích lũy sau trận (SQLite)</summary>
       <div class="ai-legend">
         <span>Ký hiệu AI:</span>
         <span class="ai-chip ai-he" title="gemini-helium · Paid">✦ He</span>
@@ -2227,7 +2248,7 @@ def build_ui_html():
         <span class="ai-chip ai-static" title="Fallback tĩnh">⚙ Tĩnh</span>
         <span>· <code>⁺</code> Dynamic (di chuột vào nhãn để xem chi tiết)</span>
       </div>
-      <div class="table-box" style="margin-top:6px;">
+      <div class="table-box" style="margin-top:6px;max-height:760px;">
         <table>
           <thead>
             <tr>
@@ -2645,6 +2666,7 @@ function renderBotUi(d) {{
     botConfigLoaded = true;
     const elM = document.getElementById('botMinScore');
     const elMah = document.getElementById('botMinScoreAh');
+    const elTier = document.getElementById('botKeyTier');
     const elMod = document.getElementById('botPrimaryModel');
     if (elM && cfg.min_score_telegram !== undefined && cfg.min_score_telegram !== null) {{
       elM.value = Number(cfg.min_score_telegram).toFixed(1);
@@ -2652,11 +2674,13 @@ function renderBotUi(d) {{
     if (elMah) {{
       elMah.value = Number(cfg.min_score_ah_telegram ?? 8.5).toFixed(1);
     }}
-    if (elMod) {{
-      if (cfg.primary_model === 'gemini-helium-unlimited') elMod.value = 'gemini-helium-unlimited';
-      else if (cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-4-hydrogen' || cfg.primary_model === 'gemini-3.5-flash-lite') elMod.value = 'gemini-3.5-flash';
-      else elMod.value = 'gemini-helium';
+    const elMlive = document.getElementById('botMinScoreLive');
+    if (elMlive) {{
+      elMlive.value = Number(cfg.min_score_live_telegram ?? 7.6).toFixed(1);
     }}
+    const initTier = resolveConfigKeyTier(cfg);
+    if (elTier) elTier.value = initTier;
+    if (elMod) populatePrimaryModelOptions(initTier, cfg.primary_model || 'gemini-helium');
     const elFb = document.getElementById('botFallbackModel');
     if (elFb) {{
       elFb.value = cfg.fallback_model || 'auto';
@@ -2717,17 +2741,29 @@ function renderBotUi(d) {{
   if (gbEl && gb) {{
     gbEl.style.display = 'block';
     const mode = gb.mode || 'normal';
-    const isHeliumUnlimited = (cfg.primary_model === 'gemini-helium-unlimited');
-    gbEl.className = (mode === 'hard_stop' && !isHeliumUnlimited)
+    const cfgTier = resolveConfigKeyTier(cfg);
+    const cfgMod = String((cfg && cfg.primary_model) || 'gemini-helium').toLowerCase();
+    const isPaidUnlimited = (cfgTier === 'paid_unlimited');
+    const isFreeOnly = (cfgTier === 'free');
+    gbEl.className = (mode === 'hard_stop' && !isPaidUnlimited)
       ? 'status err'
-      : ((mode === 'downgrade_lite' || (mode === 'hard_stop' && isHeliumUnlimited)) ? 'status warn' : 'status ok');
+      : ((mode === 'downgrade_lite' || (mode === 'hard_stop' && isPaidUnlimited)) ? 'status warn' : 'status ok');
     const badge = mode === 'hard_stop'
-      ? (isHeliumUnlimited ? ' | 🚀 Đang vượt trần $9.50 (Helium 24/7 không giới hạn)' : ' | 🛑 ĐÃ KHÓA CỨNG (≥$9.50)')
-      : (mode === 'downgrade_lite' ? (isHeliumUnlimited ? ' | ⚠️ Vượt $8.00 (Helium 24/7 vẫn chạy)' : ' | ⚡ Tự hạ Flash-Lite (≥$8.00)') : '');
-    const isFlashOnly = (cfg.primary_model === 'gemini-4-hydrogen' || cfg.primary_model === 'gemini-3.8-flash' || cfg.primary_model === 'gemini-3.6-flash' || cfg.primary_model === 'gemini-3.5-flash' || cfg.primary_model === 'gemini-3.5-flash-lite');
-    const isNightAutoLite = !isFlashOnly && !isHeliumUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date !== gb.vn_today);
-    const isNightManualHelium = !isFlashOnly && !isHeliumUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date === gb.vn_today);
-    const capHit = !isHeliumUnlimited && (Number(gb.today_flash_calls || 0) >= Number(gb.daily_flash_cap || 20));
+      ? (isPaidUnlimited ? ' | 🚀 Đang vượt trần $9.50 (Paid 24/7 không giới hạn)' : ' | 🛑 ĐÃ KHÓA CỨNG (≥$9.50)')
+      : (mode === 'downgrade_lite' ? (isPaidUnlimited ? ' | ⚠️ Vượt $8.00 (Paid 24/7 vẫn chạy)' : ' | ⚡ Tự hạ Flash-Lite (≥$8.00)') : '');
+    const isNightAutoLite = !isFreeOnly && !isPaidUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date !== gb.vn_today);
+    const isNightManualPaid = !isFreeOnly && !isPaidUnlimited && (gb.helium_hours_active === false) && (cfg.night_helium_override_date === gb.vn_today);
+    const capHit = !isFreeOnly && !isPaidUnlimited && (Number(gb.today_flash_calls || 0) >= Number(gb.daily_flash_cap || 20));
+    const modShortMap = {{
+      'gemini-3.5-flash': '3.5 Flash',
+      'gemini-3.6-flash': '3.6 Flash',
+      'gemini-3.8-flash': '3.8 Flash',
+      'gemini-4-hydrogen': '4 Hydrogen',
+      'gemini-helium': 'Helium',
+      'gemini-helium-unlimited': 'Helium',
+      'gemini-3.5-flash-lite': '3.5 Flash-Lite',
+    }};
+    const pmShort = modShortMap[cfgMod] || cfgMod;
     const fbMap = {{
       'free_then_helium': 'Free chính → ✦ He Paid',
       'gemini-3.5-flash': '3.5 Flash Free',
@@ -2738,17 +2774,17 @@ function renderBotUi(d) {{
       'gemini-3.1-flash-lite': '3.1 Lite Free',
     }};
     const fbLbl = fbMap[cfg.fallback_model] || '3.5 Flash Free';
-    const modLabel = isFlashOnly
-      ? `⚡ ${{fbLbl}}`
-      : (isHeliumUnlimited
-        ? '🚀 Helium 24/7 (Không giới hạn)'
+    const modLabel = isFreeOnly
+      ? `🆓 ${{pmShort}} (Free - $0)`
+      : (isPaidUnlimited
+        ? `🚀 ${{pmShort}} Paid 24/7 (Không giới hạn)`
         : (isNightAutoLite
           ? `🌙 ${{fbLbl}} (auto 00h-06h)`
           : (capHit
-            ? `⚡ ${{fbLbl}} (hết trần Helium)`
-            : (isNightManualHelium ? '🧠 Helium (thao tác đêm nay)' : '🧠 Helium (06h-24h)'))));
+            ? `⚡ ${{fbLbl}} (hết trần Paid)`
+            : (isNightManualPaid ? `💳 ${{pmShort}} Paid (thao tác đêm nay)` : `💳 ${{pmShort}} Paid (06h-24h)`))));
     const freeInfo = ` | Free: ${{gb.free_calls || 0}}`;
-    gbEl.textContent = `💳 Tín dụng Gemini ${{gb.month || ''}}: $${{Number(gb.est_usd || 0).toFixed(2)}} / $${{Number(gb.limit_usd || 10).toFixed(2)}} (${{Number(gb.pct || 0).toFixed(1)}}%) | Đang chọn: ${{modLabel}} | Bóng đá: ${{gb.football_calls || 0}} | OCR: ${{gb.ocr_calls || 0}} | Trading: ${{gb.trading_calls || 0}} | Helium hôm nay: ${{gb.today_flash_calls || 0}}/${{gb.daily_flash_cap || 30}}${{freeInfo}}${{badge}}`;
+    gbEl.textContent = `💳 Tín dụng Gemini ${{gb.month || ''}}: $${{Number(gb.est_usd || 0).toFixed(2)}} / $${{Number(gb.limit_usd || 10).toFixed(2)}} (${{Number(gb.pct || 0).toFixed(1)}}%) | Đang chọn: ${{modLabel}} | Bóng đá: ${{gb.football_calls || 0}} | OCR: ${{gb.ocr_calls || 0}} | Trading: ${{gb.trading_calls || 0}} | Paid hôm nay: ${{gb.today_flash_calls || 0}}/${{gb.daily_flash_cap || 30}}${{freeInfo}}${{badge}}`;
   }}
 
   if (gradeSt) {{
@@ -2843,12 +2879,100 @@ function renderBotUi(d) {{
   if (elD) elD.textContent = `${{(perf.db_dna_curated || 0) + (perf.db_dna_auto || 0) + (perf.db_dna_bot_accumulated || 0)}} đội`;
   if (elAcc) elAcc.textContent = `${{perf.db_dna_bot_accumulated || 0}} đội`;
 
+  const lwJob = d.live_watch_job || {{}};
+  const lwBox = document.getElementById('liveWatchStatus');
+  if (lwBox) {{
+    if (lwJob.running) {{
+      lwBox.style.display = 'block';
+      lwBox.className = 'status warn';
+      const elSec = lwJob.started_at ? Math.max(0, Math.floor((Date.now() / 1000) - Number(lwJob.started_at))) : 0;
+      const elTag = elSec > 0 ? ` (${{elSec}}s)` : '';
+      lwBox.textContent = `⏳ ${{lwJob.progress || ('Đang quét Live ' + (lwJob.tran_dau || '') + '...')}}${{elTag}}`;
+    }} else if (lwJob.error) {{
+      lwBox.style.display = 'block';
+      lwBox.className = 'status err';
+      lwBox.textContent = `⚠️ ${{lwJob.error}}`;
+    }} else if (lwJob.result && lwJob.result.message) {{
+      lwBox.style.display = 'block';
+      lwBox.className = lwJob.result.promoted ? 'status ok' : 'status';
+      lwBox.textContent = lwJob.result.message;
+    }} else if (d.ldplayer_running || job.running) {{
+      lwBox.style.display = 'block';
+      lwBox.className = 'status warn';
+      lwBox.textContent = '⏳ Hệ thống đang bận quét/phân tích trận khác — nút 🔍 Quét sẽ tự sáng lại khi xong.';
+    }} else {{
+      lwBox.style.display = 'none';
+    }}
+  }}
+  const liveMinVal = Number((cfg && cfg.min_score_live_telegram) ?? 7.6);
+  const liveMinTip = liveMinVal >= 99 ? 'TG Live đang Tắt (chỉ cập nhật dữ liệu mới)' : `gửi Telegram & tính vốn nếu điểm ≥ ${{liveMinVal.toFixed(1)}}`;
   const histDet = document.getElementById('botHistoryDetails');
+  const histSum = document.getElementById('botHistorySummary');
   const predBody = document.getElementById('botPredBody');
   const recentPreds = perf.recent_predictions || [];
+  const _normMatchKey = (s) => String(s || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+  const _makeWatchLiveBtn = (rp, fullLabel) => {{
+    const btn = document.createElement('button');
+    if (rp.is_ended) {{
+      btn.className = 'sec';
+      btn.style.cssText = fullLabel
+        ? 'padding:7px 12px;font-size:12.5px;border-radius:8px;white-space:nowrap;background:#1e293b;color:#cbd5e1;border:1px solid #475569;'
+        : 'padding:4px 9px;font-size:11.5px;min-height:auto;border-radius:6px;white-space:nowrap;background:#1e293b;color:#cbd5e1;border:1px solid #475569;';
+      btn.textContent = '⏱ Chờ chấm ADN';
+      btn.title = `${{rp.ended_reason || 'Trận đã kết thúc'}} — Bấm để sang mục Chấm điểm & đánh giá ADN`;
+      btn.onclick = () => openGradePanelForMatch(rp.pred_id);
+      return btn;
+    }}
+    if (rp.is_upcoming) {{
+      btn.className = 'sec';
+      btn.disabled = true;
+      btn.style.cssText = fullLabel
+        ? 'padding:7px 12px;font-size:12.5px;border-radius:8px;white-space:nowrap;background:#1e1b4b;color:#c4b5fd;border:1px solid #6d28d966;opacity:0.8;cursor:not-allowed;'
+        : 'padding:4px 9px;font-size:11.5px;min-height:auto;border-radius:6px;white-space:nowrap;background:#1e1b4b;color:#c4b5fd;border:1px solid #6d28d966;opacity:0.8;cursor:not-allowed;';
+      const stTag = rp.est_start_at ? ` ${{rp.est_start_at}}` : '';
+      btn.textContent = `⏳ Chưa đá${{stTag}}`;
+      btn.title = rp.upcoming_reason || 'Trận chưa diễn ra — nút tự mở khi bóng lăn';
+      return btn;
+    }}
+    const isThisBusy = !!lwJob.running && Number(lwJob.pred_id) === Number(rp.pred_id);
+    const anyBusy = !!lwJob.running || !!d.ldplayer_running || !!job.running;
+    btn.className = 'blue';
+    btn.style.cssText = fullLabel
+      ? 'padding:7px 13px;font-size:13px;font-weight:700;border-radius:8px;white-space:nowrap;'
+      : 'padding:4px 10px;font-size:11.5px;min-height:auto;border-radius:6px;white-space:nowrap;';
+    btn.textContent = isThisBusy ? '⏳ Đang quét Live...' : (fullLabel ? '🔍 Quét Live ngay' : '🔍 Quét Live');
+    const estTip = rp.est_end_at ? ` · Dự kiến KT ~${{rp.est_end_at}}` : '';
+    btn.title = anyBusy
+      ? 'Đang bận quét tự động / phân tích AI — đợi vài chục giây rồi bấm lại'
+      : `Quét lại trực tiếp trận này trên AiScore (${{liveMinTip}}${{estTip}})`;
+    btn.disabled = anyBusy;
+    btn.onclick = () => rescanWatchLive(rp.pred_id, rp.tran_dau || '');
+    return btn;
+  }};
+  const watchLiveByMatch = new Map();
+  const recentByMatch = new Map();
+  for (const rp of recentPreds) {{
+    const mk = _normMatchKey(rp.tran_dau);
+    if (!mk) continue;
+    if (!recentByMatch.has(mk)) recentByMatch.set(mk, rp);
+    if (String(rp.status || '').toUpperCase() === 'WATCH_LIVE' && !watchLiveByMatch.has(mk)) {{
+      watchLiveByMatch.set(mk, rp);
+    }}
+  }}
   if (histDet && predBody) {{
     if (recentPreds.length) {{
       histDet.style.display = 'block';
+      if (histSum) {{
+        const openLiveCnt = recentPreds.filter(x => String(x.status || '').toUpperCase() === 'WATCH_LIVE' && !x.is_ended && !x.is_upcoming).length;
+        const upcomingCnt = recentPreds.filter(x => String(x.status || '').toUpperCase() === 'WATCH_LIVE' && !!x.is_upcoming).length;
+        const waitGradeCnt = recentPreds.filter(x => String(x.status || '').toUpperCase() === 'WATCH_LIVE' && !!x.is_ended).length;
+        const extra = [
+          openLiveCnt ? `${{openLiveCnt}} đang mở` : '',
+          upcomingCnt ? `${{upcomingCnt}} chưa đá` : '',
+          waitGradeCnt ? `${{waitGradeCnt}} chờ chấm ADN` : '',
+        ].filter(Boolean).join(' · ');
+        histSum.textContent = `📊 Lịch sử kèo Bot đã chốt & ADN tích lũy sau trận (SQLite — ${{recentPreds.length}} trận${{extra ? ' · ' + extra : ''}})`;
+      }}
       predBody.innerHTML = '';
       for (const rp of recentPreds) {{
         const tr = document.createElement('tr');
@@ -2864,15 +2988,16 @@ function renderBotUi(d) {{
           const tl = String(tRaw || '').trim();
           const ml = m.toLowerCase();
           const isDyn = tl.toLowerCase().includes('dynamic');
+          const paidMark = (ml.includes('paid') && !ml.includes('helium')) ? '$' : '';
           let cls = 'ai-static', lbl = '—';
           if (ml.includes('helium')) {{ cls = 'ai-he'; lbl = '✦ He'; }}
-          else if (ml.includes('hydrogen') || ml.includes('4-h')) {{ cls = 'ai-h4'; lbl = '◈ H4'; }}
-          else if (ml.includes('3.8')) {{ cls = 'ai-38'; lbl = '⚡3.8'; }}
-          else if (ml.includes('3.6')) {{ cls = 'ai-36'; lbl = '⚡3.6'; }}
+          else if (ml.includes('hydrogen') || ml.includes('4-h')) {{ cls = 'ai-h4'; lbl = `◈ H4${{paidMark}}`; }}
+          else if (ml.includes('3.8')) {{ cls = 'ai-38'; lbl = `⚡3.8${{paidMark}}`; }}
+          else if (ml.includes('3.6')) {{ cls = 'ai-36'; lbl = `⚡3.6${{paidMark}}`; }}
           else if (ml.includes('3.5') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.5'; }}
           else if (ml.includes('3.1') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.1'; }}
           else if (ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L'; }}
-          else if (ml.includes('3.5')) {{ cls = 'ai-35'; lbl = '⚡3.5'; }}
+          else if (ml.includes('3.5')) {{ cls = 'ai-35'; lbl = `⚡3.5${{paidMark}}`; }}
           else if (ml.includes('fallback') || ml.includes('tĩnh')) {{ cls = 'ai-static'; lbl = '⚙ Tĩnh'; }}
           else if (m) {{ cls = 'ai-lite'; lbl = _escAi(m.slice(0, 8)); }}
           const dynSup = isDyn ? '<sup>⁺</sup>' : '';
@@ -2893,13 +3018,37 @@ function renderBotUi(d) {{
         ];
         cells.forEach((val, idx) => {{
           const td = document.createElement('td');
-          if (idx === 5) {{
+          if (idx === 1 && stCode === 'WATCH_LIVE') {{
+            const nameDiv = document.createElement('div');
+            nameDiv.textContent = String(val);
+            td.appendChild(nameDiv);
+            const mobWrap = document.createElement('div');
+            mobWrap.className = 'mobile-watch-action';
+            mobWrap.appendChild(_makeWatchLiveBtn(rp, false));
+            td.appendChild(mobWrap);
+          }} else if (idx === 5) {{
             td.innerHTML = _aiBadgeHtml(rp.model_used, rp.thinking_level);
             td.style.textAlign = 'center';
+          }} else if (idx === 7 && stCode === 'WATCH_LIVE') {{
+            if (rp.is_ended || rp.is_upcoming) tr.style.opacity = '0.72';
+            const btn = _makeWatchLiveBtn(rp, false);
+            if (!rp.is_ended && !rp.is_upcoming) btn.textContent = (!!lwJob.running && Number(lwJob.pred_id) === Number(rp.pred_id)) ? '⏳ Đang quét...' : '🔍 Quét';
+            td.appendChild(btn);
           }} else {{
-            td.textContent = String(val);
-            if (idx === 7) {{ td.style.color = stColor; td.style.fontWeight = '700'; }}
-            if (idx === 9) {{ td.style.maxWidth = '340px'; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.title = String(val); }}
+            const isLiveLocked = String(rp.source || '').toLowerCase().includes('live_scan_locked');
+            const stakeNum = Number(rp.stake_units || 0);
+            if (idx === 7 && isLiveLocked) {{
+              td.innerHTML = `<span style="color:${{stColor}};font-weight:700;">${{_escAi(stCode)}}</span> <span style="display:inline-block;padding:1px 5px;border-radius:999px;font-size:9.5px;font-weight:700;background:#0284c733;color:#7dd3fc;border:1px solid #38bdf866;vertical-align:middle;" title="Kèo thay thế từ quét Live &amp; tính vốn theo quy tắc TG Live">⚡LIVE</span>`;
+            }} else if (idx === 8 && stCode === 'PENDING' && stakeNum > 0) {{
+              td.textContent = `Vốn ${{stakeNum.toFixed(2)}}u`;
+              td.style.color = '#7dd3fc';
+              td.style.fontWeight = '600';
+              td.title = rp.von_kelly_pct || `Đã vào vốn ${{stakeNum.toFixed(2)}}u`;
+            }} else {{
+              td.textContent = String(val);
+              if (idx === 7) {{ td.style.color = stColor; td.style.fontWeight = '700'; }}
+              if (idx === 9) {{ td.style.maxWidth = '340px'; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.title = String(val); }}
+            }}
           }}
           tr.appendChild(td);
         }});
@@ -2923,15 +3072,16 @@ function renderBotUi(d) {{
     const tl = String(tRaw || '').trim();
     const ml = m.toLowerCase();
     const isDyn = tl.toLowerCase().includes('dynamic');
+    const paidMark = (ml.includes('paid') && !ml.includes('helium')) ? '$' : '';
     let cls = 'ai-static', lbl = '—';
     if (ml.includes('helium')) {{ cls = 'ai-he'; lbl = '✦ He'; }}
-    else if (ml.includes('hydrogen') || ml.includes('4-h')) {{ cls = 'ai-h4'; lbl = '◈ H4'; }}
-    else if (ml.includes('3.8')) {{ cls = 'ai-38'; lbl = '⚡3.8'; }}
-    else if (ml.includes('3.6')) {{ cls = 'ai-36'; lbl = '⚡3.6'; }}
+    else if (ml.includes('hydrogen') || ml.includes('4-h')) {{ cls = 'ai-h4'; lbl = `◈ H4${{paidMark}}`; }}
+    else if (ml.includes('3.8')) {{ cls = 'ai-38'; lbl = `⚡3.8${{paidMark}}`; }}
+    else if (ml.includes('3.6')) {{ cls = 'ai-36'; lbl = `⚡3.6${{paidMark}}`; }}
     else if (ml.includes('3.5') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.5'; }}
     else if (ml.includes('3.1') && ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L3.1'; }}
     else if (ml.includes('lite')) {{ cls = 'ai-lite'; lbl = '◦ L'; }}
-    else if (ml.includes('3.5')) {{ cls = 'ai-35'; lbl = '⚡3.5'; }}
+    else if (ml.includes('3.5')) {{ cls = 'ai-35'; lbl = `⚡3.5${{paidMark}}`; }}
     else if (ml.includes('fallback') || ml.includes('tĩnh')) {{ cls = 'ai-static'; lbl = '⚙ Tĩnh'; }}
     else if (m) {{ cls = 'ai-lite'; lbl = _escCardAi(m.slice(0, 8)); }}
     const dynSup = isDyn ? '<sup>⁺</sup>' : '';
@@ -2977,6 +3127,29 @@ function renderBotUi(d) {{
       }} else {{
         mEl.style.display = 'none';
       }}
+    }}
+    const mk = _normMatchKey(p.tran_dau);
+    const rpLive = watchLiveByMatch.get(mk) || null;
+    const rpAny = recentByMatch.get(mk) || null;
+    if (rpLive) {{
+      const actBar = document.createElement('div');
+      actBar.className = 'pick-actions';
+      actBar.appendChild(_makeWatchLiveBtn(rpLive, true));
+      const hint = document.createElement('span');
+      hint.className = 'watch-hint';
+      hint.textContent = rpLive.is_ended
+        ? 'Trận đã kết thúc — bấm để chấm điểm & cập nhật ADN'
+        : (rpLive.is_upcoming ? 'Nút quét sẽ tự mở khi bóng lăn' : `Quét lại trực tiếp trên AiScore (${{liveMinTip}})`);
+      actBar.appendChild(hint);
+      card.appendChild(actBar);
+    }} else if (tier === 'THEO DÕI LIVE' && rpAny && String(rpAny.source || '').toLowerCase().includes('live_scan_locked')) {{
+      const actBar = document.createElement('div');
+      actBar.className = 'pick-actions';
+      const lockedPill = document.createElement('span');
+      lockedPill.className = 'badge b-over';
+      lockedPill.textContent = `⚡ Đã chốt kèo từ Quét Live (${{rpAny.diem_tin_cay ?? '-'}}/10)`;
+      actBar.appendChild(lockedPill);
+      card.appendChild(actBar);
     }}
     grid.appendChild(card);
   }}
@@ -3305,6 +3478,35 @@ function setPfLgSort(mode) {{
   if (lastBreakdown) renderPerfBreakdown(lastBreakdown);
 }}
 
+async function rescanWatchLive(predId, tranDau) {{
+  const lwBox = document.getElementById('liveWatchStatus');
+  if (lwBox) {{
+    lwBox.style.display = 'block';
+    lwBox.className = 'status warn';
+    lwBox.textContent = `⏳ Đang gửi lệnh quét Live trận ${{tranDau || ('#' + predId)}}...`;
+  }}
+  try {{
+    const r = await apiFetch('api/bot/rescan-watch-live', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ pred_id: predId }})
+    }});
+    const d = await r.json();
+    if (!d.ok && lwBox) {{
+      lwBox.style.display = 'block';
+      lwBox.className = 'status err';
+      lwBox.textContent = `⚠️ ${{d.error || 'Không thể khởi chạy quét lại trận Live.'}}`;
+    }}
+  }} catch (e) {{
+    if (lwBox) {{
+      lwBox.style.display = 'block';
+      lwBox.className = 'status err';
+      lwBox.textContent = `⚠️ Lỗi kết nối: ${{e}}`;
+    }}
+  }}
+  await pollBotStatus();
+}}
+
 async function pollBotStatus() {{
   try {{
     const r = await apiFetch('api/bot/status');
@@ -3322,6 +3524,26 @@ function toggleAiscoreWebPanel() {{
   const open = (el.style.display === 'none' || !el.style.display);
   el.style.display = open ? 'block' : 'none';
   if (open) loadOpenPredictions();
+}}
+
+async function openGradePanelForMatch(predId) {{
+  switchStep(4);
+  const el = document.getElementById('aiscoreWebPanel');
+  if (el) el.style.display = 'block';
+  await loadOpenPredictions();
+  const targetRow = document.querySelector(`#openPredsBody tr[data-pred-id="${{predId}}"]`);
+  if (targetRow) {{
+    targetRow.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+    targetRow.style.outline = '2px solid #f59e0b';
+    targetRow.style.background = 'rgba(245,158,11,0.12)';
+    setTimeout(() => {{
+      targetRow.style.outline = '';
+      targetRow.style.background = '';
+    }}, 3500);
+  }} else {{
+    const box = document.getElementById('openPredsBox');
+    if (box) box.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+  }}
 }}
 
 function _compressImageToJpegB64(file, maxWidth = 1400, quality = 0.82) {{
@@ -3464,6 +3686,7 @@ function _renderOpenPredictions(rows) {{
           ? 'color:#fbbf24;border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.12);'
           : 'color:#94a3b8;border-color:rgba(148,163,184,.35);background:rgba(148,163,184,.10);';
     const tr = document.createElement('tr');
+    tr.setAttribute('data-pred-id', String(r.pred_id));
     tr.innerHTML = `
       <td style="font-weight:700;color:${{isPend ? '#fbbf24' : '#94a3b8'}};">#${{r.pred_id}}</td>
       <td style="white-space:nowrap;font-size:11.5px;">${{_esc((r.match_date || '').slice(5))}}</td>
@@ -3905,6 +4128,63 @@ async function removeFootballTgUser(chatId) {{
   await pollBotStatus();
 }}
 
+const PRIMARY_MODEL_OPTIONS = {{
+  free: [
+    {{ value: 'gemini-3.5-flash', label: '⚡ Gemini 3.5 Flash ($0 · Free)' }},
+    {{ value: 'gemini-3.6-flash', label: '⚡ Gemini 3.6 Flash ($0 · Free)' }},
+    {{ value: 'gemini-3.8-flash', label: '⚡ Gemini 3.8 Flash ($0 · Free)' }},
+    {{ value: 'gemini-4-hydrogen', label: '◈ Gemini 4 Hydrogen ($0 · Free)' }},
+    {{ value: 'gemini-3.5-flash-lite', label: '◦ Gemini 3.5 Flash-Lite ($0 · Free)' }},
+  ],
+  paid: [
+    {{ value: 'gemini-3.5-flash', label: '⚡ Gemini 3.5 Flash ($1.5/$9 · ~$0.04-0.11/lượt)' }},
+    {{ value: 'gemini-3.6-flash', label: '⚡ Gemini 3.6 Flash ($1.5/$7.5 · ~$0.03-0.09/lượt)' }},
+    {{ value: 'gemini-3.8-flash', label: '⚡ Gemini 3.8 Flash ($1.5/$7.5 · ~$0.03-0.09/lượt)' }},
+    {{ value: 'gemini-4-hydrogen', label: '◈ Gemini 4 Hydrogen ($1.5/$7.5 · ~$0.03-0.09/lượt)' }},
+    {{ value: 'gemini-helium', label: '✦ Gemini Helium ($1.5/$7.5 · ~$0.04-0.10/lượt)' }},
+  ],
+}};
+
+function resolveConfigKeyTier(cfg) {{
+  const t = String((cfg && cfg.primary_key_tier) || '').trim().toLowerCase();
+  if (t === 'free' || t === 'paid' || t === 'paid_unlimited') return t;
+  const pm = String((cfg && cfg.primary_model) || '').trim().toLowerCase();
+  if (pm === 'gemini-helium-unlimited') return 'paid_unlimited';
+  if (pm === 'gemini-helium') return 'paid';
+  if (pm === 'gemini-3.5-flash' || pm === 'gemini-3.6-flash' || pm === 'gemini-3.8-flash' || pm === 'gemini-4-hydrogen' || pm === 'gemini-3.5-flash-lite') return 'free';
+  return 'paid';
+}}
+
+function populatePrimaryModelOptions(tier, preferredModel) {{
+  const elMod = document.getElementById('botPrimaryModel');
+  if (!elMod) return;
+  const isFree = (tier === 'free');
+  const opts = isFree ? PRIMARY_MODEL_OPTIONS.free : PRIMARY_MODEL_OPTIONS.paid;
+  let want = String(preferredModel || '').trim().toLowerCase();
+  if (want === 'gemini-helium-unlimited') want = 'gemini-helium';
+  elMod.innerHTML = '';
+  for (const o of opts) {{
+    const opt = document.createElement('option');
+    opt.value = o.value;
+    opt.textContent = o.label;
+    elMod.appendChild(opt);
+  }}
+  if (opts.some(o => o.value === want)) {{
+    elMod.value = want;
+  }} else {{
+    elMod.value = isFree ? 'gemini-3.5-flash' : (want ? 'gemini-3.5-flash' : 'gemini-helium');
+  }}
+}}
+
+function onKeyTierChange(autoSave) {{
+  const elTier = document.getElementById('botKeyTier');
+  const elMod = document.getElementById('botPrimaryModel');
+  const tier = (elTier && elTier.value) || 'paid';
+  const curMod = (elMod && elMod.value) || '';
+  populatePrimaryModelOptions(tier, curMod);
+  if (autoSave) saveBotConfig(true);
+}}
+
 async function saveBotConfig(silent) {{
   const payload = {{
     auto_prematch_45m: true,
@@ -3913,7 +4193,9 @@ async function saveBotConfig(silent) {{
     interval_min: 60,
     min_score_telegram: parseFloat((document.getElementById('botMinScore') || {{}}).value || '8.0'),
     min_score_ah_telegram: parseFloat((document.getElementById('botMinScoreAh') || {{}}).value || '8.5'),
+    min_score_live_telegram: parseFloat((document.getElementById('botMinScoreLive') || {{}}).value || '7.6'),
     default_source: 'combined',
+    primary_key_tier: (document.getElementById('botKeyTier') || {{}}).value || 'paid',
     primary_model: (document.getElementById('botPrimaryModel') || {{}}).value || 'gemini-helium',
     fallback_model: (document.getElementById('botFallbackModel') || {{}}).value || 'auto',
     skip_scanned_in_prematch: (document.getElementById('botSkipScannedPrematch') ? !!document.getElementById('botSkipScannedPrematch').checked : true),
@@ -4546,6 +4828,60 @@ LDPLAYER_JOB = {"running": False, "stop": False, "progress": "", "error": ""}
 LDPLAYER_LAST_ADB = ldp.check_ldplayer_status()
 BOT_JOB = {"running": False, "progress": "", "error": ""}
 BOT_GRADE_JOB = {"running": False, "progress": "", "result": None, "error": ""}
+LIVE_WATCH_JOB = {"running": False, "pred_id": None, "tran_dau": "", "progress": "", "started_at": 0.0, "result": None, "error": ""}
+
+
+def _run_live_watch_rescan_job(pred_id, tran_dau):
+    try:
+        LIVE_WATCH_JOB["progress"] = f"Đang kết nối Android VPS để quét Live trận {tran_dau}..."
+        LDPLAYER_JOB["progress"] = f"[Quét tay WATCH_LIVE] {tran_dau}"
+        def _lw_log(msg):
+            txt = str(msg or "").strip()
+            if txt:
+                LIVE_WATCH_JOB["progress"] = f"{tran_dau}: {txt[:140]}"
+                LDPLAYER_JOB["progress"] = f"[LIVE #{pred_id}] {txt[:120]}"
+        collector = ldp.LDPlayerAiScoreCollector(
+            log_cb=_lw_log,
+            stop_check=lambda: bool(LDPLAYER_JOB.get("stop")),
+        )
+        rows = collector.collect_favorites(
+            max_matches=1,
+            fast_mode=True,
+            source_mode="selected",
+            live_quick=False,
+            use_gemini=False,
+            only_keys=[tran_dau],
+            max_swipes_override=20,
+            skip_live_first=False,
+        )
+        if not rows:
+            fbot.mark_prediction_ended_waiting_grade(pred_id, "MATCH_ENDED")
+            LIVE_WATCH_JOB["error"] = f"Trận '{tran_dau}' không còn trên AiScore Live/Sắp đá — đã chuyển nút sang '⏱ Chờ chấm ADN'."
+            return
+        _up_dt = fbot.parse_upcoming_kickoff_vn(rows[0])
+        if _up_dt is not None:
+            fbot.mark_prediction_ended_waiting_grade(pred_id, f"UPCOMING:{_up_dt.strftime('%Y-%m-%d %H:%M')}")
+            LIVE_WATCH_JOB["error"] = f"Trận '{tran_dau}' chưa diễn ra (dự kiến ~{_up_dt.strftime('%H:%M')}) — đã khóa nút Quét, không tốn lượt AI."
+            return
+        _cfg_live = fbot.load_bot_config() or {}
+        _live_min = float(_cfg_live.get("min_score_live_telegram") or 7.6)
+        _live_lbl = "TG Live: Tắt" if _live_min >= 99.0 else f"chốt & gửi TG nếu ≥ {_live_min:.1f}đ"
+        LIVE_WATCH_JOB["progress"] = f"Đã quét XML xong {tran_dau} → đang phân tích AI ({_live_lbl})..."
+        LDPLAYER_JOB["progress"] = f"[LIVE #{pred_id}] Đã quét XML xong → đang phân tích AI ({_live_lbl})..."
+        res = fbot.rescan_and_promote_live_watch(pred_id, rows[0])
+        if not res.get("ok"):
+            LIVE_WATCH_JOB["error"] = res.get("error") or "Lỗi phân tích lại trận Live."
+        else:
+            LIVE_WATCH_JOB["result"] = res
+            LIVE_WATCH_JOB["error"] = ""
+    except Exception as ex:
+        LIVE_WATCH_JOB["error"] = f"Lỗi quét Live #{pred_id}: {ex}"
+    finally:
+        LIVE_WATCH_JOB["running"] = False
+        LIVE_WATCH_JOB["progress"] = ""
+        LIVE_WATCH_JOB["started_at"] = 0.0
+        LDPLAYER_JOB["running"] = False
+        LDPLAYER_JOB["progress"] = ""
 MATCH_LIST_STATE = {"matches": [], "updated_at": "", "dev_clock": "", "mode": "live", "has_live": True, "window_hours": 0, "loading": False, "progress": "", "error": ""}
 PREMATCH_LEDGER_FILE = os.path.join(BASE_DIR, "prematch_scanned.json")
 PREMATCH_LEDGER_TTL_SEC = 24 * 3600   # nhớ 24 giờ (qua cả mốc 00:00), mỗi trận chỉ quét đúng 1 lần
@@ -5285,6 +5621,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "job": dict(BOT_JOB),
                 "grade_job": dict(BOT_GRADE_JOB),
+                "live_watch_job": dict(LIVE_WATCH_JOB),
                 "ldplayer_running": bool(LDPLAYER_JOB.get("running")),
                 "ldplayer_count": len(LDPLAYER_STATE.get("rows") or []),
                 "dna_updated_at": wh.get("updated_at", ""),
@@ -5298,7 +5635,7 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                 },
                 "config": fbot.load_bot_config(),
                 "state": fbot.prune_finished_bot_picks(fbot.load_bot_state()),
-                "performance": fbot.get_bot_performance_summary(limit=25),
+                "performance": fbot.get_bot_performance_summary(limit=100),
                 "breakdown": fbot.get_bot_performance_breakdown(),
                 "gemini_budget": ldp.get_monthly_gemini_budget_summary(),
             })
@@ -5662,17 +5999,13 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
 
             if route_path == "/api/bot/config":
                 data = self._read_json()
+                raw_tier = str(data.get("primary_key_tier") or "").strip().lower()
                 raw_pm = str(data.get("primary_model") or "").strip().lower()
-                if raw_pm == "gemini-helium-unlimited":
-                    pm = "gemini-helium-unlimited"
-                elif raw_pm in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"):
-                    pm = "gemini-3.5-flash"
-                else:
-                    pm = "gemini-helium"
+                key_tier, pm = fbot._normalize_model_selection(raw_tier, raw_pm)
                 raw_fb = str(data.get("fallback_model") or "auto").strip().lower()
                 allowed_fb = ("auto", "free_then_helium", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
                 fb = raw_fb if raw_fb in allowed_fb else "auto"
-                night_override_date = ldp.today_vn_date_str() if (pm == "gemini-helium" and not ldp.is_helium_active_hours_vn()) else ""
+                night_override_date = ldp.today_vn_date_str() if (key_tier == "paid" and not ldp.is_helium_active_hours_vn()) else ""
                 saved = fbot.save_bot_config({
                     "auto_prematch_45m": True,
                     "auto_after_scan": True,
@@ -5680,7 +6013,9 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     "interval_min": max(15, min(360, int(data.get("interval_min") or 60))),
                     "min_score_telegram": max(7.0, min(99.0, float(data.get("min_score_telegram") or 8.0))),
                     "min_score_ah_telegram": max(7.0, min(99.0, float(data.get("min_score_ah_telegram") or 8.5))),
+                    "min_score_live_telegram": max(7.0, min(99.0, float(data.get("min_score_live_telegram") or 7.6))),
                     "default_source": str(data.get("default_source") or "combined").strip(),
+                    "primary_key_tier": key_tier,
                     "primary_model": pm,
                     "fallback_model": fb,
                     "night_helium_override_date": night_override_date,
@@ -5696,6 +6031,49 @@ class AiScoreUIHandler(BaseHTTPRequestHandler):
                     mime_type=data.get("mime_type") or "image/jpeg",
                 )
                 self._send_json(200, res)
+                return
+
+            if route_path == "/api/bot/rescan-watch-live":
+                if LDPLAYER_JOB.get("running") or BOT_JOB.get("running") or LIVE_WATCH_JOB.get("running"):
+                    self._send_json(400, {"ok": False, "error": "Hệ thống đang bận quét hoặc phân tích AI, đợi xong rồi bấm lại."})
+                    return
+                data = self._read_json()
+                try:
+                    pid = int(data.get("pred_id"))
+                except Exception:
+                    self._send_json(400, {"ok": False, "error": "Thiếu hoặc sai mã pred_id."})
+                    return
+                open_rows = fbot.list_open_predictions(limit=200)
+                target = next((r for r in open_rows if int(r.get("pred_id") or 0) == pid), None)
+                if not target or str(target.get("status") or "").upper() != "WATCH_LIVE":
+                    self._send_json(400, {"ok": False, "error": f"Kèo #{pid} không ở trạng thái WATCH_LIVE."})
+                    return
+                _ann = fbot._annotate_watch_live_end_state(target, finished_rows=fbot._load_finished_cache_for_ui())
+                if _ann.get("is_ended"):
+                    self._send_json(400, {"ok": False, "error": _ann.get("ended_reason") or f"Trận #{pid} đã kết thúc — hãy chuyển sang chấm điểm & đánh giá ADN."})
+                    return
+                if _ann.get("is_upcoming"):
+                    self._send_json(400, {"ok": False, "error": _ann.get("upcoming_reason") or f"Trận #{pid} chưa diễn ra — nút Quét sẽ tự mở khi bóng lăn."})
+                    return
+                tran_dau = str(target.get("tran_dau") or "").strip()
+                LDPLAYER_JOB["running"] = True
+                LDPLAYER_JOB["stop"] = False
+                LDPLAYER_JOB["error"] = ""
+                LIVE_WATCH_JOB.update({
+                    "running": True,
+                    "pred_id": pid,
+                    "tran_dau": tran_dau,
+                    "progress": f"Đang khởi tạo quét Live trận {tran_dau}...",
+                    "started_at": time.time(),
+                    "result": None,
+                    "error": "",
+                })
+                threading.Thread(
+                    target=_run_live_watch_rescan_job,
+                    kwargs={"pred_id": pid, "tran_dau": tran_dau},
+                    daemon=True,
+                ).start()
+                self._send_json(200, {"ok": True, "pred_id": pid, "tran_dau": tran_dau})
                 return
 
             if route_path == "/api/bot/manual-grade":

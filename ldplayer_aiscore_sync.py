@@ -2505,7 +2505,7 @@ def record_gemini_usage(model_name, usage_metadata=None, task="predict", service
             in_rate, cache_rate, out_rate = 0.25, 0.025, 1.50
         elif "lite" in m:
             in_rate, cache_rate, out_rate = 0.30, 0.03, 2.50
-        elif "helium" in m or "hydrogen" in m or "3.8-flash" in m:
+        elif "helium" in m or "hydrogen" in m or "3.8-flash" in m or "3.6-flash" in m:
             in_rate, cache_rate, out_rate = 1.50, 0.075, 7.50
         else:
             in_rate, cache_rate, out_rate = 1.50, 0.15, 9.00
@@ -3964,7 +3964,7 @@ class LDPlayerAiScoreCollector:
                         if _GLOBAL_MATCHES_SINCE_RESET >= RESET_APP_EVERY_N_MATCHES:
                             _GLOBAL_MATCHES_SINCE_RESET = 0
                             need_reset = True
-                    if need_reset:
+                    if need_reset and not (captured_count >= max_matches and target_keys is not None):
                         self.log_cb(f"Đã thu thập đủ {RESET_APP_EVERY_N_MATCHES} trận → đang reset app AiScore giải phóng RAM...")
                         self.restart_aiscore_app(wait_after=4.0)
                         purge_all_png_captures()

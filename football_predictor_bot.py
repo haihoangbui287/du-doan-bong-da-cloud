@@ -25,7 +25,7 @@ import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import requests
 import ldplayer_aiscore_sync as ldp
 
@@ -903,6 +903,58 @@ def prune_finished_bot_picks(state, finished_after_kickoff_min=125, now_vn=None)
     return out
 
 
+ALLOWED_KEY_TIERS = ("free", "paid", "paid_unlimited")
+ALLOWED_PAID_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-helium",
+)
+ALLOWED_FREE_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+)
+
+
+def _normalize_model_selection(raw_tier, raw_model):
+    """Chuẩn hóa cặp (primary_key_tier, primary_model) với tương thích ngược cho config cũ."""
+    t = str(raw_tier or "").strip().lower()
+    m = str(raw_model or "").strip().lower()
+
+    if not t:
+        if m == "gemini-helium-unlimited":
+            return "paid_unlimited", "gemini-helium"
+        if m == "gemini-helium":
+            return "paid", "gemini-helium"
+        if m in ALLOWED_FREE_MODELS:
+            return "free", m
+        return "paid", "gemini-helium"
+
+    if m == "gemini-helium-unlimited":
+        m = "gemini-helium"
+        if t != "free":
+            t = "paid_unlimited"
+
+    if t not in ALLOWED_KEY_TIERS:
+        t = "paid"
+
+    if t == "free":
+        if m in ALLOWED_FREE_MODELS:
+            return "free", m
+        return "free", "gemini-3.5-flash"
+
+    # t in ("paid", "paid_unlimited")
+    if m in ALLOWED_PAID_MODELS:
+        return t, m
+    if "3.5" in m:
+        return t, "gemini-3.5-flash"
+    return t, "gemini-helium"
+
+
 def load_bot_config():
     default = {
         "auto_enabled": False,
@@ -911,11 +963,13 @@ def load_bot_config():
         "auto_send_telegram": True,
         "min_score_telegram": 8.0,
         "min_score_ah_telegram": 8.5,
+        "min_score_live_telegram": 7.6,
         "default_source": "combined",
         "auto_prematch_45m": True,
         "prematch_window_min": 35,
         "prematch_interval_min": 10,
         "auto_grade_hours": 3,
+        "primary_key_tier": "",
         "primary_model": "gemini-helium",
         "fallback_model": "auto",
         "night_helium_override_date": "",
@@ -929,13 +983,9 @@ def load_bot_config():
                     default.update(d)
         except Exception:
             pass
-    pm = str(default.get("primary_model") or "gemini-helium").strip().lower()
-    if pm == "gemini-helium-unlimited":
-        default["primary_model"] = "gemini-helium-unlimited"
-    elif pm in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"):
-        default["primary_model"] = "gemini-3.5-flash"
-    else:
-        default["primary_model"] = "gemini-helium"
+    tier, pm = _normalize_model_selection(default.get("primary_key_tier"), default.get("primary_model"))
+    default["primary_key_tier"] = tier
+    default["primary_model"] = pm
     fb = str(default.get("fallback_model") or "auto").strip().lower()
     allowed_fb = ("auto", "free_then_helium", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     default["fallback_model"] = fb if fb in allowed_fb else "auto"
@@ -2267,67 +2317,109 @@ def _build_prediction_attempts(
     night_override=False,
     lite_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
     analysis_free_models=("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+    key_tier="",
 ):
     """Xác định thứ tự (api_key, is_free, model_name) và cờ night_auto_downgrade.
 
-    - Paid Key CHỈ dùng cho gemini-helium ở luồng chốt kèo 45p / quét chọn tay / nút Chốt Kèo Trận Đã Thu Thập (source='aiscore') / chạy thủ công (không dùng Paid flash-lite).
-    - Hết trần Helium / 00h-06h auto / Helium lỗi tạm thời -> ưu tiên gemini-3.5-flash (hoặc fallback_model người dùng chọn) trên Free Key.
-    - Xem trước tự động (non-45m, không phải chạy tay) -> dùng flash-lite Free Key để giữ trọn quota analysis model cho chốt kèo.
+    - Tier 'paid': chạy model người dùng chọn (3.5/3.6/3.8/4-hydrogen/helium) trên Paid Key ở luồng chốt kèo / quét tay / live_watch_rescan (tôn trọng khóa cứng $9.50, trần ngày, khung 06h-24h hoặc override đêm nay).
+    - Tier 'paid_unlimited': chạy model người dùng chọn trên Paid Key 24/7, vượt khóa cứng $9.50 (vẫn ghi chi phí và bắn cảnh báo Telegram $10/$15/$20/$30).
+    - Tier 'free': chạy model người dùng chọn trước trên Free Key ($0), lỗi/hết quota mới rơi sang fallback_model / chuỗi Free còn lại (hoặc Helium Paid nếu chọn free_then_helium).
+    - Xem trước tự động (non-45m, không phải chạy tay) -> dùng flash-lite Free Key để giữ trọn quota model phân tích cho chốt kèo.
     """
-    is_final_45m = (str(source or "").strip().lower() in ("prematch_45m_final", "selected_manual", "aiscore") or bool(manual_trigger))
-    pref = str(pref_model or "gemini-helium").strip().lower()
+    is_final_45m = (
+        str(source or "").strip().lower()
+        in ("prematch_45m_final", "selected_manual", "aiscore", "live_watch_rescan")
+        or bool(manual_trigger)
+    )
+    tier, pref = _normalize_model_selection(key_tier, pref_model)
     fb = str(fallback_model or "auto").strip().lower()
-    helium_allowed_now = bool(in_helium_hours) or bool(manual_trigger) or bool(night_override)
+    paid_hours_allowed = bool(in_helium_hours) or bool(manual_trigger) or bool(night_override)
     night_auto_downgrade = False
     attempts = []
+
+    def _add(uk, is_fr, mod_name):
+        if not uk or not mod_name:
+            return
+        entry = (uk, bool(is_fr), str(mod_name))
+        if entry not in attempts:
+            attempts.append(entry)
+
     lite_list = tuple(lite_models or ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
     base_analysis = list(analysis_free_models or ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
     allowed_fb_non_auto = ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     if fb != "auto" and fb in allowed_fb_non_auto:
-        analysis_list = tuple([fb] + [m for m in base_analysis if m != fb])
+        free_fallback_list = [fb] + [m for m in base_analysis if m != fb]
     else:
-        analysis_list = tuple(base_analysis)
+        free_fallback_list = list(base_analysis)
 
     if is_final_45m:
-        helium_first = False
-        if pref == "gemini-helium-unlimited" and paid_key:
-            attempts.append((paid_key, False, "gemini-helium"))
-            helium_first = True
+        if tier == "paid_unlimited" and paid_key:
+            _add(paid_key, False, pref)
             if free_key:
-                for m in analysis_list:
-                    attempts.append((free_key, True, m))
-        elif pref == "gemini-helium" and helium_allowed_now and guard_mode == "normal" and not cap_reached and paid_key:
-            attempts.append((paid_key, False, "gemini-helium"))
-            helium_first = True
-            if free_key:
-                for m in analysis_list:
-                    attempts.append((free_key, True, m))
+                for m in free_fallback_list:
+                    _add(free_key, True, m)
+        elif tier == "paid":
+            if paid_hours_allowed and guard_mode == "normal" and not cap_reached and paid_key:
+                _add(paid_key, False, pref)
+                if free_key:
+                    for m in free_fallback_list:
+                        _add(free_key, True, m)
+            else:
+                if not paid_hours_allowed:
+                    night_auto_downgrade = True
+                if fb == "free_then_helium":
+                    main_free_only = [m for m in base_analysis if "lite" not in m.lower()]
+                    lite_tail = [m for m in base_analysis if "lite" in m.lower()]
+                    if free_key:
+                        for m in main_free_only:
+                            _add(free_key, True, m)
+                    if paid_key and guard_mode != "hard_stop":
+                        _add(paid_key, False, "gemini-helium")
+                    if free_key:
+                        for m in lite_tail:
+                            _add(free_key, True, m)
+                elif free_key:
+                    for m in free_fallback_list:
+                        _add(free_key, True, m)
+                elif paid_key and guard_mode != "hard_stop":
+                    _add(paid_key, False, free_fallback_list[0])
         else:
-            if pref == "gemini-helium" and not helium_allowed_now:
-                night_auto_downgrade = True
+            # tier == "free"
             if fb == "free_then_helium":
                 main_free_only = [m for m in base_analysis if "lite" not in m.lower()]
                 lite_tail = [m for m in base_analysis if "lite" in m.lower()]
+                if "lite" not in pref.lower():
+                    main_ordered = [pref] + [m for m in main_free_only if m != pref]
+                    lite_ordered = lite_tail
+                else:
+                    main_ordered = main_free_only
+                    lite_ordered = [pref] + [m for m in lite_tail if m != pref]
                 if free_key:
-                    for m in main_free_only:
-                        attempts.append((free_key, True, m))
+                    for m in main_ordered:
+                        _add(free_key, True, m)
                 if paid_key and guard_mode != "hard_stop":
-                    attempts.append((paid_key, False, "gemini-helium"))
+                    _add(paid_key, False, "gemini-helium")
                 if free_key:
-                    for m in lite_tail:
-                        attempts.append((free_key, True, m))
+                    for m in lite_ordered:
+                        _add(free_key, True, m)
             elif free_key:
-                for m in analysis_list:
-                    attempts.append((free_key, True, m))
+                ordered = [pref]
+                if fb != "auto" and fb in allowed_fb_non_auto and fb != pref:
+                    ordered.append(fb)
+                for m in base_analysis:
+                    if m not in ordered:
+                        ordered.append(m)
+                for m in ordered:
+                    _add(free_key, True, m)
             elif paid_key and guard_mode != "hard_stop":
-                attempts.append((paid_key, False, analysis_list[0]))
+                _add(paid_key, False, pref)
     else:
         if free_key:
             for m in lite_list:
-                attempts.append((free_key, True, m))
+                _add(free_key, True, m)
         elif paid_key and guard_mode != "hard_stop":
             for m in lite_list:
-                attempts.append((paid_key, False, m))
+                _add(paid_key, False, m)
     return attempts, night_auto_downgrade
 
 
@@ -2425,6 +2517,7 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
     guard_mode = getattr(ldp, "get_monthly_gemini_guard_mode", lambda: "normal")()
     cap_reached = bool(getattr(ldp, "is_daily_flash_cap_reached", lambda: False)())
     cfg = load_bot_config()
+    pref_tier = str(cfg.get("primary_key_tier") or "").strip().lower()
     pref_model = str(cfg.get("primary_model") or "gemini-helium").strip().lower()
     fallback_model = str(cfg.get("fallback_model") or "auto").strip().lower()
     in_helium_hours = bool(getattr(ldp, "is_helium_active_hours_vn", lambda: True)())
@@ -2445,6 +2538,7 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
         night_override=night_override,
         lite_models=lite_models,
         analysis_free_models=analysis_free_models,
+        key_tier=pref_tier,
     )
     if not attempts:
         raise RuntimeError("Đã chạm trần tín dụng Gemini $9.50/$10.00 tháng này — tự chuyển sang chấm định lượng miễn phí đến ngày 01 tháng sau.")
@@ -2461,11 +2555,18 @@ Chỉ xếp vào `picks` những trận thực sự đáng chú ý (tối đa 8 
     used_free = False
     used_thinking_level = ""
     last_err = None
+    _req_timeout_ms = 35000 if str(source or "").lower() == "live_watch_rescan" else 90000
     for use_key, is_free, cand_model in active_attempts:
         try:
             client = clients_by_key.get(use_key)
             if client is None:
-                client = genai.Client(api_key=use_key)
+                client = genai.Client(
+                    api_key=use_key,
+                    http_options=types.HttpOptions(
+                        timeout=_req_timeout_ms,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                )
                 clients_by_key[use_key] = client
             cfg_kwargs = {
                 "system_instruction": sys_instruction,
@@ -2781,6 +2882,26 @@ def run_football_prediction(
         "candidates_count": len(candidates),
     })
 
+    # Đánh dấu các kèo vừa quét từ trận Đang diễn ra (Live) để thay thế kết quả chờ Live & tính vốn theo quy tắc TG Live
+    _live_cand_keys = set()
+    for _c in (candidates or []):
+        _pm = str(_c.get("phut_live") or "").strip()
+        _st_c = str(_c.get("trang_thai") or "").strip().lower()
+        if (
+            re.search(r"\d", _pm)
+            or any(k in _pm.upper() for k in ("HT", "LIVE", "NGHỈ"))
+            or any(k in _st_c for k in ("đang diễn ra", "live", "in-play", "nghỉ giữa", "hiệp 1", "hiệp 2"))
+        ):
+            _hc = normalize_team_name(canonicalize_team_name(_c.get("home") or ""))
+            _ac = normalize_team_name(canonicalize_team_name(_c.get("away") or ""))
+            if _hc and _ac:
+                _live_cand_keys.add((_hc, _ac))
+    if _live_cand_keys:
+        for _pk in (state.get("picks") or []):
+            _hp, _ap = _split_home_away(_pk.get("tran_dau") or "")
+            if (normalize_team_name(canonicalize_team_name(_hp)), normalize_team_name(canonicalize_team_name(_ap))) in _live_cand_keys:
+                _pk["is_live"] = True
+
     tg_result = None
     if send_telegram:
         today = datetime.now().strftime("%Y-%m-%d")
@@ -2788,17 +2909,26 @@ def run_football_prediction(
         cfg_tg = load_bot_config()
         ou_min = float(min_score_telegram) if (min_score_telegram and float(min_score_telegram) > 0) else float(cfg_tg.get("min_score_telegram") or 8.0)
         ah_min = float(cfg_tg.get("min_score_ah_telegram") or 8.5)
+        live_min = float(cfg_tg.get("min_score_live_telegram") or 7.6)
         ou_lbl = "Tắt" if ou_min >= 99.0 else f"≥{ou_min:.1f}"
         ah_lbl = "Tắt" if ah_min >= 99.0 else (">8.5" if abs(ah_min - 8.6) < 0.01 else f"≥{ah_min:.1f}")
-        tg_rule_lbl = f"O/U {ou_lbl} | AH/1X2 {ah_lbl}"
+        live_lbl = "Tắt" if live_min >= 99.0 else f"≥{live_min:.1f}"
+        tg_rule_lbl = f"O/U {ou_lbl} | AH/1X2 {ah_lbl} | Live {live_lbl}"
         eligible = []
         for p in state["picks"]:
             act = str(p.get("action") or "").upper()
             sc = float(p.get("diem_tin_cay") or 0)
+            keo_low = str(p.get("keo_chinh") or "").strip().lower()
+            is_live_p = bool(p.get("is_live"))
             mkt = _classify_market_type(p.get("keo_chinh"))
             is_ou = (mkt == "Tài Xỉu bàn thắng (O/U)")
             warn_s = str(p.get("canh_bao_bay") or "")
-            if is_ou:
+            if is_live_p:
+                if live_min >= 99.0 or sc < live_min or act == "NO_BET":
+                    continue
+                if keo_low.startswith("chưa vào") or keo_low.startswith("theo dõi"):
+                    continue
+            elif is_ou:
                 if ou_min >= 99.0 or sc < ou_min:
                     continue
                 if ou_min < 8.0:
@@ -2815,12 +2945,24 @@ def run_football_prediction(
                 elif act != "BET":
                     continue
             h_p, a_p = _split_home_away(p.get("tran_dau", ""))
-            pkey = f"{today}|{normalize_team_name(canonicalize_team_name(h_p))}|{normalize_team_name(canonicalize_team_name(a_p))}"
+            base_pkey = f"{today}|{normalize_team_name(canonicalize_team_name(h_p))}|{normalize_team_name(canonicalize_team_name(a_p))}"
+            # Kèo Live dùng khóa riêng `|live` để không bị chặn bởi tin pre-match đã gửi trước đó
+            pkey = f"{base_pkey}|live" if is_live_p else base_pkey
             if dedup_telegram and pkey in sent_keys:
                 continue
+            p_send = dict(p)
+            if is_live_p:
+                p_send["action"] = "BET"
+                p_send["tier_label"] = "LIVE QUÉT LẠI"
+                _v_raw = str(p_send.get("von_kelly_pct") or "").strip()
+                if (not _v_raw) or ("WATCH_LIVE" in _v_raw.upper()) or bool(re.match(r"^\s*0+(?:\.0+)?\s*%", _v_raw)):
+                    try:
+                        p_send = _apply_simultaneous_kelly([p_send], kelly_scale=kelly_scale)[0]
+                    except Exception:
+                        pass
             # Ưu tiên xếp hạng: O/U lên trước (WR 65.4% trong backtest), sau đó điểm tin cậy & Edge %
-            rank_key = (1 if is_ou else 0, sc, float(p.get("value_edge_pct") or 0.0))
-            eligible.append((rank_key, pkey, p))
+            rank_key = (1 if is_ou else 0, sc, float(p_send.get("value_edge_pct") or 0.0))
+            eligible.append((rank_key, pkey, p_send))
 
         # Sắp xếp tốt nhất lên đầu & chỉ gửi tối đa Top 5 kèo chọn lọc nhất mỗi lượt
         eligible.sort(key=lambda x: x[0], reverse=True)
@@ -2833,7 +2975,7 @@ def run_football_prediction(
             tg_result = send_telegram_html(html_to_send)
             # Khóa cứng đúng bản đã gửi Telegram vào SQLite để Telegram === SQLite 100% (không bị lượt quét sau ghi đè lệch điểm!)
             try:
-                record_bot_predictions([p for _, p in picks_to_send], source="telegram_sent_locked", model_used=res.get("model_used", ""))
+                record_bot_predictions([p for _, p in picks_to_send], source="telegram_sent_locked", model_used=res.get("model_used", ""), thinking_level=res.get("thinking_level", ""))
             except Exception:
                 pass
             for pkey, _ in picks_to_send:
@@ -3346,6 +3488,320 @@ def _resolve_row_thinking_level(r):
     return "Mặc định"
 
 
+def _is_bet_counted_for_bankroll(r):
+    """Kèo được tính vào vốn / Winrate / PnL:
+    - Kèo BET thường: diem_tin_cay >= 8.0
+    - Kèo quét lại Live thủ công (source='live_scan_locked'): diem_tin_cay >= 7.0 (đã qua ngưỡng TG Live lúc chốt)
+    """
+    if str((r or {}).get("action") or "BET").upper() != "BET":
+        return False
+    try:
+        sc = float((r or {}).get("diem_tin_cay") or 0.0)
+    except Exception:
+        sc = 0.0
+    src = str((r or {}).get("source") or "").lower()
+    if "live_scan_locked" in src:
+        return sc >= 7.0
+    return sc >= 8.0
+
+
+def parse_upcoming_kickoff_vn(raw_row, now_vn=None):
+    """Phát hiện dòng quét từ AiScore vẫn ở trạng thái Sắp diễn ra / chưa bóng lăn -> trả về datetime dự kiến đá (VN naive) hoặc None."""
+    if not isinstance(raw_row, dict):
+        return None
+    if now_vn is None:
+        now_vn = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
+    st_txt = str(raw_row.get("Trang_Thai_Tran") or "").strip().lower()
+    min_txt = str(raw_row.get("Phut_Live") or "").strip()
+    gio_txt = str(raw_row.get("Gio_Da") or "").strip()
+    # Nếu đã có phút live hoặc ghi rõ đang diễn ra -> không phải chưa đá
+    if re.search(r"\d", min_txt) or any(k in min_txt.upper() for k in ("HT", "LIVE", "NGHỈ")):
+        return None
+    if any(k in st_txt for k in ("đang diễn ra", "live", "in-play", "hiệp 1", "hiệp 2", "nghỉ giữa")):
+        return None
+    is_pre = any(k in st_txt for k in ("sắp diễn ra", "chưa đá", "upcoming", "not started", "scheduled"))
+    m_rem = re.search(r"còn\s*(\d{1,3})\s*p", gio_txt.lower())
+    if m_rem:
+        mins = max(1, min(720, int(m_rem.group(1))))
+        return now_vn + timedelta(minutes=mins)
+    if is_pre:
+        m_hm = re.search(r"\b(\d{1,2}):(\d{2})\b", gio_txt)
+        if m_hm:
+            hh, mm = int(m_hm.group(1)), int(m_hm.group(2))
+            if 0 <= hh <= 23 and 0 <= mm <= 59:
+                cand = now_vn.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                if cand < now_vn - timedelta(minutes=10):
+                    cand += timedelta(days=1)
+                if cand > now_vn + timedelta(minutes=2):
+                    return cand
+        return now_vn + timedelta(minutes=25)
+    return None
+
+
+def rescan_and_promote_live_watch(pred_id, raw_row):
+    """Phân tích lại 1 trận WATCH_LIVE vừa quét tươi từ AiScore theo ngưỡng cấu hình min_score_live_telegram:
+    - Nếu bật ngưỡng (< 99) và điểm >= min_score_live_telegram: chốt BET (PENDING), tính vốn Kelly thực, lưu source='live_scan_locked', gửi Telegram ngay.
+    - Nếu tắt ngưỡng hoặc điểm < min_score_live_telegram (hoặc NO-BET): giữ nguyên WATCH_LIVE, 0% vốn, không gửi Telegram.
+    """
+    init_dna_db()
+    try:
+        pid = int(pred_id)
+    except Exception:
+        return {"ok": False, "error": "Mã pred_id không hợp lệ."}
+
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            row = conn.execute("SELECT * FROM bot_predictions WHERE pred_id=?", (pid,)).fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return {"ok": False, "error": f"Không tìm thấy kèo #{pid}."}
+    pred = dict(row)
+    if str(pred.get("status") or "").upper() != "WATCH_LIVE":
+        return {"ok": False, "error": f"Kèo #{pid} không còn ở trạng thái WATCH_LIVE ({pred.get('status')})."}
+
+    wh = load_dna_cache()
+    wh_clean = dict(wh)
+    secs = dict(wh.get("fair_odds_sections") or {})
+    secs["AISCORE_LIVE"] = []
+    wh_clean["fair_odds_sections"] = secs
+    kelly_scale, dd_note, _ = _compute_drawdown_kelly(wh.get("recent_journal") or [])
+
+    cands = collect_candidate_matches(
+        source="aiscore",
+        warehouse=wh_clean,
+        live_rows=[],
+        ldplayer_rows=[raw_row],
+        max_matches=5,
+    )
+    if not cands:
+        mark_prediction_ended_waiting_grade(pid, "MATCH_ENDED")
+        return {"ok": False, "ended": True, "error": "Trận đã kết thúc hoặc thiếu dữ liệu sau khi quét AiScore — đã chuyển sang chờ chấm & đánh giá ADN."}
+
+    _raw_st = str(raw_row.get("Trang_Thai_Tran") or "").strip().lower()
+    _raw_min = str(raw_row.get("Phut_Live") or "").strip().upper()
+    if _raw_min in ("FT", "AET", "PEN", "FINISHED", "ENDED") or any(k in _raw_st for k in ("kết thúc", "hết giờ", "finished", "ended", "full time")):
+        mark_prediction_ended_waiting_grade(pid, "MATCH_ENDED")
+        return {"ok": False, "ended": True, "error": f"Trận đã kết thúc trên AiScore ({_raw_min or _raw_st}) — đã chuyển sang chờ chấm & đánh giá ADN."}
+
+    _up_dt = parse_upcoming_kickoff_vn(raw_row)
+    if _up_dt is not None:
+        mark_prediction_ended_waiting_grade(pid, f"UPCOMING:{_up_dt.strftime('%Y-%m-%d %H:%M')}")
+        return {"ok": False, "upcoming": True, "error": f"Trận chưa diễn ra (dự kiến đá ~{_up_dt.strftime('%H:%M')}) — đã khóa nút Quét tới giờ bóng lăn, không tốn lượt AI."}
+
+    try:
+        res = _call_gemini_prediction(
+            candidates=cands,
+            golden_rules=wh.get("golden_rules") or [],
+            kelly_scale=kelly_scale,
+            drawdown_note=dd_note,
+            source="live_watch_rescan",
+            manual_trigger=True,
+        )
+    except Exception as ex:
+        return {"ok": False, "error": f"Lỗi gọi Gemini AI: {ldp._short_gemini_err(ex)}"}
+
+    picks = res.get("picks") or []
+    skipped = res.get("skipped") or []
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    today = datetime.now().strftime("%Y-%m-%d")
+    live_min = str(raw_row.get("Phut_Live") or "").strip()
+    live_score = str(raw_row.get("Ty_So_Live") or "").strip()
+    live_info = f"{live_score} ({live_min})".strip() if (live_score or live_min) else str(raw_row.get("Trang_Thai_Tran") or "LIVE")
+
+    if not picks:
+        skip_reason = str((skipped[0] or {}).get("ly_do") or "Không đạt lợi thế Value Edge.") if skipped else "Không có kèo phù hợp."
+        return {
+            "ok": True,
+            "promoted": False,
+            "sent_telegram": False,
+            "pred_id": pid,
+            "tran_dau": pred.get("tran_dau") or "",
+            "score": 0.0,
+            "live_info": live_info,
+            "model_used": str(res.get("model_used") or ""),
+            "thinking_level": str(res.get("thinking_level") or ""),
+            "message": f"Quét Live [{pred.get('tran_dau')}] ({live_info}): AI xếp NO-BET — giữ WATCH_LIVE. {skip_reason[:140]}",
+        }
+
+    pk = dict(picks[0])
+    keo = str(pk.get("keo_chinh") or "").strip()
+    try:
+        score = float(pk.get("diem_tin_cay") or 0.0)
+    except Exception:
+        score = 0.0
+    try:
+        odds_val = float(pk.get("ty_le_odds_num") or 1.90)
+    except Exception:
+        m_od = re.search(r"(\d+\.\d{2})", str(pk.get("ty_le_odds") or ""))
+        odds_val = float(m_od.group(1)) if m_od else 1.90
+    try:
+        edge_val = float(pk.get("value_edge_pct") or 0.0)
+    except Exception:
+        edge_val = 0.0
+    m_used = str(pk.get("model_used") or res.get("model_used") or "").strip()
+    tl_used = str(pk.get("thinking_level") or res.get("thinking_level") or "").strip()
+    row_match_date = _resolve_pick_match_date(pk, today)
+    cfg_live = load_bot_config() or {}
+    try:
+        live_min = float(cfg_live.get("min_score_live_telegram") or 7.6)
+    except Exception:
+        live_min = 7.6
+    live_tg_enabled = live_min < 99.0
+
+    if live_tg_enabled and score >= live_min and keo and not keo.lower().startswith("theo dõi"):
+        pk["action"] = "BET"
+        pk["tier_label"] = "LIVE QUÉT LẠI"
+        pk = _apply_simultaneous_kelly([pk], kelly_scale=kelly_scale)[0]
+        von_str = str(pk.get("von_kelly_pct") or "0.25% (Kelly 0.25x)")
+        stake_u = _parse_stake_units(von_str)
+        if stake_u <= 0:
+            stake_u = 0.25
+            von_str = "0.25% (Kelly 0.25x)"
+        with _DB_LOCK:
+            conn = _get_db_conn()
+            try:
+                conn.execute(
+                    """UPDATE bot_predictions
+                       SET match_date=?, created_at=?, source='live_scan_locked', source_verified='',
+                           keo_chinh=?, ty_le_odds=?, value_edge_pct=?, diem_tin_cay=?,
+                           von_kelly_pct=?, stake_units=?, action='BET', status='PENDING',
+                           model_used=?, thinking_level=?
+                       WHERE pred_id=?""",
+                    (row_match_date, now_str, keo, odds_val, edge_val, score, von_str, stake_u, m_used, tl_used, pid),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        e = html_lib.escape
+        tg_lines = [
+            f"🔴⚡ <b>LIVE QUÉT LẠI — CHỐT KÈO TÍNH VỐN (≥ {live_min:.1f}đ)</b>",
+            f"🕒 <i>{e(datetime.now(timezone(timedelta(hours=7))).strftime('%d/%m %H:%M VN'))}</i> | 🏟️ Trạng thái: <b>{e(live_info)}</b>",
+            f"\n🔥 <b>#{pid} {e(pred.get('tran_dau') or pk.get('tran_dau') or '')}</b>",
+            f"🏆 {e(pk.get('giai_dau') or pred.get('giai_dau') or '')}",
+            f"🎯 <b>Kèo:</b> <code>{e(keo)}</code> (Odds: <b>{e(str(pk.get('ty_le_odds') or odds_val))}</b>)",
+            f"📊 Điểm: <b>{score:.1f}/10</b> | Edge: <b>+{edge_val:.1f}%</b> | Vốn: <b>{e(von_str)}</b>",
+        ]
+        if pk.get("adn_hai_doi"):
+            tg_lines.append(f"🧬 <b>ADN:</b> {e(str(pk.get('adn_hai_doi')))}")
+        if pk.get("ly_do_chot"):
+            tg_lines.append(f"💡 <b>Lý do:</b> {e(str(pk.get('ly_do_chot')))}")
+        if pk.get("keo_vang_inplay"):
+            tg_lines.append(f"⚡ <b>In-Play:</b> {e(str(pk.get('keo_vang_inplay')))}")
+        if pk.get("canh_bao_bay"):
+            tg_lines.append(f"⚠️ <i>Lưu ý: {e(str(pk.get('canh_bao_bay')))}</i>")
+        tg_lines.append(f"\n🤖 <i>{e(m_used)}{(' [' + e(tl_used) + ']') if tl_used else ''}</i> | <a href=\"{LEAGUE_DNA_SHEET_URL}\">Mở League-DNA Sheet</a>")
+        tg_html = "\n".join(tg_lines)
+
+        tg_ok = False
+        tg_note = ""
+        try:
+            tg_res = send_telegram_html(tg_html, broadcast=True)
+            tg_ok = True
+            tg_note = f"Đã gửi Telegram tới {tg_res.get('targets', 0)} chat."
+            try:
+                st = load_bot_state()
+                sent_keys = dict(st.get("sent_keys") or {})
+                nh = normalize_team_name(canonicalize_team_name(pred.get("home_team") or ""))
+                na = normalize_team_name(canonicalize_team_name(pred.get("away_team") or ""))
+                sent_keys[f"{row_match_date}|{nh}|{na}|live"] = now_str[11:19]
+                st["sent_keys"] = sent_keys
+                st["last_telegram_status"] = f"[LIVE QUÉT LẠI] #{pid} {pred.get('tran_dau')} ({score:.1f}đ) — {tg_note}"
+                save_bot_state(st)
+            except Exception:
+                pass
+        except Exception as tex:
+            tg_note = f"Lỗi gửi Telegram: {tex}"
+
+        return {
+            "ok": True,
+            "promoted": True,
+            "sent_telegram": tg_ok,
+            "tg_note": tg_note,
+            "pred_id": pid,
+            "tran_dau": pred.get("tran_dau") or "",
+            "keo_chinh": keo,
+            "odds": odds_val,
+            "edge": edge_val,
+            "score": score,
+            "von_kelly_pct": von_str,
+            "stake_units": stake_u,
+            "live_info": live_info,
+            "model_used": m_used,
+            "thinking_level": tl_used,
+            "message": f"✅ ĐÃ CHỐT BET [#{pid}] {pred.get('tran_dau')} ({live_info}): {keo} @ {odds_val} | {score:.1f}/10 | Vốn {von_str} | {tg_note}",
+        }
+
+    # Không đạt ngưỡng TG Live hoặc đang tắt TG Live: cập nhật thông tin mới nhất nhưng vẫn giữ WATCH_LIVE, 0% vốn, không gửi Telegram
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            conn.execute(
+                """UPDATE bot_predictions
+                   SET match_date=?, created_at=?, source_verified='', keo_chinh=?, ty_le_odds=?, value_edge_pct=?,
+                       diem_tin_cay=?, von_kelly_pct='0% (WATCH_LIVE)', stake_units=0.0,
+                       action='WATCH_LIVE', status='WATCH_LIVE', model_used=?, thinking_level=?
+                   WHERE pred_id=?""",
+                (row_match_date, now_str, keo or pred.get("keo_chinh"), odds_val, edge_val, score, m_used, tl_used, pid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    hold_note = (
+        "TG Live đang Tắt — không gửi TG, không tính vốn"
+        if not live_tg_enabled
+        else f"&lt; {live_min:.1f} — chưa gửi TG, chưa tính vốn"
+    ).replace("&lt;", "<")
+    return {
+        "ok": True,
+        "promoted": False,
+        "sent_telegram": False,
+        "pred_id": pid,
+        "tran_dau": pred.get("tran_dau") or "",
+        "keo_chinh": keo,
+        "score": score,
+        "live_info": live_info,
+        "model_used": m_used,
+        "thinking_level": tl_used,
+        "message": f"👀 Giữ WATCH_LIVE [#{pid}] {pred.get('tran_dau')} ({live_info}): {keo} | {score:.1f}/10 ({hold_note}).",
+    }
+
+
+def _resolve_pick_match_date(pick, fallback_date):
+    """Lấy ngày đá thực tế (giờ VN, YYYY-MM-DD) từ trường gio_da của kèo nếu có; ngược lại dùng fallback_date."""
+    fb = str(fallback_date or datetime.now().strftime("%Y-%m-%d")).strip()[:10]
+    gd = str((pick or {}).get("gio_da") or "").strip()
+    if not gd:
+        return fb
+    m_iso = re.search(r"\b(20\d{2})-(\d{2})-(\d{2})\b", gd)
+    if m_iso:
+        try:
+            dt = datetime(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+            return dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    m_dmy = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(20\d{2}))?\b", gd)
+    if m_dmy:
+        try:
+            day = int(m_dmy.group(1))
+            mon = int(m_dmy.group(2))
+            yr = int(m_dmy.group(3)) if m_dmy.group(3) else int(fb[:4])
+            dt = datetime(yr, mon, day)
+            # Xử lý giao thừa (VD: hôm nay 30/12, trận đá 02/01 -> sang năm sau)
+            if not m_dmy.group(3):
+                fb_dt = datetime.strptime(fb, "%Y-%m-%d")
+                if (fb_dt - dt).days > 180:
+                    dt = datetime(yr + 1, mon, day)
+                elif (dt - fb_dt).days > 180:
+                    dt = datetime(yr - 1, mon, day)
+            return dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    return fb
+
+
 def record_bot_predictions(picks, source="", model_used="", thinking_level=""):
     """Lưu vĩnh viễn các kèo Bot đã dự đoán vào SQLite (chống trùng theo ngày + cặp đấu + kèo)."""
     if not picks:
@@ -3353,6 +3809,18 @@ def record_bot_predictions(picks, source="", model_used="", thinking_level=""):
     init_dna_db()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     today = datetime.now().strftime("%Y-%m-%d")
+    try:
+        _cfg_rec = load_bot_config() or {}
+        _live_min_rec = float(_cfg_rec.get("min_score_live_telegram") or 7.6)
+    except Exception:
+        _live_min_rec = 7.6
+    _live_tg_on_rec = _live_min_rec < 99.0
+    _kelly_scale_rec = 0.5
+    try:
+        _wh_rec = load_dna_cache()
+        _kelly_scale_rec, _, _ = _compute_drawdown_kelly(_wh_rec.get("recent_journal") or [])
+    except Exception:
+        _kelly_scale_rec = 0.5
     inserted = 0
     with _DB_LOCK:
         conn = _get_db_conn()
@@ -3373,13 +3841,15 @@ def record_bot_predictions(picks, source="", model_used="", thinking_level=""):
                 td_canon = f"{home} vs {away}" if (home and away) else td
                 lg_canon = canonicalize_league_name(p.get("giai_dau") or "")
                 nh, na = normalize_team_name(home), normalize_team_name(away)
-                # Nếu trận đã có trong hôm nay:
-                # - Nếu chưa đá (PENDING / WATCH_LIVE): đồng bộ lại điểm, Edge, Odds, Kelly mới nhất để thẻ trên & bảng dưới luôn khớp 100%
+                row_match_date = _resolve_pick_match_date(p, today)
+                # Nếu trận đã có trong hôm qua/hôm nay/ngày mai:
+                # - Nếu chưa đá (PENDING / WATCH_LIVE): đồng bộ lại ngày đá, điểm, Edge, Odds, Kelly mới nhất để thẻ trên & bảng dưới luôn khớp 100%
                 # - Nếu đã chấm xong (WIN/LOSS/...): bỏ qua không ghi đè lịch sử
                 yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+                tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
                 existing_rows = conn.execute(
-                    "SELECT pred_id, home_team, away_team, status, keo_chinh, source FROM bot_predictions WHERE match_date IN (?, ?) ORDER BY pred_id DESC",
-                    (today, yesterday),
+                    "SELECT pred_id, home_team, away_team, status, keo_chinh, source FROM bot_predictions WHERE match_date IN (?, ?, ?) ORDER BY pred_id DESC",
+                    (yesterday, today, tomorrow),
                 ).fetchall()
                 matched_ex = next(
                     (
@@ -3402,50 +3872,90 @@ def record_bot_predictions(picks, source="", model_used="", thinking_level=""):
                     score_val = float(p.get("diem_tin_cay") or 0.0)
                 except Exception:
                     score_val = 0.0
-                # Khóa cứng Score >= 8.0: mọi trận < 8.0 (đặc biệt vùng 7.5-7.9) bắt buộc lưu WATCH_LIVE, KHÔNG vào PENDING
-                is_watch = (act == "WATCH_LIVE") or (score_val < 8.0)
-                if is_watch:
-                    act = "WATCH_LIVE"
-                von_str = "0% (WATCH_LIVE)" if is_watch else str(p.get("von_kelly_pct") or "")
-                stake_u = 0.0 if is_watch else _parse_stake_units(von_str)
-                row_status = "WATCH_LIVE" if is_watch else "PENDING"
-
                 src_low = str(source or "").lower()
                 is_tg_lock = ("telegram_sent_locked" in src_low)
                 is_final_45m = ("prematch_45m" in src_low)
+                is_live_pick = bool(p.get("is_live")) or src_low in ("live_watch_rescan", "live_scan_locked", "aiscore_live")
+
+                # Quy tắc vào vốn:
+                # - Kèo thường (pre-match): bắt buộc BET & Score >= 8.0 mới vào PENDING + tính vốn.
+                # - Kèo quét Live: theo đúng ngưỡng min_score_live_telegram (ví dụ >= 7.6) -> thay thế vào trận WATCH_LIVE, source='live_scan_locked' & tính vốn Kelly thực.
+                if is_live_pick and _live_tg_on_rec and score_val >= _live_min_rec and not keo.lower().startswith("chưa vào"):
+                    is_watch = False
+                    act = "BET"
+                    _pk_k = dict(p)
+                    _pk_k["action"] = "BET"
+                    _pk_k["tier_label"] = "LIVE QUÉT LẠI"
+                    von_str = str(p.get("von_kelly_pct") or "").strip()
+                    _is_zero_von = (
+                        (not von_str)
+                        or ("WATCH_LIVE" in von_str.upper())
+                        or bool(re.match(r"^\s*0+(?:\.0+)?\s*%", von_str))
+                    )
+                    stake_u = 0.0 if _is_zero_von else _parse_stake_units(von_str)
+                    if stake_u <= 0:
+                        try:
+                            _pk_k = _apply_simultaneous_kelly([_pk_k], kelly_scale=_kelly_scale_rec)[0]
+                            von_str = str(_pk_k.get("von_kelly_pct") or "").strip()
+                            stake_u = 0.0 if (not von_str or "WATCH_LIVE" in von_str.upper()) else _parse_stake_units(von_str)
+                        except Exception:
+                            stake_u = 0.0
+                    if stake_u <= 0:
+                        stake_u = 0.25
+                        von_str = "0.25% (Kelly 0.25x)"
+                    row_status = "PENDING"
+                else:
+                    # Khóa cứng Score >= 8.0: mọi trận < 8.0 (đặc biệt vùng 7.5-7.9) bắt buộc lưu WATCH_LIVE, KHÔNG vào PENDING
+                    is_watch = (act == "WATCH_LIVE") or (score_val < 8.0)
+                    if is_watch:
+                        act = "WATCH_LIVE"
+                    von_str = "0% (WATCH_LIVE)" if is_watch else str(p.get("von_kelly_pct") or "")
+                    stake_u = 0.0 if is_watch else _parse_stake_units(von_str)
+                    row_status = "WATCH_LIVE" if is_watch else "PENDING"
+
                 if matched_ex is not None:
                     ex_status = str(matched_ex["status"] or "").upper()
                     ex_source = str(matched_ex["source"] or "").lower()
                     ex_tg_locked = ("telegram_sent_locked" in ex_source)
                     ex_45m_locked = ("prematch_45m_final" in ex_source)
-                    # Thứ tự khóa: Đã chấm xong > Đã gửi Telegram (telegram_sent_locked) > Chốt 45p (prematch_45m_final) > Xem trước
-                    can_update = (
+                    # Cho phép kết quả quét Live THAY THẾ trực tiếp dòng đang chờ quét Live (WATCH_LIVE) kể cả khi trước đó là prematch_45m_final hoặc telegram_sent_locked!
+                    live_replaces_watch = is_live_pick and (ex_status == "WATCH_LIVE")
+                    # Thứ tự khóa: Đã chấm xong > Live thay thế WATCH_LIVE > Đã gửi Telegram (telegram_sent_locked) > Chốt 45p (prematch_45m_final) > Xem trước
+                    can_update = live_replaces_watch or (
                         ex_status in ("PENDING", "WATCH_LIVE")
                         and not ex_tg_locked
                         and (is_tg_lock or is_final_45m or not ex_45m_locked)
                     )
                     if can_update:
-                        new_src = "telegram_sent_locked" if is_tg_lock else ("prematch_45m_final" if is_final_45m else str(source or ""))
+                        if live_replaces_watch and not is_watch:
+                            new_src = "live_scan_locked"
+                        elif is_tg_lock:
+                            new_src = "telegram_sent_locked"
+                        elif is_final_45m:
+                            new_src = "prematch_45m_final"
+                        else:
+                            new_src = str(source or "")
                         m_used = str(p.get("model_used") or model_used or "").strip()
                         tl_used = str(p.get("thinking_level") or thinking_level or "").strip()
                         conn.execute(
                             """UPDATE bot_predictions
-                               SET keo_chinh=?, ty_le_odds=?, value_edge_pct=?, diem_tin_cay=?, von_kelly_pct=?, stake_units=?, action=?, status=?, source=?, created_at=?, model_used=?, thinking_level=?
+                               SET match_date=?, keo_chinh=?, ty_le_odds=?, value_edge_pct=?, diem_tin_cay=?, von_kelly_pct=?, stake_units=?, action=?, status=?, source=?, source_verified='', created_at=?, model_used=?, thinking_level=?
                                WHERE pred_id=?""",
-                            (keo, odds_val, edge_val, score_val, von_str, stake_u, act, row_status, new_src, now_str, m_used, tl_used, matched_ex["pred_id"]),
+                            (row_match_date, keo, odds_val, edge_val, score_val, von_str, stake_u, act, row_status, new_src, now_str, m_used, tl_used, matched_ex["pred_id"]),
                         )
                     continue
-                dedup = f"{today}|{nh}|{na}|{keo.lower()[:80]}"
+                dedup = f"{row_match_date}|{nh}|{na}|{keo.lower()[:80]}"
                 m_used = str(p.get("model_used") or model_used or "").strip()
                 tl_used = str(p.get("thinking_level") or thinking_level or "").strip()
+                _ins_src = "live_scan_locked" if (is_live_pick and not is_watch) else ("prematch_45m_final" if is_final_45m else source)
                 cur = conn.execute(
                     """INSERT OR IGNORE INTO bot_predictions
                        (dedup_key, created_at, match_date, source, tran_dau, home_team, away_team, giai_dau,
                         nhom_dna, keo_chinh, ty_le_odds, value_edge_pct, diem_tin_cay, von_kelly_pct, stake_units, action, status, model_used, thinking_level)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        dedup, now_str, today,
-                        ("prematch_45m_final" if is_final_45m else source),
+                        dedup, now_str, row_match_date,
+                        _ins_src,
                         td_canon, home, away, lg_canon,
                         str(p.get("nhom_dna") or "").strip(),
                         keo, odds_val, edge_val, score_val, von_str, stake_u,
@@ -4157,7 +4667,13 @@ def extract_aiscore_finished_from_image_b64(image_b64, mime_type="image/jpeg", a
             try:
                 client = clients_by_key.get(use_key)
                 if client is None:
-                    client = genai.Client(api_key=use_key)
+                    client = genai.Client(
+                        api_key=use_key,
+                        http_options=types.HttpOptions(
+                            timeout=45000,
+                            retry_options=types.HttpRetryOptions(attempts=1),
+                        ),
+                    )
                     clients_by_key[use_key] = client
                 resp = client.models.generate_content(
                     model=cand_model,
@@ -4343,7 +4859,7 @@ def manual_grade_or_dismiss_prediction(pred_id, score_ft="", score_ht="", corner
     )
     if outcome == "PENDING":
         return {"ok": False, "error": "Kèo Hiệp 1 (H1) bắt buộc nhập thêm tỷ số HT (ví dụ: 1-0)."}
-    is_tracked_only = (str(pred.get("action") or "BET").upper() != "BET" or float(pred.get("diem_tin_cay") or 0) < 8.0)
+    is_tracked_only = not _is_bet_counted_for_bankroll(pred)
     if is_tracked_only:
         pnl_u = 0.0
 
@@ -4449,7 +4965,7 @@ def match_and_grade_aiscore_web_text(raw_text, apply_changes=False, push_to_shee
         )
         if outcome == "PENDING":
             continue
-        is_tracked_only = (str(pred.get("action") or "BET").upper() != "BET" or float(pred.get("diem_tin_cay") or 0) < 8.0)
+        is_tracked_only = not _is_bet_counted_for_bankroll(pred)
         if is_tracked_only:
             pnl_u = 0.0
         item = {
@@ -4985,7 +5501,7 @@ def get_bot_performance_breakdown():
                 sk_new.add((parts[0], parts[1], parts[2]))
 
     def _is_tg_sent_row(r):
-        if str(r.get("source") or "") == "telegram_sent_locked":
+        if str(r.get("source") or "") in ("telegram_sent_locked", "live_scan_locked"):
             return True
         md = str(r.get("match_date") or "").strip().lower()
         td = str(r.get("tran_dau") or "").strip().lower()
@@ -4999,11 +5515,10 @@ def get_bot_performance_breakdown():
 
     tg_rows = [r for r in graded_rows if _is_tg_sent_row(r)]
 
-    # Winrate & PnL tổng quan CHỈ tính các kèo thực tế (action='BET' và diem_tin_cay >= 8.0);
-    # các trận < 8.0 / WATCH_LIVE vẫn được chấm & hiện ở bảng phân tích thang điểm để tích lũy DNA.
+    # Winrate & PnL tổng quan tính các kèo thực tế (BET thường >= 8.0; kèo quét lại Live thủ công > 7.0)
     eligible_overall_rows = [
         r for r in graded_rows
-        if str(r.get("action") or "BET").upper() == "BET" and float(r.get("diem_tin_cay") or 0) >= 8.0
+        if _is_bet_counted_for_bankroll(r)
     ]
     overall = _agg_bucket(eligible_overall_rows)
     overall["pending"] = pending_cnt
@@ -5188,14 +5703,188 @@ def get_bot_performance_breakdown():
     }
 
 
-def get_bot_performance_summary(limit=25):
-    """Tổng hợp hiệu suất dự đoán lũy kế của Bot & số lượng hồ sơ ADN đã lưu cục bộ."""
+_FINISHED_CACHE_MEM = {"mtime": -1.0, "rows": []}
+
+
+def _load_finished_cache_for_ui():
+    """Đọc nhanh cache tỷ số FT từ AiScore (có cache theo mtime) để đánh dấu trận WATCH_LIVE đã kết thúc."""
+    ft_cache_path = os.path.join(BASE_DIR, "aiscore_finished_cache.json")
+    if not os.path.exists(ft_cache_path):
+        return []
+    try:
+        mt = os.path.getmtime(ft_cache_path)
+        if mt == _FINISHED_CACHE_MEM["mtime"] and _FINISHED_CACHE_MEM["rows"]:
+            return _FINISHED_CACHE_MEM["rows"]
+        raw_rows = (json.load(open(ft_cache_path, "r", encoding="utf-8")) or {}).get("rows") or []
+        norm_rows = []
+        for fr in raw_rows:
+            h_name = str(fr.get("home") or "").strip()
+            a_name = str(fr.get("away") or "").strip()
+            if not h_name or not a_name:
+                continue
+            try:
+                hg, ag = int(fr.get("hg")), int(fr.get("ag"))
+            except Exception:
+                continue
+            norm_rows.append({
+                "date": str(fr.get("date") or "")[:8].replace("-", ""),
+                "home": h_name,
+                "away": a_name,
+                "norm_home": normalize_team_name(h_name),
+                "norm_away": normalize_team_name(a_name),
+                "hg": hg,
+                "ag": ag,
+                "score_ft": f"{hg}-{ag}",
+                "score_ht": str(fr.get("score_ht") or "").strip(),
+                "corners_ft": str(fr.get("corners_ft") or "").strip(),
+            })
+        _FINISHED_CACHE_MEM["mtime"] = mt
+        _FINISHED_CACHE_MEM["rows"] = norm_rows
+        return norm_rows
+    except Exception:
+        return []
+
+
+def mark_prediction_ended_waiting_grade(pred_id, reason="MATCH_ENDED"):
+    """Đánh dấu source_verified='MATCH_ENDED' cho kèo WATCH_LIVE (GIỮ NGUYÊN status='WATCH_LIVE' để chấm điểm & ADN hoạt động bình thường)."""
     init_dna_db()
+    try:
+        pid = int(pred_id)
+    except Exception:
+        return False
     with _DB_LOCK:
         conn = _get_db_conn()
         try:
-            preds = [dict(r) for r in conn.execute("SELECT * FROM bot_predictions ORDER BY pred_id DESC LIMIT ?", (limit,)).fetchall()]
-            all_p = conn.execute("SELECT status, pnl_units, diem_tin_cay, action FROM bot_predictions").fetchall()
+            cur = conn.execute(
+                "UPDATE bot_predictions SET source_verified=? WHERE pred_id=? AND status='WATCH_LIVE'",
+                (str(reason or "MATCH_ENDED")[:64], pid),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def _annotate_watch_live_end_state(pred, finished_rows=None, now_vn=None):
+    """Bổ sung cờ is_ended / ended_reason / est_end_at / is_upcoming / upcoming_reason / est_start_at cho dòng WATCH_LIVE mà không sửa status trong DB."""
+    p = dict(pred or {})
+    st = str(p.get("status") or "").upper()
+    p["is_ended"] = False
+    p["ended_reason"] = ""
+    p["est_end_at"] = ""
+    p["is_upcoming"] = False
+    p["upcoming_reason"] = ""
+    p["est_start_at"] = ""
+    if st != "WATCH_LIVE":
+        return p
+
+    if now_vn is None:
+        now_vn = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
+    today_vn = now_vn.strftime("%Y-%m-%d")
+
+    sv_raw = str(p.get("source_verified") or "").strip()
+    sv_up = sv_raw.upper()
+
+    # 1. Đã được xác nhận kết thúc qua lần bấm Quét lại
+    if sv_up == "MATCH_ENDED":
+        p["is_ended"] = True
+        p["ended_reason"] = "AiScore báo trận đã kết thúc / không còn trong DS Live — chờ chấm điểm & đánh giá ADN"
+        return p
+
+    # 1b. Đã xác nhận chưa đá qua lần bấm Quét trước đó (tự mở khóa khi đến giờ)
+    if sv_up.startswith("UPCOMING:"):
+        ts_str = sv_raw.split(":", 1)[1].strip()[:16]
+        try:
+            until_dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M")
+            if now_vn < until_dt:
+                p["is_upcoming"] = True
+                p["est_start_at"] = until_dt.strftime("%H:%M")
+                p["upcoming_reason"] = f"Trận chưa diễn ra — dự kiến đá lúc {p['est_start_at']} (nút tự mở khi bóng lăn)"
+                return p
+        except Exception:
+            pass
+
+    # 2. Đã có tỷ số FT trong cache AiScore
+    md = str(p.get("match_date") or "").strip()[:10]
+    if finished_rows:
+        try:
+            hit = _match_finished_result(p.get("home_team") or "", p.get("away_team") or "", finished_rows, expected_date=md)
+            if isinstance(hit, dict) and hit.get("score_ft"):
+                p["is_ended"] = True
+                p["ended_reason"] = f"Đã có KQ FT {hit['score_ft']} trên cache AiScore — chờ chấm điểm & đánh giá ADN"
+                return p
+        except Exception:
+            pass
+
+    # 3. Ước tính theo thời gian (giờ VN UTC+7)
+    created_raw = str(p.get("created_at") or "").strip()[:19]
+    created_dt = None
+    if created_raw:
+        try:
+            created_dt = datetime.strptime(created_raw, "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            created_dt = None
+
+    # Không cho quét trận ngày mai / tương lai
+    if md and md > today_vn:
+        p["is_upcoming"] = True
+        p["est_start_at"] = f"{md[8:10]}/{md[5:7]}" if len(md) == 10 else md
+        p["upcoming_reason"] = f"Trận ngày {p['est_start_at']} chưa diễn ra — nút tự mở khi tới ngày thi đấu"
+        return p
+
+    if created_dt is None:
+        return p
+
+    age_min = (now_vn - created_dt).total_seconds() / 60.0
+
+    # Trận đã qua ngày và đủ cũ (>3h)
+    if md and md < today_vn and age_min >= 180:
+        p["is_ended"] = True
+        p["ended_reason"] = f"Trận ngày {md} đã qua giờ thi đấu (~{int(age_min)}p trước) — chờ chấm điểm & đánh giá ADN"
+        return p
+
+    src = str(p.get("source") or "").strip().lower()
+    if src == "combined":
+        # Nguồn tổng hợp từ Sheet không có giờ đá cụ thể -> không suy đoán theo created_at
+        return p
+
+    # Trận prematch vừa quét xong (< 20p) thường chưa bóng lăn
+    if src == "prematch_45m_final" and age_min < 20:
+        p["is_upcoming"] = True
+        p["est_start_at"] = (created_dt + timedelta(minutes=20)).strftime("%H:%M")
+        p["upcoming_reason"] = f"Vừa quét trước giờ đá — dự kiến tự mở quét Live lúc ~{p['est_start_at']}"
+        return p
+
+    dur_min = 120 if src in ("live_watch_rescan", "live_scan_locked") else 140
+    est_dt = created_dt + timedelta(minutes=dur_min)
+    p["est_end_at"] = est_dt.strftime("%H:%M")
+    if age_min >= dur_min:
+        p["is_ended"] = True
+        p["ended_reason"] = f"Đã qua giờ kết thúc dự kiến (~{p['est_end_at']} · {int(age_min)}p từ lúc quét) — chờ chấm điểm & đánh giá ADN"
+    return p
+
+
+def get_bot_performance_summary(limit=100):
+    """Tổng hợp hiệu suất dự đoán lũy kế của Bot & số lượng hồ sơ ADN đã lưu cục bộ.
+    Luôn giữ lại TOÀN BỘ các trận đang mở (WATCH_LIVE / PENDING) cộng với `limit` kèo mới nhất để không bao giờ bị đẩy mất trận thu thập sớm."""
+    init_dna_db()
+    lim = max(25, min(200, int(limit or 100)))
+    with _DB_LOCK:
+        conn = _get_db_conn()
+        try:
+            preds = [
+                dict(r) for r in conn.execute(
+                    """
+                    SELECT * FROM bot_predictions
+                    WHERE status IN ('WATCH_LIVE', 'PENDING')
+                       OR pred_id IN (SELECT pred_id FROM bot_predictions ORDER BY pred_id DESC LIMIT ?)
+                    ORDER BY pred_id DESC
+                    LIMIT 250
+                    """,
+                    (lim,),
+                ).fetchall()
+            ]
+            all_p = conn.execute("SELECT status, pnl_units, diem_tin_cay, action, source FROM bot_predictions").fetchall()
             dna_counts = {
                 r["source"]: r["cnt"]
                 for r in conn.execute("SELECT source, COUNT(*) AS cnt FROM team_dna GROUP BY source").fetchall()
@@ -5204,9 +5893,15 @@ def get_bot_performance_summary(limit=25):
         finally:
             conn.close()
 
+    if any(str(r.get("status") or "").upper() == "WATCH_LIVE" for r in preds):
+        from datetime import timedelta as _td, timezone as _tz
+        _fc_rows = _load_finished_cache_for_ui()
+        _now_vn = datetime.now(_tz(_td(hours=7))).replace(tzinfo=None)
+        preds = [_annotate_watch_live_end_state(r, finished_rows=_fc_rows, now_vn=_now_vn) for r in preds]
+
     total = len(all_p)
     pending = sum(1 for r in all_p if r["status"] == "PENDING")
-    elig_p = [r for r in all_p if str(r["action"] or "BET").upper() == "BET" and float(r["diem_tin_cay"] or 0) >= 8.0]
+    elig_p = [r for r in all_p if _is_bet_counted_for_bankroll(dict(r))]
     wins = sum(1 for r in elig_p if r["status"] in ("WIN", "HALF_WIN"))
     losses = sum(1 for r in elig_p if r["status"] in ("LOSS", "HALF_LOSS"))
     pushes = sum(1 for r in elig_p if r["status"] == "PUSH")
@@ -5269,7 +5964,7 @@ def grade_finished_predictions_and_accumulate_dna(push_to_sheet=False, send_tele
         )
         if outcome == "PENDING":
             continue
-        is_tracked_only = (str(pred.get("action") or "BET").upper() != "BET" or float(pred.get("diem_tin_cay") or 0) < 8.0)
+        is_tracked_only = not _is_bet_counted_for_bankroll(pred)
         if is_tracked_only:
             pnl_u = 0.0  # Không tính PnL cho trận < 8.0 / WATCH_LIVE (vẫn lưu kết quả & tích lũy DNA!)
         dna_summary = accumulate_team_dna_from_result(pred, res_obj, outcome)
