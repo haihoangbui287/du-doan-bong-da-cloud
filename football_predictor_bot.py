@@ -3917,17 +3917,19 @@ def record_bot_predictions(picks, source="", model_used="", thinking_level=""):
                     ex_status = str(matched_ex["status"] or "").upper()
                     ex_source = str(matched_ex["source"] or "").lower()
                     ex_tg_locked = ("telegram_sent_locked" in ex_source)
+                    ex_live_locked = ("live_scan_locked" in ex_source)
                     ex_45m_locked = ("prematch_45m_final" in ex_source)
                     # Cho phép kết quả quét Live THAY THẾ trực tiếp dòng đang chờ quét Live (WATCH_LIVE) kể cả khi trước đó là prematch_45m_final hoặc telegram_sent_locked!
                     live_replaces_watch = is_live_pick and (ex_status == "WATCH_LIVE")
-                    # Thứ tự khóa: Đã chấm xong > Live thay thế WATCH_LIVE > Đã gửi Telegram (telegram_sent_locked) > Chốt 45p (prematch_45m_final) > Xem trước
+                    # Thứ tự khóa: Đã chấm xong > Live đã khóa (live_scan_locked) / Live thay thế WATCH_LIVE > Đã gửi Telegram (telegram_sent_locked) > Chốt 45p (prematch_45m_final) > Xem trước
                     can_update = live_replaces_watch or (
                         ex_status in ("PENDING", "WATCH_LIVE")
                         and not ex_tg_locked
+                        and not ex_live_locked
                         and (is_tg_lock or is_final_45m or not ex_45m_locked)
                     )
                     if can_update:
-                        if live_replaces_watch and not is_watch:
+                        if is_live_pick and not is_watch:
                             new_src = "live_scan_locked"
                         elif is_tg_lock:
                             new_src = "telegram_sent_locked"
